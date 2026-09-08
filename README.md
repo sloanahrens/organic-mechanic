@@ -7,6 +7,49 @@ rides the existing send-back loop; equally usable standalone or as a CI step.
 
 Spec: [docs/spec.md](docs/spec.md). Build: `make build` · test: `make test` · lint: `make lint`.
 
+## Reviewer backend contract
+
+`om` never talks to a model directly. It executes a configured **backend command**
+and speaks a plain stdin/stdout protocol, so any model behind any CLI is one config
+entry away. The default backend is the `claude` CLI; a local model works the same way.
+
+The contract:
+
+1. **Invocation** — om runs the backend argv from config (`"backend": ["prog", "arg", ...]`
+   in `.om.json`) directly, without a shell.
+2. **Input** — the fully assembled review prompt is written to the backend's **stdin**
+   (depth instructions, rubric, changed files, unified diff, and the response format).
+3. **Output** — the backend must write **exactly one JSON verdict document to stdout**
+   and nothing else (no prose, no code fences):
+
+   ```json
+   {
+     "score": 0.85,
+     "verdict": "approve",
+     "summary": "One-paragraph overall assessment.",
+     "findings": [
+       {
+         "severity": "minor",
+         "path": "greet.go",
+         "line": 3,
+         "title": "Short name of the issue",
+         "detail": "What is wrong and why it matters."
+       }
+     ]
+   }
+   ```
+
+   `score` is required, in `[0.0, 1.0]`. `verdict` is `"approve"` or
+   `"request_changes"`. `severity` is `"critical"`, `"major"`, `"minor"`, or `"info"`;
+   `line` is optional. An empty `findings` array is valid.
+4. **Exit** — the backend exits 0 on a completed review. A nonzero exit, or stdout
+   that fails to parse or validate against the schema, is treated by om as an
+   **execution error** (om exit code 2) — never as a verdict. Backend stderr is
+   surfaced in om's error message for diagnosis.
+
+To adapt a chatty CLI that can't produce bare JSON, wrap it in a small script that
+extracts the JSON before printing it.
+
 ## Configuration
 
 `om` reads JSON config from two places, merged per field with precedence
