@@ -291,21 +291,39 @@ func TestDepthFlag(t *testing.T) {
 	}
 }
 
-// TestUsageErrors: input-form misuse is an execution error, not a verdict.
+// TestUsageErrors: any misuse of the CLI is an execution error, not a
+// verdict. Every exit-2 path must say "execution error" on stderr — the
+// wording is how a fail-open gate tells infra trouble from a rejection.
 func TestUsageErrors(t *testing.T) {
 	dir := initRepo(t, "good", nil)
-	cases := [][]string{
-		{"review"}, // no input form
-		{"review", "--base", "main", "--branch", "feature"},   // two input forms
-		{"review", "--stdin", "--branch", "feature"},          // two input forms
-		{"review", "--branch", "feature", "--threshold", "x"}, // non-numeric threshold
-		{"frobnicate"}, // unknown command
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"no args", nil},
+		{"no input form", []string{"review"}},
+		{"base and branch", []string{"review", "--base", "main", "--branch", "feature"}},
+		{"stdin and branch", []string{"review", "--stdin", "--branch", "feature"}},
+		{"head with branch", []string{"review", "--head", "feature", "--branch", "feature"}},
+		{"head with stdin", []string{"review", "--head", "feature", "--stdin"}},
+		{"head without base", []string{"review", "--head", "feature"}},
+		{"non-numeric threshold", []string{"review", "--branch", "feature", "--threshold", "x"}},
+		{"unknown flag", []string{"review", "--branch", "feature", "--frobnicate"}},
+		{"unknown command", []string{"frobnicate"}},
 	}
-	for _, args := range cases {
-		res := runOM(t, dir, "", args...)
-		if res.exit != 2 {
-			t.Errorf("om %v: exit = %d, want 2\nstderr:\n%s", args, res.exit, res.stderr)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runOM(t, dir, "", tc.args...)
+			if res.exit != 2 {
+				t.Errorf("om %v: exit = %d, want 2\nstderr:\n%s", tc.args, res.exit, res.stderr)
+			}
+			if !strings.Contains(res.stderr, "execution error") {
+				t.Errorf("om %v: stderr should say \"execution error\", got:\n%s", tc.args, res.stderr)
+			}
+			if res.stdout != "" {
+				t.Errorf("om %v: stdout should be empty on usage error, got:\n%s", tc.args, res.stdout)
+			}
+		})
 	}
 }
 

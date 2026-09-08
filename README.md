@@ -50,6 +50,12 @@ The contract:
 To adapt a chatty CLI that can't produce bare JSON, wrap it in a small script that
 extracts the JSON before printing it.
 
+**Trust model** — the backend argv comes from config, and the repo-level `.om.json`
+takes precedence, so running `om review` in a checkout executes whatever command that
+repository's `.om.json` names, with your privileges. Treat `.om.json` exactly like a
+`Makefile` or an npm `scripts` entry: it is code shipped by the repository. Before
+running `om` against a repository you don't trust, read its `.om.json` first.
+
 ## Configuration
 
 `om` reads JSON config from two places, merged per field with precedence

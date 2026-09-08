@@ -55,8 +55,7 @@ Exit codes: 0 approve, 1 request_changes, 2 execution error.
 // process exit code.
 func Run(args []string, version string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
-		return ExitError
+		return failUsage(stderr, "a command is required")
 	}
 	switch args[0] {
 	case "version":
@@ -65,8 +64,7 @@ func Run(args []string, version string, stdin io.Reader, stdout, stderr io.Write
 	case "review":
 		return runReview(args[1:], stdin, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "om: unknown command %q\n\n%s", args[0], usage)
-		return ExitError
+		return failUsage(stderr, fmt.Sprintf("unknown command %q", args[0]))
 	}
 }
 
@@ -75,7 +73,10 @@ func Run(args []string, version string, stdin io.Reader, stdout, stderr io.Write
 // stderr can distinguish infra trouble from an editorial rejection.
 func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("om review", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	// Discard flag's own reporting: parse failures are re-reported through
+	// failUsage so they carry the "execution error" wording like every
+	// other exit-2 path.
+	fs.SetOutput(io.Discard)
 	dir := fs.String("C", ".", "repository directory")
 	base := fs.String("base", "", "base ref of the diff")
 	head := fs.String("head", "HEAD", "head ref of the diff")
@@ -85,7 +86,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	threshold := fs.String("threshold", "", "approve threshold in [0.0, 1.0]")
 	outFile := fs.String("out", "", "write the JSON verdict to this file")
 	if err := fs.Parse(args); err != nil {
-		return ExitError
+		return failUsage(stderr, err.Error())
 	}
 
 	forms := 0
@@ -95,8 +96,19 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if forms != 1 {
-		fmt.Fprintf(stderr, "om: execution error: exactly one of --base, --branch, or --stdin is required\n\n%s", usage)
-		return ExitError
+		return failUsage(stderr, "exactly one of --base, --branch, or --stdin is required")
+	}
+	// --head has a default, so its value cannot tell "unset" from "HEAD";
+	// Visit reports only flags that were actually set. An explicit --head
+	// with --branch or --stdin would be silently ignored — reject it.
+	headSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "head" {
+			headSet = true
+		}
+	})
+	if headSet && *base == "" {
+		return failUsage(stderr, "--head is only valid with --base")
 	}
 
 	ov := config.Overrides{}
@@ -107,8 +119,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *threshold != "" {
 		v, err := strconv.ParseFloat(*threshold, 64)
 		if err != nil {
-			fmt.Fprintf(stderr, "om: execution error: --threshold %q is not a number\n", *threshold)
-			return ExitError
+			return fail(stderr, fmt.Errorf("--threshold %q is not a number", *threshold))
 		}
 		ov.Threshold = &v
 	}
@@ -158,9 +169,17 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 // fail reports an execution error and returns the error exit code. The
 // "execution error" wording is load-bearing: it is how a fail-open gate
-// tells infra trouble apart from a request_changes rejection.
+// tells infra trouble apart from a request_changes rejection. Every
+// exit-2 path must go through fail or failUsage.
 func fail(stderr io.Writer, err error) int {
 	fmt.Fprintln(stderr, "om: execution error:", err)
+	return ExitError
+}
+
+// failUsage reports a usage mistake as an execution error, echoing the
+// usage text since the caller got the command line wrong.
+func failUsage(stderr io.Writer, msg string) int {
+	fmt.Fprintf(stderr, "om: execution error: %s\n\n%s", msg, usage)
 	return ExitError
 }
 
