@@ -1,5 +1,6 @@
 {
   "backend": ["claude", "-p"],
   "threshold": 0.6,
-  "depth": "standard"
+  "depth": "standard",
+  "timeout": 300
 }

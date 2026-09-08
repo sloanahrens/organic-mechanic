@@ -2,12 +2,14 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
@@ -101,6 +103,25 @@ func TestRunExecErrors(t *testing.T) {
 	}
 	if _, err := Run(context.Background(), []string{"/nonexistent/om-backend"}, "prompt"); err == nil {
 		t.Error("nonexistent program: want error, got nil")
+	}
+}
+
+// TestRunTimeout: a backend that outlives its deadline is killed and
+// reported as a deadline error — with whatever it said on stderr before
+// dying preserved, so a backend that was failing at expiry is not masked
+// as a bare timeout.
+func TestRunTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	res, err := Run(ctx, []string{stubPath, "sleep"}, "prompt")
+	if res != nil {
+		t.Errorf("got verdict %+v from timed-out backend, want none", res)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run error = %v, want deadline exceeded", err)
+	}
+	if !strings.Contains(err.Error(), "still thinking") {
+		t.Errorf("Run error = %v, want stderr tail retained", err)
 	}
 }
 

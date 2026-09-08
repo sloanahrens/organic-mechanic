@@ -73,6 +73,7 @@ file (bad JSON, unknown fields, invalid values) is an error.
   "threshold": 0.6,
   "depth": "standard",
   "backend": ["claude"],
+  "timeout": 300,
   "rubric": [
     {"name": "correctness", "weight": 2, "guidance": "does the change do what it claims?"},
     {"name": "tests", "weight": 1}
@@ -85,4 +86,5 @@ file (bad JSON, unknown fields, invalid values) is an error.
 | `threshold` | Score in `[0.0, 1.0]` at or above which a review approves | `0.6` |
 | `depth` | Default review depth: `quick`, `standard`, or `deep` | `standard` |
 | `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out | `["claude"]` |
+| `timeout` | Positive whole seconds one backend run may take; expiry is an execution error (exit 2) | `300` |
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |

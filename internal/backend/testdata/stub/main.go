@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 )
 
 func main() {
@@ -38,6 +39,11 @@ func main() {
 		fmt.Println(`{"score":0.5,"verdict":"maybe","summary":"ok","findings":[]}`)
 	case "empty":
 		// exit 0 with no output
+	case "sleep":
+		// Writes stderr before hanging so timeout tests can prove the
+		// diagnostic tail survives the deadline kill.
+		fmt.Fprintln(os.Stderr, "stub: still thinking")
+		time.Sleep(time.Minute)
 	case "fail":
 		fmt.Fprintln(os.Stderr, "stub: model backend exploded")
 		os.Exit(3)

@@ -30,9 +30,11 @@ func Run(ctx context.Context, argv []string, prompt string) (*verdict.Result, er
 
 	if err := cmd.Run(); err != nil {
 		// Context death is the caller's signal (timeout/cancel), more
-		// actionable than the SIGKILL exit it induces.
+		// actionable than the SIGKILL exit it induces. The stderr tail
+		// still rides along: a backend that was failing when the deadline
+		// hit must not have its diagnostics masked as a bare timeout.
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("backend: %s: %w", argv[0], ctx.Err())
+			return nil, fmt.Errorf("backend: %s: %w%s", argv[0], ctx.Err(), stderrTail(stderr.String()))
 		}
 		return nil, fmt.Errorf("backend: %s: %w%s", argv[0], err, stderrTail(stderr.String()))
 	}

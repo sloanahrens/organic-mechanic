@@ -123,6 +123,27 @@ func TestLoadPrecedence(t *testing.T) {
 			},
 		},
 		{
+			name:     "repo file timeout overrides default",
+			repoFile: `{"timeout": 30}`,
+			want: Config{
+				Threshold:      verdict.DefaultThreshold,
+				Backend:        []string{"claude"},
+				Depth:          DepthStandard,
+				TimeoutSeconds: 30,
+			},
+		},
+		{
+			name:      "flag timeout overrides file timeout",
+			repoFile:  `{"timeout": 30}`,
+			overrides: Overrides{Timeout: ptr(7)},
+			want: Config{
+				Threshold:      verdict.DefaultThreshold,
+				Backend:        []string{"claude"},
+				Depth:          DepthStandard,
+				TimeoutSeconds: 7,
+			},
+		},
+		{
 			name:     "malformed repo file errors",
 			repoFile: `{not json`,
 			wantErr:  "config: parse",
@@ -167,6 +188,16 @@ func TestLoadPrecedence(t *testing.T) {
 			overrides: Overrides{Depth: ptr(Depth("casual"))},
 			wantErr:   `depth "casual"`,
 		},
+		{
+			name:     "zero timeout errors",
+			repoFile: `{"timeout": 0}`,
+			wantErr:  "timeout 0",
+		},
+		{
+			name:      "negative flag timeout errors",
+			overrides: Overrides{Timeout: ptr(-5)},
+			wantErr:   "timeout -5",
+		},
 	}
 
 	for _, tt := range tests {
@@ -194,6 +225,11 @@ func TestLoadPrecedence(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load() error = %v", err)
 			}
+			// A zero TimeoutSeconds cannot survive validation, so an
+			// unset want field means "expect the default".
+			if tt.want.TimeoutSeconds == 0 {
+				tt.want.TimeoutSeconds = DefaultTimeoutSeconds
+			}
 			assertConfig(t, got, &tt.want)
 		})
 	}
@@ -206,6 +242,9 @@ func assertConfig(t *testing.T, got, want *Config) {
 	}
 	if got.Depth != want.Depth {
 		t.Errorf("Depth = %q, want %q", got.Depth, want.Depth)
+	}
+	if got.TimeoutSeconds != want.TimeoutSeconds {
+		t.Errorf("TimeoutSeconds = %d, want %d", got.TimeoutSeconds, want.TimeoutSeconds)
 	}
 	if len(got.Backend) != len(want.Backend) {
 		t.Errorf("Backend = %v, want %v", got.Backend, want.Backend)

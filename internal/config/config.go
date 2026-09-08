@@ -24,6 +24,11 @@ import (
 // RepoFileName is the per-repo config file, looked up at the repo root.
 const RepoFileName = ".om.json"
 
+// DefaultTimeoutSeconds bounds one backend run when no config or flag says
+// otherwise. Generous enough for a deep review by a slow model, small
+// enough that a hung reviewer cannot stall a merge gate indefinitely.
+const DefaultTimeoutSeconds = 300
+
 // Depth selects how much effort a review spends.
 type Depth string
 
@@ -54,6 +59,9 @@ type Config struct {
 	Backend []string
 	// Depth is the default review depth when no flag selects one.
 	Depth Depth
+	// TimeoutSeconds bounds one backend run; expiry is an execution
+	// error, never a verdict.
+	TimeoutSeconds int
 }
 
 // Overrides carries flag-level settings, the highest-precedence source.
@@ -62,15 +70,17 @@ type Overrides struct {
 	Threshold *float64
 	Backend   []string
 	Depth     *Depth
+	Timeout   *int
 }
 
 // Default returns the built-in configuration: no rubric, the verdict
 // package's default threshold, the claude CLI backend, standard depth.
 func Default() *Config {
 	return &Config{
-		Threshold: verdict.DefaultThreshold,
-		Backend:   []string{"claude"},
-		Depth:     DepthStandard,
+		Threshold:      verdict.DefaultThreshold,
+		Backend:        []string{"claude"},
+		Depth:          DepthStandard,
+		TimeoutSeconds: DefaultTimeoutSeconds,
 	}
 }
 
@@ -81,6 +91,7 @@ type fileConfig struct {
 	Threshold *float64    `json:"threshold"`
 	Backend   []string    `json:"backend"`
 	Depth     *Depth      `json:"depth"`
+	Timeout   *int        `json:"timeout"`
 }
 
 // Load resolves configuration for the repo rooted at repoRoot, applying
@@ -106,6 +117,9 @@ func Load(repoRoot string, ov Overrides) (*Config, error) {
 	}
 	if ov.Depth != nil {
 		cfg.Depth = *ov.Depth
+	}
+	if ov.Timeout != nil {
+		cfg.TimeoutSeconds = *ov.Timeout
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -156,6 +170,9 @@ func mergeFile(cfg *Config, path string) error {
 	if fc.Depth != nil {
 		cfg.Depth = *fc.Depth
 	}
+	if fc.Timeout != nil {
+		cfg.TimeoutSeconds = *fc.Timeout
+	}
 	return nil
 }
 
@@ -172,6 +189,9 @@ func (c *Config) validate() error {
 	}
 	if len(c.Backend) == 0 || c.Backend[0] == "" {
 		return errors.New("config: backend command must name a program")
+	}
+	if c.TimeoutSeconds <= 0 {
+		return fmt.Errorf("config: timeout %d must be a positive number of seconds", c.TimeoutSeconds)
 	}
 	for i, cr := range c.Rubric {
 		if cr.Name == "" {
