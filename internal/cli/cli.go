@@ -8,6 +8,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sloanahrens/organic-mechanic/internal/backend"
 	"github.com/sloanahrens/organic-mechanic/internal/config"
@@ -46,6 +48,7 @@ Review options:
   --stdin             review a unified diff read from stdin
   --depth <d>         review depth: quick, standard, or deep
   --threshold <t>     approve threshold in [0.0, 1.0]
+  --timeout <s>       backend run timeout in whole seconds (default 300)
   --out <file>        write the JSON verdict to a file instead of stdout
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
@@ -84,6 +87,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	useStdin := fs.Bool("stdin", false, "read a unified diff from stdin")
 	depth := fs.String("depth", "", "review depth: quick, standard, or deep")
 	threshold := fs.String("threshold", "", "approve threshold in [0.0, 1.0]")
+	timeout := fs.String("timeout", "", "backend run timeout in whole seconds")
 	outFile := fs.String("out", "", "write the JSON verdict to this file")
 	if err := fs.Parse(args); err != nil {
 		return failUsage(stderr, err.Error())
@@ -123,6 +127,13 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		ov.Threshold = &v
 	}
+	if *timeout != "" {
+		v, err := strconv.Atoi(*timeout)
+		if err != nil {
+			return fail(stderr, fmt.Errorf("--timeout %q is not a whole number of seconds", *timeout))
+		}
+		ov.Timeout = &v
+	}
 
 	cfg, err := config.Load(repoRoot(*dir), ov)
 	if err != nil {
@@ -147,8 +158,15 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
-	res, err := backend.Run(context.Background(), cfg.Backend, p)
+	// The timeout is what makes om safe as a gate: a hung reviewer CLI
+	// becomes a bounded execution error instead of a stalled pipeline.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSeconds)*time.Second)
+	defer cancel()
+	res, err := backend.Run(ctx, cfg.Backend, p)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("backend timed out after %ds: %w", cfg.TimeoutSeconds, err)
+		}
 		return fail(stderr, err)
 	}
 

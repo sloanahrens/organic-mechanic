@@ -291,6 +291,39 @@ func TestDepthFlag(t *testing.T) {
 	}
 }
 
+// TestBackendTimeout: a hung backend must not hang om. The configured
+// timeout expires the run as an execution error (exit 2) whose stderr
+// names the timeout and preserves what the backend said before dying —
+// the property that makes om safe to run as a merge gate.
+func TestBackendTimeout(t *testing.T) {
+	dir := initRepo(t, "sleep", map[string]any{"timeout": 1})
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if res.stdout != "" {
+		t.Errorf("stdout should be empty on timeout, got:\n%s", res.stdout)
+	}
+	for _, want := range []string{"execution error", "timed out after 1s", "still thinking"} {
+		if !strings.Contains(res.stderr, want) {
+			t.Errorf("stderr should contain %q, got:\n%s", want, res.stderr)
+		}
+	}
+}
+
+// TestTimeoutFlagOverridesConfig: the --timeout flag outranks the repo
+// config file. Config allows 600s; the flag times the run out at 1s.
+func TestTimeoutFlagOverridesConfig(t *testing.T) {
+	dir := initRepo(t, "sleep", map[string]any{"timeout": 600})
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--timeout", "1")
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "timed out after 1s") {
+		t.Errorf("stderr should name the flag timeout, got:\n%s", res.stderr)
+	}
+}
+
 // TestUsageErrors: any misuse of the CLI is an execution error, not a
 // verdict. Every exit-2 path must say "execution error" on stderr — the
 // wording is how a fail-open gate tells infra trouble from a rejection.
@@ -308,6 +341,8 @@ func TestUsageErrors(t *testing.T) {
 		{"head with stdin", []string{"review", "--head", "feature", "--stdin"}},
 		{"head without base", []string{"review", "--head", "feature"}},
 		{"non-numeric threshold", []string{"review", "--branch", "feature", "--threshold", "x"}},
+		{"non-numeric timeout", []string{"review", "--branch", "feature", "--timeout", "x"}},
+		{"zero timeout", []string{"review", "--branch", "feature", "--timeout", "0"}},
 		{"unknown flag", []string{"review", "--branch", "feature", "--frobnicate"}},
 		{"unknown command", []string{"frobnicate"}},
 	}
