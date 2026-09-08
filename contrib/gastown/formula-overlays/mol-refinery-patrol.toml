@@ -40,9 +40,9 @@ Interpret the exit code — this gate is named **om-editorial**:
 - **1 (request_changes)**: editorial rejection. Treat exactly like a
   failed quality check caused by the branch: proceed to handle-failures,
   abort the merge, and send FIX_NEEDED to the polecat with
-  `Failure-Type: om-editorial`. The script has already appended om's
-  summary and findings to the MR bead's notes, so in the FIX_NEEDED body
-  add: "Editorial review findings are in the notes of MR bead
+  `Failure-Type: om-editorial`. The script has already recorded om's
+  summary and findings as a comment on the MR bead, so in the FIX_NEEDED
+  body add: "Editorial review findings are in the comments of MR bead
   <mr-bead-id> (bd show <mr-bead-id>)."
 - **2 (fail-closed infra error)**: om itself failed and the rig runs
   fail-closed. Do NOT send FIX_NEEDED (the polecat's work was not judged).

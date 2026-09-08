@@ -21,10 +21,12 @@ carries the verdict in its exit code:
 
 ### Findings routing
 
-On rejection the script appends om's verdict summary and findings to the
-**MR bead's notes**. Your FIX_NEEDED mail already carries `MR-Bead-ID`;
+The script records om's verdict as a **comment on the MR bead** — the
+rejection summary and findings, and approvals too, so every verdict has
+a durable record. Your FIX_NEEDED mail already carries `MR-Bead-ID`;
 point the worker at `bd show <mr-bead-id>` for the findings. Do not
-paraphrase findings into the mail body — the bead notes are the record.
+paraphrase findings into the mail body — the bead comments are the
+record.
 
 ### Score wisps
 
