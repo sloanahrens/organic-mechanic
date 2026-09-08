@@ -1,0 +1,50 @@
+## om Editorial Gate Policy
+
+> **Rig Policy — overrides formula instructions where they conflict.**
+
+This rig runs `om` as a named pre-merge editorial gate (**om-editorial**).
+Every merge request is editorially reviewed before merge; a
+`request_changes` verdict blocks the merge and rides the existing
+FIX_NEEDED loop back to the worker. Quality review in this rig is NOT
+measurement-only.
+
+### The gate contract
+
+The gate script (`~/gt/<rig>/scripts/om-gate.sh`) wraps `om review` and
+carries the verdict in its exit code:
+
+| Exit | Meaning | Refinery action |
+|------|---------|-----------------|
+| 0 | approve (or logged fail-open infra error) | proceed with the merge |
+| 1 | request_changes — editorial rejection | abort merge, FIX_NEEDED to the polecat (`Failure-Type: om-editorial`) |
+| 2 | infra error under fail-closed | skip the MR, escalate to Witness, do NOT send FIX_NEEDED |
+
+### Findings routing
+
+On rejection the script appends om's verdict summary and findings to the
+**MR bead's notes**. Your FIX_NEEDED mail already carries `MR-Bead-ID`;
+point the worker at `bd show <mr-bead-id>` for the findings. Do not
+paraphrase findings into the mail body — the bead notes are the record.
+
+### Score wisps
+
+The script records one quality-review-result wisp per completed review
+(approve and reject alike), in the shape gastown's quality-review plugin
+aggregates. Do not record a duplicate wisp for merges the gate reviewed.
+
+### Fail-open boundary
+
+An om execution error (exit 2 from `om review`) is infrastructure
+trouble, never a verdict. By default the gate fails open: it logs the
+error, records a failure wisp, and exits 0 so a flake cannot fake a
+rejection. A fail-open pass is always logged as such — if you see
+"fail-open: NOT blocking the merge" in gate output, mention it in your
+merge summary. Rigs that prefer to block on infra trouble install the
+gate with `--fail-closed`.
+
+### Do NOT
+
+- Merge an MR whose om gate exited 1.
+- Re-review the diff yourself when the gate is installed — om is the
+  editorial authority; your job is routing its verdict.
+- Treat exit 2 (or a logged fail-open pass) as an approval by om.
