@@ -1,0 +1,46 @@
+// Command stub is the fake reviewer backend used by backend tests. The
+// first argument selects a canned behavior; every mode first drains stdin
+// so the tests exercise the real prompt-in/verdict-out pipe contract.
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+func main() {
+	prompt, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "stub: read stdin:", err)
+		os.Exit(1)
+	}
+	mode := ""
+	if len(os.Args) > 1 {
+		mode = os.Args[1]
+	}
+	switch mode {
+	case "good":
+		// Echoes the prompt size in the summary so the test can verify
+		// the prompt actually arrived on stdin intact.
+		fmt.Printf(`{"score":0.85,"verdict":"approve","summary":"read %d prompt bytes","findings":[{"severity":"minor","path":"greet.go","line":3,"title":"naming","detail":"consider a clearer name"}]}`, len(prompt))
+		fmt.Println()
+	case "malformed":
+		fmt.Println("I reviewed the change and it looks pretty good overall!")
+	case "trailing-junk":
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
+		fmt.Println("P.S. hope that helps")
+	case "missing-score":
+		fmt.Println(`{"verdict":"approve","summary":"ok","findings":[]}`)
+	case "bad-enum":
+		fmt.Println(`{"score":0.5,"verdict":"maybe","summary":"ok","findings":[]}`)
+	case "empty":
+		// exit 0 with no output
+	case "fail":
+		fmt.Fprintln(os.Stderr, "stub: model backend exploded")
+		os.Exit(3)
+	default:
+		fmt.Fprintln(os.Stderr, "stub: unknown mode:", mode)
+		os.Exit(2)
+	}
+}
