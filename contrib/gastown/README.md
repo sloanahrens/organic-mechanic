@@ -9,9 +9,11 @@ What it does, per merge request:
 
 1. The refinery's rehearsal merge is reviewed by `om review`; the gate
    script's exit code carries the verdict (0 approve, 1 request_changes).
-2. On rejection, om's summary and findings are appended to the **MR
-   bead's notes**, so the existing FIX_NEEDED mail (which carries
-   `MR-Bead-ID`) leads the worker straight to them.
+2. On rejection, om's summary and findings are recorded as a **comment
+   on the MR bead** (`bd comments add`, visible in `bd show`), so the
+   existing FIX_NEEDED mail (which carries `MR-Bead-ID`) leads the
+   worker straight to them. Approvals get a comment too, so every
+   verdict leaves a durable record.
 3. Every completed review records a score wisp in gastown's
    quality-review-result shape, keeping per-worker quality aggregation
    working unchanged.
@@ -88,14 +90,17 @@ gt formula overlay show mol-refinery-patrol --rig <rig>
 # See the directive text injected at prime time
 gt directive show refinery --rig <rig>
 
-# Gate script smoke test against any repo (no gastown machinery needed):
+# Gate script smoke test against any repo (no gastown machinery needed).
+# --dir is the gate's flag for the repo directory (it forwards it to
+# `om review -C`; the gate accepts -C as an alias):
 ~/gt/<rig>/scripts/om-gate.sh --dir <repo> --base origin/main --head HEAD \
   --worker smoke-test --rig <rig>; echo "gate exit: $?"
 ```
 
 End-to-end proving ground: submit a deliberately bad MR and watch the
-FIX_NEEDED round-trip — the MR bead's notes should carry om's findings,
-and a `quality-review-result` wisp should exist for the run:
+FIX_NEEDED round-trip — the MR bead's comments (`bd show <mr-bead>`)
+should carry om's findings, and a `quality-review-result` wisp should
+exist for the run:
 
 ```bash
 bd list --json --all -l type:plugin-run,plugin:quality-review-result --created-after=-1h
@@ -106,12 +111,15 @@ bd list --json --all -l type:plugin-run,plugin:quality-review-result --created-a
 **Does:**
 
 - Gate every refinery merge on an om editorial verdict
-- Route rejection findings into the MR bead's notes (`bd update
-  --append-notes`), rider on the existing FIX_NEEDED transport
+- Route every verdict — rejection findings and approvals — into the MR
+  bead's comments (`bd comments add`, which exists in bd 1.2.2; `bd
+  update --append-notes` does not), rider on the existing FIX_NEEDED
+  transport
 - Record per-run score wisps compatible with the quality-review plugin's
   aggregation (`worker:`, `rig:`, `score:`, `recommendation:` labels)
 - Distinguish infra failure from rejection (om exit 2 vs 1), fail-open by
-  default and explicitly logged either way
+  default and explicitly logged either way; usage errors always exit 2 so
+  a misinvocation never reads as a verdict
 
 **Does not:**
 
