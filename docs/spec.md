@@ -1,0 +1,110 @@
+# organic-mechanic (om) — v1 spec
+
+Editorial reviewer CLI + gastown gate overlay. Produced by wayfinder ticket claude-cen.6;
+decisions inherited from the map (claude-cen): reviewer-not-loop posture, agent-agnostic
+backends, GitHub + self-hosted runner CI, rigs-day-one layout. Research basis:
+`docs/research/gastown-review-machinery.md`, `docs/research/ci-substrate.md`.
+
+## Problem Statement
+
+Agent-produced work merges on mechanical gates alone. Gastown's refinery rebases, runs
+build/lint/tests, and merges; its judgment step scores diffs but is measurement-only and
+never gates. Nothing editorial stands between a polecat's self-review and main. That
+blocks the configuration Sloan actually wants: cheap local-model workers producing volume,
+a stronger model holding the quality line, work iterating until it converges — without a
+human reading every diff.
+
+## Solution
+
+`om` is the missing reviewer. Point it at a branch or diff and it returns a structured
+editorial verdict: score, findings, approve/request_changes — with its exit code carrying
+the verdict. Because gastown refinery gates are named shell commands, a thin formula
+overlay adds `om` as a pre-merge gate: request_changes exits non-zero, the merge aborts,
+and the existing FIX_NEEDED transport carries om's findings back to the worker, which
+resumes its branch and fixes. The loop is gastown's; the judgment is om's.
+
+## User Stories
+
+1. As the overseer, I want every merge request editorially reviewed before merge, so that mechanically-green-but-wrong work never lands on main.
+2. As the overseer, I want to run cheap local-model workers with a stronger reviewer model, so that cost stays low without the quality floor collapsing.
+3. As the refinery, I want a gate command whose exit code carries the verdict, so that editorial rejection rides the existing gate mechanism with no Go changes to gastown.
+4. As a polecat, I want structured findings (severity, location, what and why) when my work bounces, so that my fix pass is targeted rather than a guess.
+5. As the overseer, I want review depth selectable (quick/standard/deep), so that cost scales with the stakes of the change.
+6. As the overseer, I want a per-repo rubric, so that each repo's review emphasizes what matters there (correctness, security, style weight, domain rules).
+7. As the overseer, I want om runnable standalone on any git branch or diff, so that review is not coupled to gastown dispatch.
+8. As a CI job, I want om runnable as a workflow step with machine-readable output, so that review verdicts can appear among the PR's green/red checks.
+9. As the overseer, I want every verdict durably recorded against the worker's identity, so that per-worker quality trends (gastown's existing aggregation) keep working.
+10. As om, I want to query history-man for related context (past reviews, related beads) when it exists, so that reviews get sharper as history accumulates.
+11. As the overseer, I want both human-readable and JSON output, so that the same run serves my eyes and the machines.
+12. As the overseer, I want the reviewer backend swappable by config, so that model choices remain configuration, never code.
+13. As the overseer, I want om's own repo gated by om, so that the tool dogfoods itself from its first working version.
+14. As the overseer, I want the approve threshold configurable, so that strictness can be tuned per repo as real data accumulates.
+15. As the overseer, I want tool failure distinguishable from rejection, so that an infra flake never silently blocks (or silently passes) a merge.
+
+## Implementation Decisions
+
+- **Language/layout**: Go (1.27+), module `github.com/sloanahrens/organic-mechanic`,
+  binary `om`, standard `cmd/` + `internal/` layout. Makefile targets `build`, `test`,
+  `lint`, `install` (gastown-uniform). Private GitHub repo, added as a gastown rig on
+  creation. Distribution is `go install`.
+- **Core command**: `om review` against a base/head ref pair, a branch, or a diff on
+  stdin. Depth flag mirrors gastown's `review_depth` vocabulary (quick/standard/deep).
+- **Verdict schema** (the CLI contract, JSON):
+  `{score: 0.0–1.0, verdict: "approve"|"request_changes", summary, findings: [{severity, path, line?, title, detail}]}`.
+  Verdict = score ≥ threshold. Threshold configurable, default 0.60 (gastown's
+  aggregation "OK" line).
+- **Exit codes**: 0 approve, 1 request_changes, 2 execution error. Gate semantics for 2
+  are the overlay's choice; default fail-open (an infra flake must not fake a rejection),
+  explicitly logged either way. This is the fail-open/fail-closed boundary of story 15.
+- **Reviewer backend**: a configured exec-able command — prompt in, structured response
+  out. Default backend: the claude CLI. The backend contract is documented so any local
+  model behind any CLI is one config entry (agent-agnostic per the map). No backend
+  identity appears anywhere in om's core.
+- **Rubric/config**: per-repo config file at the repo root, user-level fallback. Carries
+  rubric (review criteria and their weight), threshold, backend command, depth default.
+- **Gastown overlay**: ships in om's repo as a formula overlay + rig directive (the
+  pattern gastown's contrib-harnesses already use). Registers om as a named pre-merge
+  gate; on exit 1 it routes findings into the MR bead's notes so the existing FIX_NEEDED
+  mail carries them to the worker; on any run it records the score wisp in gastown's
+  existing quality-review shape, keeping per-worker aggregation intact.
+- **KB enrichment**: optional. When a history-man binary is configured, om queries it for
+  context related to the diff and includes results in the review prompt; when absent, om
+  runs identically without it. The query contract belongs to history-man's spec.
+- **CI**: GitHub Actions on PR — test + lint jobs on the self-hosted runner; om added as
+  its own check once M1 lands (story 13).
+
+## Testing Decisions
+
+- **The seam**: the CLI boundary with the reviewer backend stubbed. Tests point om's
+  config at a stub reviewer binary returning canned responses, run real `om review`
+  against fixture git repos, and assert on the observable contract: diff extraction,
+  prompt assembly, verdict parsing, JSON output, exit codes. No model calls in tests.
+- Unit tests below the seam only for the verdict schema (parse/validate/threshold edge
+  cases). Golden files for assembled prompts per depth.
+- Good tests here assert external behavior (output JSON, exit codes, files written),
+  never internals. Table-driven Go tests, standard library + minimal deps.
+- The gastown overlay is not tested in om's repo; it consumes the CLI contract, and its
+  proving ground is the dogfood milestone (om gating its own rig).
+
+## Out of Scope
+
+- Standalone loop-runner mode (running the converge loop outside gastown) — map fog.
+- Worker orchestration and model selection — gastown `role_agents` owns it.
+- Forgejo, and any forge integration beyond what gastown already does.
+- history-man's implementation (own spec); only the enrichment call-site lives in om.
+- Review aggregation/dashboards — gastown's quality-review plugin owns them.
+- Multi-user concerns, releases, versioned binaries.
+
+## Further Notes
+
+Milestones, each independently shippable:
+
+- **M1 — reviewer**: `om review` end-to-end with claude-CLI backend + stub-backend test
+  suite green in CI. Usable standalone from day one (story 7).
+- **M2 — gate**: gastown overlay; om gates its own rig's merges (dogfood, story 13);
+  FIX_NEEDED round-trip observed end-to-end with a deliberately bad MR.
+- **M3 — memory**: history-man enrichment call-site behind config, once hm exists.
+
+The overseer reviews om's early PRs by hand; om reviewing om (story 13) starts at M2.
+Execution mechanics (rig creation, convoy structure, who builds M1) belong to the map's
+Execution-handoff ticket, not this spec.
