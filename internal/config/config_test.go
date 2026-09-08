@@ -1,0 +1,268 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sloanahrens/organic-mechanic/internal/verdict"
+)
+
+// writeFile writes content at path, creating parent directories.
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestLoadPrecedence(t *testing.T) {
+	tests := []struct {
+		name      string
+		userFile  string // empty = no file
+		repoFile  string // empty = no file
+		overrides Overrides
+		want      Config
+		wantErr   string // substring; empty = expect success
+	}{
+		{
+			name: "no files no flags yields defaults",
+			want: Config{
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "user file overrides defaults",
+			userFile: `{"threshold": 0.8, "depth": "deep", "backend": ["mymodel", "--review"]}`,
+			want: Config{
+				Threshold: 0.8,
+				Backend:   []string{"mymodel", "--review"},
+				Depth:     DepthDeep,
+			},
+		},
+		{
+			name:     "repo file overrides defaults",
+			repoFile: `{"threshold": 0.75, "rubric": [{"name": "correctness", "weight": 2}]}`,
+			want: Config{
+				Rubric:    []Criterion{{Name: "correctness", Weight: 2}},
+				Threshold: 0.75,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "repo file overrides user file",
+			userFile: `{"threshold": 0.8, "depth": "deep"}`,
+			repoFile: `{"threshold": 0.5, "depth": "quick"}`,
+			want: Config{
+				Threshold: 0.5,
+				Backend:   []string{"claude"},
+				Depth:     DepthQuick,
+			},
+		},
+		{
+			name:     "flags override both files",
+			userFile: `{"threshold": 0.8}`,
+			repoFile: `{"threshold": 0.5, "depth": "quick", "backend": ["repo-model"]}`,
+			overrides: Overrides{
+				Threshold: ptr(0.9),
+				Depth:     ptr(DepthDeep),
+				Backend:   []string{"flag-model", "-x"},
+			},
+			want: Config{
+				Threshold: 0.9,
+				Backend:   []string{"flag-model", "-x"},
+				Depth:     DepthDeep,
+			},
+		},
+		{
+			name:     "partial sources merge per field",
+			userFile: `{"threshold": 0.7}`,
+			repoFile: `{"depth": "deep"}`,
+			want: Config{
+				Threshold: 0.7,
+				Backend:   []string{"claude"},
+				Depth:     DepthDeep,
+			},
+		},
+		{
+			name:     "repo zero threshold beats user nonzero",
+			userFile: `{"threshold": 0.8}`,
+			repoFile: `{"threshold": 0.0}`,
+			want: Config{
+				Threshold: 0,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:      "flag threshold alone over defaults",
+			overrides: Overrides{Threshold: ptr(0.33)},
+			want: Config{
+				Threshold: 0.33,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "rubric guidance passes through",
+			repoFile: `{"rubric": [{"name": "security", "weight": 1.5, "guidance": "check input handling"}]}`,
+			want: Config{
+				Rubric:    []Criterion{{Name: "security", Weight: 1.5, Guidance: "check input handling"}},
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "malformed repo file errors",
+			repoFile: `{not json`,
+			wantErr:  "config: parse",
+		},
+		{
+			name:     "malformed user file errors",
+			userFile: `[]`,
+			wantErr:  "config: parse",
+		},
+		{
+			name:     "unknown field errors",
+			repoFile: `{"treshold": 0.9}`,
+			wantErr:  "unknown field",
+		},
+		{
+			name:     "threshold out of range errors",
+			repoFile: `{"threshold": 1.5}`,
+			wantErr:  "out of range",
+		},
+		{
+			name:     "invalid depth errors",
+			repoFile: `{"depth": "exhaustive"}`,
+			wantErr:  `depth "exhaustive"`,
+		},
+		{
+			name:     "empty backend errors",
+			repoFile: `{"backend": []}`,
+			wantErr:  "backend command",
+		},
+		{
+			name:     "rubric criterion without name errors",
+			repoFile: `{"rubric": [{"weight": 1}]}`,
+			wantErr:  "name is required",
+		},
+		{
+			name:     "rubric criterion with zero weight errors",
+			repoFile: `{"rubric": [{"name": "style", "weight": 0}]}`,
+			wantErr:  "weight",
+		},
+		{
+			name:      "invalid flag value errors",
+			overrides: Overrides{Depth: ptr(Depth("casual"))},
+			wantErr:   `depth "casual"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			userDir := t.TempDir()
+			repoRoot := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", userDir)
+			if tt.userFile != "" {
+				writeFile(t, filepath.Join(userDir, "om", "config.json"), tt.userFile)
+			}
+			if tt.repoFile != "" {
+				writeFile(t, filepath.Join(repoRoot, RepoFileName), tt.repoFile)
+			}
+
+			got, err := Load(repoRoot, tt.overrides)
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("Load() = %+v, want error containing %q", got, tt.wantErr)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Load() error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			assertConfig(t, got, &tt.want)
+		})
+	}
+}
+
+func assertConfig(t *testing.T, got, want *Config) {
+	t.Helper()
+	if got.Threshold != want.Threshold {
+		t.Errorf("Threshold = %v, want %v", got.Threshold, want.Threshold)
+	}
+	if got.Depth != want.Depth {
+		t.Errorf("Depth = %q, want %q", got.Depth, want.Depth)
+	}
+	if len(got.Backend) != len(want.Backend) {
+		t.Errorf("Backend = %v, want %v", got.Backend, want.Backend)
+	} else {
+		for i := range want.Backend {
+			if got.Backend[i] != want.Backend[i] {
+				t.Errorf("Backend = %v, want %v", got.Backend, want.Backend)
+				break
+			}
+		}
+	}
+	if len(got.Rubric) != len(want.Rubric) {
+		t.Errorf("Rubric = %v, want %v", got.Rubric, want.Rubric)
+	} else {
+		for i := range want.Rubric {
+			if got.Rubric[i] != want.Rubric[i] {
+				t.Errorf("Rubric[%d] = %+v, want %+v", i, got.Rubric[i], want.Rubric[i])
+			}
+		}
+	}
+}
+
+func TestUserConfigPath(t *testing.T) {
+	t.Run("XDG_CONFIG_HOME set", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", "/xdg")
+		got, err := UserConfigPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join("/xdg", "om", "config.json"); got != want {
+			t.Errorf("UserConfigPath() = %q, want %q", got, want)
+		}
+	})
+	t.Run("falls back to ~/.config", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("HOME", "/home/tester")
+		got, err := UserConfigPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join("/home/tester", ".config", "om", "config.json"); got != want {
+			t.Errorf("UserConfigPath() = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestLoadUnreadableUserConfigIgnored: a home dir that cannot be resolved
+// must not break Load — user config is a fallback, never a requirement.
+func TestLoadNoHomeStillLoads(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	repoRoot := t.TempDir()
+	got, err := Load(repoRoot, Overrides{})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if got.Threshold != verdict.DefaultThreshold {
+		t.Errorf("Threshold = %v, want default %v", got.Threshold, verdict.DefaultThreshold)
+	}
+}
