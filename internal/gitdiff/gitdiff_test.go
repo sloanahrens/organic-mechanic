@@ -1,0 +1,341 @@
+package gitdiff
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// git runs a git command in dir, failing the test on error. Identity is passed
+// per-invocation so fixtures never depend on the host's git config.
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	base := []string{
+		"-c", "user.name=test", "-c", "user.email=test@example.com",
+		"-c", "commit.gpgsign=false", "-c", "core.autocrlf=false",
+	}
+	cmd := exec.Command("git", append(base, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// initRepo creates a fixture repo with an initial commit on branch main.
+func initRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	git(t, dir, "init", "-b", "main")
+	writeFile(t, dir, "README.md", "hello\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "initial")
+	return dir
+}
+
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFromRefsBasic(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "a.txt", "one\n")
+	writeFile(t, dir, "b.txt", "two\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "add a and b")
+
+	res, err := FromRefs(dir, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	if !strings.Contains(res.Text, "+one") || !strings.Contains(res.Text, "+two") {
+		t.Errorf("diff text missing added lines:\n%s", res.Text)
+	}
+	wantFiles := []string{"a.txt", "b.txt"}
+	if len(res.Files) != 2 || res.Files[0] != wantFiles[0] || res.Files[1] != wantFiles[1] {
+		t.Errorf("Files = %v, want %v", res.Files, wantFiles)
+	}
+}
+
+func TestFromRefsEmptyDiff(t *testing.T) {
+	dir := initRepo(t)
+
+	res, err := FromRefs(dir, "HEAD", "HEAD")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	if res.Text != "" {
+		t.Errorf("Text = %q, want empty", res.Text)
+	}
+	if len(res.Files) != 0 {
+		t.Errorf("Files = %v, want none", res.Files)
+	}
+}
+
+func TestFromRefsBadRef(t *testing.T) {
+	dir := initRepo(t)
+
+	_, err := FromRefs(dir, "no-such-ref", "HEAD")
+	if err == nil {
+		t.Fatal("FromRefs with bad ref: want error, got nil")
+	}
+	if !strings.Contains(err.Error(), "no-such-ref") {
+		t.Errorf("error should mention the bad ref: %v", err)
+	}
+}
+
+func TestFromRefsRename(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "old.txt", "stable content that git can match\nline two\nline three\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "add old.txt")
+	git(t, dir, "mv", "old.txt", "new.txt")
+	git(t, dir, "commit", "-m", "rename to new.txt")
+
+	res, err := FromRefs(dir, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	if !strings.Contains(res.Text, "rename from old.txt") || !strings.Contains(res.Text, "rename to new.txt") {
+		t.Errorf("diff text should record the rename:\n%s", res.Text)
+	}
+	if len(res.Files) != 1 || res.Files[0] != "new.txt" {
+		t.Errorf("Files = %v, want [new.txt] (new path for renames)", res.Files)
+	}
+}
+
+func TestFromBranchUsesMergeBase(t *testing.T) {
+	dir := initRepo(t)
+	git(t, dir, "checkout", "-b", "feature")
+	writeFile(t, dir, "feature.txt", "feature work\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "feature commit")
+	// Advance main past the branch point; this change must NOT appear in
+	// the branch diff (merge-base semantics, not tip-vs-tip).
+	git(t, dir, "checkout", "main")
+	writeFile(t, dir, "mainline.txt", "later main work\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "main moves on")
+	git(t, dir, "checkout", "feature")
+
+	res, err := FromBranch(dir, "feature")
+	if err != nil {
+		t.Fatalf("FromBranch: %v", err)
+	}
+	if !strings.Contains(res.Text, "+feature work") {
+		t.Errorf("diff should contain the branch change:\n%s", res.Text)
+	}
+	if strings.Contains(res.Text, "mainline.txt") {
+		t.Errorf("diff must not include main's post-branch commit:\n%s", res.Text)
+	}
+	if len(res.Files) != 1 || res.Files[0] != "feature.txt" {
+		t.Errorf("Files = %v, want [feature.txt]", res.Files)
+	}
+}
+
+func TestFromBranchMasterFallback(t *testing.T) {
+	dir := t.TempDir()
+	git(t, dir, "init", "-b", "master")
+	writeFile(t, dir, "README.md", "hello\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "initial")
+	git(t, dir, "checkout", "-b", "feature")
+	writeFile(t, dir, "feature.txt", "feature work\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "feature commit")
+
+	res, err := FromBranch(dir, "feature")
+	if err != nil {
+		t.Fatalf("FromBranch: %v", err)
+	}
+	if len(res.Files) != 1 || res.Files[0] != "feature.txt" {
+		t.Errorf("Files = %v, want [feature.txt]", res.Files)
+	}
+}
+
+func TestFromBranchNoDefaultBranch(t *testing.T) {
+	dir := t.TempDir()
+	git(t, dir, "init", "-b", "trunk")
+	writeFile(t, dir, "README.md", "hello\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "initial")
+
+	_, err := FromBranch(dir, "trunk")
+	if err == nil {
+		t.Fatal("FromBranch without main/master/origin: want error, got nil")
+	}
+	if !strings.Contains(err.Error(), "default branch") {
+		t.Errorf("error should explain the default-branch failure: %v", err)
+	}
+}
+
+func TestFromBranchBadBranch(t *testing.T) {
+	dir := initRepo(t)
+
+	_, err := FromBranch(dir, "no-such-branch")
+	if err == nil {
+		t.Fatal("FromBranch with bad branch: want error, got nil")
+	}
+}
+
+func TestFromReaderBasic(t *testing.T) {
+	diff := `diff --git a/a.txt b/a.txt
+index e69de29..d00491f 100644
+--- a/a.txt
++++ b/a.txt
+@@ -0,0 +1 @@
++one
+diff --git a/dir/b.txt b/dir/b.txt
+index e69de29..0cfbf08 100644
+--- a/dir/b.txt
++++ b/dir/b.txt
+@@ -0,0 +1 @@
++two
+`
+	res, err := FromReader(strings.NewReader(diff))
+	if err != nil {
+		t.Fatalf("FromReader: %v", err)
+	}
+	if res.Text != diff {
+		t.Errorf("Text should be the input diff verbatim")
+	}
+	want := []string{"a.txt", "dir/b.txt"}
+	if len(res.Files) != 2 || res.Files[0] != want[0] || res.Files[1] != want[1] {
+		t.Errorf("Files = %v, want %v", res.Files, want)
+	}
+}
+
+func TestFromReaderRename(t *testing.T) {
+	diff := `diff --git a/old.txt b/new.txt
+similarity index 100%
+rename from old.txt
+rename to new.txt
+`
+	res, err := FromReader(strings.NewReader(diff))
+	if err != nil {
+		t.Fatalf("FromReader: %v", err)
+	}
+	if len(res.Files) != 1 || res.Files[0] != "new.txt" {
+		t.Errorf("Files = %v, want [new.txt] (new path for renames)", res.Files)
+	}
+}
+
+func TestFromReaderBinaryAndDeletion(t *testing.T) {
+	diff := `diff --git a/blob.bin b/blob.bin
+new file mode 100644
+index 0000000..ce542ef
+Binary files /dev/null and b/blob.bin differ
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index d00491f..0000000
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-one
+`
+	res, err := FromReader(strings.NewReader(diff))
+	if err != nil {
+		t.Fatalf("FromReader: %v", err)
+	}
+	want := []string{"blob.bin", "gone.txt"}
+	if len(res.Files) != 2 || res.Files[0] != want[0] || res.Files[1] != want[1] {
+		t.Errorf("Files = %v, want %v", res.Files, want)
+	}
+}
+
+func TestFromReaderQuotedPath(t *testing.T) {
+	// git C-quotes paths containing special characters (here a tab).
+	diff := "diff --git \"a/wei\\trd.txt\" \"b/wei\\trd.txt\"\n" +
+		"index e69de29..d00491f 100644\n" +
+		"--- \"a/wei\\trd.txt\"\n" +
+		"+++ \"b/wei\\trd.txt\"\n" +
+		"@@ -0,0 +1 @@\n" +
+		"+one\n"
+	res, err := FromReader(strings.NewReader(diff))
+	if err != nil {
+		t.Fatalf("FromReader: %v", err)
+	}
+	if len(res.Files) != 1 || res.Files[0] != "wei\trd.txt" {
+		t.Errorf("Files = %v, want [wei\\trd.txt] unquoted", res.Files)
+	}
+}
+
+func TestFromReaderEmpty(t *testing.T) {
+	res, err := FromReader(strings.NewReader(""))
+	if err != nil {
+		t.Fatalf("FromReader: %v", err)
+	}
+	if res.Text != "" || len(res.Files) != 0 {
+		t.Errorf("empty input: Text=%q Files=%v, want empty", res.Text, res.Files)
+	}
+}
+
+// TestRoundTrip feeds a git-produced diff back through FromReader and
+// requires the same file list FromRefs reported — the stdin parser must not
+// diverge from git's own accounting.
+func TestRoundTrip(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "old.txt", "stable content that git can match\nline two\nline three\n")
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), []byte{0x00, 0x01, 0xff}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "setup")
+	git(t, dir, "mv", "old.txt", "renamed.txt")
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), []byte{0xfe, 0xfd, 0x02}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "README.md", "hello edited\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "rename, binary change, edit")
+
+	fromRefs, err := FromRefs(dir, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	fromReader, err := FromReader(strings.NewReader(fromRefs.Text))
+	if err != nil {
+		t.Fatalf("FromReader: %v", err)
+	}
+	if len(fromReader.Files) != len(fromRefs.Files) {
+		t.Fatalf("file lists diverge: FromRefs=%v FromReader=%v", fromRefs.Files, fromReader.Files)
+	}
+	for i := range fromRefs.Files {
+		if fromReader.Files[i] != fromRefs.Files[i] {
+			t.Errorf("file %d: FromRefs=%q FromReader=%q", i, fromRefs.Files[i], fromReader.Files[i])
+		}
+	}
+	if fromReader.Text != fromRefs.Text {
+		t.Error("FromReader should preserve diff text verbatim")
+	}
+}
+
+func TestFromRefsBinaryFile(t *testing.T) {
+	dir := initRepo(t)
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), []byte{0x00, 0x01, 0xff, 0xfe, 0x00}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "add binary")
+
+	res, err := FromRefs(dir, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	if !strings.Contains(res.Text, "Binary files") {
+		t.Errorf("diff text should mark binary change:\n%s", res.Text)
+	}
+	if len(res.Files) != 1 || res.Files[0] != "blob.bin" {
+		t.Errorf("Files = %v, want [blob.bin]", res.Files)
+	}
+}

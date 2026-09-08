@@ -1,0 +1,132 @@
+// Package gitdiff acquires the unified diff and changed-file list that om
+// hands to prompt assembly. Three input forms: an explicit base/head ref
+// pair, a branch (compared against its merge-base with the default branch),
+// and a unified diff read from a stream (stdin). Git operations shell out to
+// the git binary; nothing here links a git library.
+package gitdiff
+
+import (
+	"fmt"
+	"io"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// Result is the extracted diff handed to prompt assembly.
+type Result struct {
+	Text  string   // unified diff text
+	Files []string // changed file paths (new path for renames)
+}
+
+// runGit executes git in dir with deterministic diff settings and returns
+// stdout. Stderr is folded into the error for actionable messages.
+func runGit(dir string, args ...string) (string, error) {
+	base := []string{"-C", dir, "-c", "core.quotepath=false"}
+	cmd := exec.Command("git", append(base, args...)...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
+	}
+	return stdout.String(), nil
+}
+
+// diffArgs returns the shared flags for diff invocations: rename detection
+// on, no external drivers or color so output is stable across hosts.
+func diffArgs(extra ...string) []string {
+	return append([]string{"diff", "--no-color", "--no-ext-diff", "-M"}, extra...)
+}
+
+// extract produces the diff text and changed-file list between two revisions.
+func extract(dir, base, head string) (*Result, error) {
+	text, err := runGit(dir, diffArgs(base, head, "--")...)
+	if err != nil {
+		return nil, err
+	}
+	namesOut, err := runGit(dir, diffArgs("--name-only", "-z", base, head, "--")...)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for f := range strings.SplitSeq(namesOut, "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return &Result{Text: text, Files: files}, nil
+}
+
+// FromRefs extracts the diff between two explicit revisions.
+func FromRefs(dir, base, head string) (*Result, error) {
+	return extract(dir, base, head)
+}
+
+// FromBranch extracts a branch's own changes: the diff from its merge-base
+// with the repository's default branch to the branch tip. Commits landing on
+// the default branch after the branch point do not appear.
+func FromBranch(dir, branch string) (*Result, error) {
+	def, err := DefaultBranch(dir)
+	if err != nil {
+		return nil, err
+	}
+	baseOut, err := runGit(dir, "merge-base", def, branch)
+	if err != nil {
+		return nil, err
+	}
+	return extract(dir, strings.TrimSpace(baseOut), branch)
+}
+
+// FromReader extracts a Result from unified diff text on a stream (stdin).
+// The diff text is kept verbatim; the changed-file list is parsed from the
+// per-file headers.
+func FromReader(r io.Reader) (*Result, error) {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return nil, fmt.Errorf("reading diff: %w", err)
+	}
+	text := string(raw)
+	var files []string
+	for line := range strings.SplitSeq(text, "\n") {
+		if name, ok := strings.CutPrefix(line, "diff --git "); ok {
+			files = append(files, headerNewPath(name))
+		}
+	}
+	return &Result{Text: text, Files: files}, nil
+}
+
+// headerNewPath extracts the post-image path from the "a/old b/new" tail of a
+// "diff --git" header line. Paths with special characters arrive C-quoted
+// ("b/wei\trd.txt") and are unquoted.
+func headerNewPath(header string) string {
+	if strings.HasSuffix(header, `"`) {
+		if i := strings.LastIndex(header[:len(header)-1], `"`); i >= 0 {
+			if p, err := strconv.Unquote(header[i:]); err == nil {
+				return strings.TrimPrefix(p, "b/")
+			}
+		}
+	}
+	if i := strings.LastIndex(header, " b/"); i >= 0 {
+		return header[i+len(" b/"):]
+	}
+	return header
+}
+
+// DefaultBranch resolves the repository's default branch: origin/HEAD when a
+// remote declares one, otherwise the first of main/master that exists.
+func DefaultBranch(dir string) (string, error) {
+	if out, err := runGit(dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		return strings.TrimSpace(out), nil
+	}
+	for _, name := range []string{"main", "master"} {
+		if _, err := runGit(dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+name); err == nil {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("cannot determine default branch in %s: no origin/HEAD, main, or master", dir)
+}
