@@ -1,17 +1,14 @@
 package main
 
 import (
-	"fmt"
 	"os"
+
+	"github.com/sloanahrens/organic-mechanic/internal/cli"
 )
 
+// version is stamped at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Println("om version", version)
-		return
-	}
-	fmt.Fprintln(os.Stderr, "om: editorial reviewer — commands land in M1; see docs/spec.md")
-	os.Exit(2)
+	os.Exit(cli.Run(os.Args[1:], version, os.Stdin, os.Stdout, os.Stderr))
 }

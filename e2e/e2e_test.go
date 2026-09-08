@@ -1,0 +1,351 @@
+// Package e2e tests om at the seam defined in docs/spec.md: the real om
+// binary runs against fixture git repos with config pointing at a stub
+// reviewer binary, and the tests assert only the observable contract —
+// output JSON, exit codes, human-readable output. No model calls anywhere.
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sloanahrens/organic-mechanic/internal/verdict"
+)
+
+// omPath and stubPath are the om binary under test and the stub reviewer
+// backend, built once for the package by TestMain.
+var (
+	omPath   string
+	stubPath string
+)
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "om-e2e")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "mktemp:", err)
+		os.Exit(1)
+	}
+	omPath = filepath.Join(dir, "om")
+	stubPath = filepath.Join(dir, "stub")
+	for target, pkg := range map[string]string{
+		omPath:   "../cmd/om",
+		stubPath: "../internal/backend/testdata/stub",
+	} {
+		build := exec.Command("go", "build", "-o", target, pkg)
+		if out, err := build.CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "build %s: %v\n%s", pkg, err, out)
+			os.RemoveAll(dir)
+			os.Exit(1)
+		}
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// git runs a git command in dir with a fixed identity so fixtures never
+// depend on the host's git config.
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	base := []string{
+		"-c", "user.name=test", "-c", "user.email=test@example.com",
+		"-c", "commit.gpgsign=false", "-c", "core.autocrlf=false",
+	}
+	cmd := exec.Command("git", append(base, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// initRepo creates a fixture repo: an initial commit on main and a feature
+// branch that changes greet.go. The repo config points om at the stub
+// backend in the given mode; extra settings merge into .om.json.
+func initRepo(t *testing.T, stubMode string, extra map[string]any) string {
+	t.Helper()
+	dir := t.TempDir()
+	git(t, dir, "init", "-b", "main")
+	writeFile(t, dir, "greet.go", "package greet\n\nconst Greeting = \"hello\"\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "initial")
+	git(t, dir, "checkout", "-b", "feature")
+	writeFile(t, dir, "greet.go", "package greet\n\nconst Greeting = \"howdy\"\n")
+	git(t, dir, "commit", "-am", "change greeting")
+	git(t, dir, "checkout", "main")
+
+	cfg := map[string]any{"backend": []string{stubPath, stubMode}}
+	maps.Copy(cfg, extra)
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ".om.json", string(data))
+	return dir
+}
+
+// omResult captures one om invocation for assertions.
+type omResult struct {
+	exit   int
+	stdout string
+	stderr string
+}
+
+// runOM executes the om binary in dir with stdin as its input stream.
+// HOME and XDG_CONFIG_HOME point at an empty directory so host-level om
+// config can never leak into a test.
+func runOM(t *testing.T, dir, stdin string, args ...string) omResult {
+	t.Helper()
+	cmd := exec.Command(omPath, args...)
+	cmd.Dir = dir
+	fakeHome := t.TempDir()
+	cmd.Env = append(os.Environ(),
+		"HOME="+fakeHome,
+		"XDG_CONFIG_HOME="+filepath.Join(fakeHome, ".config"),
+	)
+	cmd.Stdin = strings.NewReader(stdin)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	res := omResult{stdout: stdout.String(), stderr: stderr.String()}
+	switch e := err.(type) {
+	case nil:
+	case *exec.ExitError:
+		res.exit = e.ExitCode()
+	default:
+		t.Fatalf("run om %v: %v", args, err)
+	}
+	return res
+}
+
+// parseVerdict decodes om's stdout (or --out file content) as a verdict
+// document, failing the test if it does not validate against the schema.
+func parseVerdict(t *testing.T, data string) *verdict.Result {
+	t.Helper()
+	res, err := verdict.Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("output is not a valid verdict document: %v\noutput:\n%s", err, data)
+	}
+	return res
+}
+
+// TestExitPathsAcrossInputForms is the core contract matrix: each exit
+// path (0 approve, 1 request_changes, 2 execution error) across each
+// input form (base/head refs, branch, stdin diff).
+func TestExitPathsAcrossInputForms(t *testing.T) {
+	forms := []struct {
+		name  string
+		args  []string
+		stdin bool
+	}{
+		{"refs", []string{"review", "--base", "main", "--head", "feature"}, false},
+		{"branch", []string{"review", "--branch", "feature"}, false},
+		{"stdin", []string{"review", "--stdin"}, true},
+	}
+	modes := []struct {
+		mode        string
+		wantExit    int
+		wantVerdict verdict.Decision
+	}{
+		{"good", 0, verdict.Approve},
+		{"reject", 1, verdict.RequestChanges},
+		{"fail", 2, ""},
+	}
+	for _, form := range forms {
+		for _, mode := range modes {
+			t.Run(form.name+"/"+mode.mode, func(t *testing.T) {
+				dir := initRepo(t, mode.mode, nil)
+				stdin := ""
+				if form.stdin {
+					stdin = git(t, dir, "diff", "main", "feature")
+				}
+				res := runOM(t, dir, stdin, form.args...)
+
+				if res.exit != mode.wantExit {
+					t.Errorf("exit = %d, want %d\nstdout:\n%s\nstderr:\n%s",
+						res.exit, mode.wantExit, res.stdout, res.stderr)
+				}
+				if mode.wantExit == 2 {
+					if res.stdout != "" {
+						t.Errorf("stdout should be empty on execution error, got:\n%s", res.stdout)
+					}
+					if !strings.Contains(res.stderr, "execution error") {
+						t.Errorf("stderr should say \"execution error\", got:\n%s", res.stderr)
+					}
+					return
+				}
+				v := parseVerdict(t, res.stdout)
+				if v.Verdict != mode.wantVerdict {
+					t.Errorf("verdict = %q, want %q", v.Verdict, mode.wantVerdict)
+				}
+				// Human-readable summary rides stderr so stdout stays
+				// machine-clean; it must name the verdict.
+				if !strings.Contains(res.stderr, string(mode.wantVerdict)) {
+					t.Errorf("stderr should contain human summary naming %q, got:\n%s",
+						mode.wantVerdict, res.stderr)
+				}
+			})
+		}
+	}
+}
+
+// TestMalformedBackendOutput: a backend that answers with prose instead of
+// a verdict document is an execution error, never a verdict.
+func TestMalformedBackendOutput(t *testing.T) {
+	dir := initRepo(t, "malformed", nil)
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "execution error") {
+		t.Errorf("stderr should say \"execution error\", got:\n%s", res.stderr)
+	}
+}
+
+// TestThresholdFromConfig: the verdict is derived from score and the
+// configured threshold — the backend's own verdict claim does not bind.
+// The stub scores 0.85 and claims approve; threshold 0.9 rejects it.
+func TestThresholdFromConfig(t *testing.T) {
+	dir := initRepo(t, "good", map[string]any{"threshold": 0.9})
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+	if res.exit != 1 {
+		t.Errorf("exit = %d, want 1\nstderr:\n%s", res.exit, res.stderr)
+	}
+	v := parseVerdict(t, res.stdout)
+	if v.Verdict != verdict.RequestChanges {
+		t.Errorf("verdict = %q, want %q", v.Verdict, verdict.RequestChanges)
+	}
+	if v.Score != 0.85 {
+		t.Errorf("score = %v, want 0.85", v.Score)
+	}
+}
+
+// TestThresholdFlagOverridesConfig: the --threshold flag outranks the repo
+// config file. Config would reject at 0.9; the flag re-approves at 0.5.
+func TestThresholdFlagOverridesConfig(t *testing.T) {
+	dir := initRepo(t, "good", map[string]any{"threshold": 0.9})
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--threshold", "0.5")
+	if res.exit != 0 {
+		t.Errorf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if v := parseVerdict(t, res.stdout); v.Verdict != verdict.Approve {
+		t.Errorf("verdict = %q, want %q", v.Verdict, verdict.Approve)
+	}
+}
+
+// TestOutFile: --out writes the JSON document to the file; stdout stays
+// empty and the human summary still appears on stderr.
+func TestOutFile(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	outPath := filepath.Join(t.TempDir(), "verdict.json")
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--out", outPath)
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if res.stdout != "" {
+		t.Errorf("stdout should be empty with --out, got:\n%s", res.stdout)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read --out file: %v", err)
+	}
+	if v := parseVerdict(t, string(data)); v.Verdict != verdict.Approve {
+		t.Errorf("verdict = %q, want %q", v.Verdict, verdict.Approve)
+	}
+	if !strings.Contains(res.stderr, "approve") {
+		t.Errorf("stderr should contain human summary, got:\n%s", res.stderr)
+	}
+}
+
+// TestDepthFlag: a valid depth is accepted; an invalid one is an
+// execution error before any backend runs.
+func TestDepthFlag(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	for _, depth := range []string{"quick", "standard", "deep"} {
+		res := runOM(t, dir, "", "review", "--branch", "feature", "--depth", depth)
+		if res.exit != 0 {
+			t.Errorf("--depth %s: exit = %d, want 0\nstderr:\n%s", depth, res.exit, res.stderr)
+		}
+	}
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--depth", "extreme")
+	if res.exit != 2 {
+		t.Errorf("--depth extreme: exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+}
+
+// TestUsageErrors: input-form misuse is an execution error, not a verdict.
+func TestUsageErrors(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	cases := [][]string{
+		{"review"}, // no input form
+		{"review", "--base", "main", "--branch", "feature"},   // two input forms
+		{"review", "--stdin", "--branch", "feature"},          // two input forms
+		{"review", "--branch", "feature", "--threshold", "x"}, // non-numeric threshold
+		{"frobnicate"}, // unknown command
+	}
+	for _, args := range cases {
+		res := runOM(t, dir, "", args...)
+		if res.exit != 2 {
+			t.Errorf("om %v: exit = %d, want 2\nstderr:\n%s", args, res.exit, res.stderr)
+		}
+	}
+}
+
+// TestBadRef: a ref git cannot resolve is an execution error.
+func TestBadRef(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	res := runOM(t, dir, "", "review", "--base", "no-such-ref", "--head", "feature")
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "execution error") {
+		t.Errorf("stderr should say \"execution error\", got:\n%s", res.stderr)
+	}
+}
+
+// TestEmptyDiff: nothing to review is an execution error (there is no
+// verdict to render), both for an identical ref pair and an empty stdin.
+func TestEmptyDiff(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"refs", []string{"review", "--base", "main", "--head", "main"}},
+		{"stdin", []string{"review", "--stdin"}},
+	} {
+		res := runOM(t, dir, "", tc.args...)
+		if res.exit != 2 {
+			t.Errorf("%s: exit = %d, want 2\nstderr:\n%s", tc.name, res.exit, res.stderr)
+		}
+	}
+}
+
+// TestVersion: om version prints the stamped version and exits 0.
+func TestVersion(t *testing.T) {
+	res := runOM(t, t.TempDir(), "", "version")
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.HasPrefix(res.stdout, "om version ") {
+		t.Errorf("stdout = %q, want prefix \"om version \"", res.stdout)
+	}
+}

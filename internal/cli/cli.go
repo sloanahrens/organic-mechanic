@@ -1,0 +1,213 @@
+// Package cli wires om's commands end-to-end: flag parsing, config
+// resolution, diff acquisition, prompt assembly, backend execution, verdict
+// derivation, and output. The exit code carries the verdict — 0 approve,
+// 1 request_changes, 2 execution error — so a gate can consume om with no
+// output parsing at all.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+
+	"github.com/sloanahrens/organic-mechanic/internal/backend"
+	"github.com/sloanahrens/organic-mechanic/internal/config"
+	"github.com/sloanahrens/organic-mechanic/internal/gitdiff"
+	"github.com/sloanahrens/organic-mechanic/internal/prompt"
+	"github.com/sloanahrens/organic-mechanic/internal/verdict"
+)
+
+// Exit codes: the CLI contract from docs/spec.md. ExitError covers both
+// execution failures and usage mistakes — anything that is not a verdict.
+const (
+	ExitApprove        = 0
+	ExitRequestChanges = 1
+	ExitError          = 2
+)
+
+const usage = `om — editorial reviewer
+
+Usage:
+  om review (--base <ref> [--head <ref>] | --branch <name> | --stdin) [options]
+  om version
+
+Review options:
+  -C <dir>            repository directory (default ".")
+  --base <ref>        review the diff from this ref to --head
+  --head <ref>        end of the --base diff (default "HEAD")
+  --branch <name>     review the branch's changes since its merge-base
+                      with the default branch
+  --stdin             review a unified diff read from stdin
+  --depth <d>         review depth: quick, standard, or deep
+  --threshold <t>     approve threshold in [0.0, 1.0]
+  --out <file>        write the JSON verdict to a file instead of stdout
+
+Exit codes: 0 approve, 1 request_changes, 2 execution error.
+`
+
+// Run executes om with the given arguments and streams, returning the
+// process exit code.
+func Run(args []string, version string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return ExitError
+	}
+	switch args[0] {
+	case "version":
+		fmt.Fprintln(stdout, "om version", version)
+		return ExitApprove
+	case "review":
+		return runReview(args[1:], stdin, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "om: unknown command %q\n\n%s", args[0], usage)
+		return ExitError
+	}
+}
+
+// runReview drives one review end-to-end and maps its outcome to an exit
+// code. Every failure path reports "execution error" so a gate reading
+// stderr can distinguish infra trouble from an editorial rejection.
+func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("om review", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("C", ".", "repository directory")
+	base := fs.String("base", "", "base ref of the diff")
+	head := fs.String("head", "HEAD", "head ref of the diff")
+	branch := fs.String("branch", "", "branch to review against its merge-base")
+	useStdin := fs.Bool("stdin", false, "read a unified diff from stdin")
+	depth := fs.String("depth", "", "review depth: quick, standard, or deep")
+	threshold := fs.String("threshold", "", "approve threshold in [0.0, 1.0]")
+	outFile := fs.String("out", "", "write the JSON verdict to this file")
+	if err := fs.Parse(args); err != nil {
+		return ExitError
+	}
+
+	forms := 0
+	for _, set := range []bool{*base != "", *branch != "", *useStdin} {
+		if set {
+			forms++
+		}
+	}
+	if forms != 1 {
+		fmt.Fprintf(stderr, "om: execution error: exactly one of --base, --branch, or --stdin is required\n\n%s", usage)
+		return ExitError
+	}
+
+	ov := config.Overrides{}
+	if *depth != "" {
+		d := config.Depth(*depth)
+		ov.Depth = &d
+	}
+	if *threshold != "" {
+		v, err := strconv.ParseFloat(*threshold, 64)
+		if err != nil {
+			fmt.Fprintf(stderr, "om: execution error: --threshold %q is not a number\n", *threshold)
+			return ExitError
+		}
+		ov.Threshold = &v
+	}
+
+	cfg, err := config.Load(repoRoot(*dir), ov)
+	if err != nil {
+		return fail(stderr, err)
+	}
+
+	var diff *gitdiff.Result
+	switch {
+	case *useStdin:
+		diff, err = gitdiff.FromReader(stdin)
+	case *branch != "":
+		diff, err = gitdiff.FromBranch(*dir, *branch)
+	default:
+		diff, err = gitdiff.FromRefs(*dir, *base, *head)
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+
+	p, err := prompt.Assemble(prompt.Input{Depth: cfg.Depth, Rubric: cfg.Rubric, Diff: diff})
+	if err != nil {
+		return fail(stderr, err)
+	}
+
+	res, err := backend.Run(context.Background(), cfg.Backend, p)
+	if err != nil {
+		return fail(stderr, err)
+	}
+
+	// The threshold is om's contract, not the backend's opinion: the final
+	// verdict is always derived from score and configured threshold.
+	res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
+
+	if err := writeJSON(res, *outFile, stdout); err != nil {
+		return fail(stderr, err)
+	}
+	writeHuman(stderr, res, cfg.Threshold)
+
+	if res.Verdict == verdict.Approve {
+		return ExitApprove
+	}
+	return ExitRequestChanges
+}
+
+// fail reports an execution error and returns the error exit code. The
+// "execution error" wording is load-bearing: it is how a fail-open gate
+// tells infra trouble apart from a request_changes rejection.
+func fail(stderr io.Writer, err error) int {
+	fmt.Fprintln(stderr, "om: execution error:", err)
+	return ExitError
+}
+
+// repoRoot locates the repository root for config lookup. Outside a git
+// repository (e.g. reviewing a stdin diff anywhere), the directory itself
+// is used and only user-level config applies.
+func repoRoot(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return dir
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// writeJSON emits the verdict document to outFile, or stdout when outFile
+// is empty.
+func writeJSON(res *verdict.Result, outFile string, stdout io.Writer) error {
+	data, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding verdict: %w", err)
+	}
+	data = append(data, '\n')
+	if outFile == "" {
+		_, err = stdout.Write(data)
+		return err
+	}
+	if err := os.WriteFile(outFile, data, 0o644); err != nil {
+		return fmt.Errorf("writing verdict: %w", err)
+	}
+	return nil
+}
+
+// writeHuman renders the readable summary. It goes to stderr so the same
+// run serves eyes and machines: stdout stays a clean JSON document.
+func writeHuman(w io.Writer, res *verdict.Result, threshold float64) {
+	fmt.Fprintf(w, "om review: %s — score %.2f (threshold %.2f)\n", res.Verdict, res.Score, threshold)
+	if res.Summary != "" {
+		fmt.Fprintf(w, "  %s\n", res.Summary)
+	}
+	if len(res.Findings) > 0 {
+		fmt.Fprintf(w, "  findings (%d):\n", len(res.Findings))
+		for _, f := range res.Findings {
+			loc := f.Path
+			if f.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", f.Path, f.Line)
+			}
+			fmt.Fprintf(w, "    [%s] %s — %s: %s\n", f.Severity, loc, f.Title, f.Detail)
+		}
+	}
+}
