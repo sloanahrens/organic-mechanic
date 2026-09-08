@@ -1,0 +1,185 @@
+// Package config loads om's configuration: rubric (review criteria and
+// weights), approve threshold, reviewer backend command, and default review
+// depth. Sources merge per field with precedence:
+//
+//	flags > repo file (.om.json) > user file > built-in defaults
+//
+// The user file lives at $XDG_CONFIG_HOME/om/config.json, falling back to
+// ~/.config/om/config.json. Missing files are not errors; malformed or
+// invalid files are.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/sloanahrens/organic-mechanic/internal/verdict"
+)
+
+// RepoFileName is the per-repo config file, looked up at the repo root.
+const RepoFileName = ".om.json"
+
+// Depth selects how much effort a review spends.
+type Depth string
+
+const (
+	DepthQuick    Depth = "quick"
+	DepthStandard Depth = "standard"
+	DepthDeep     Depth = "deep"
+)
+
+// Criterion is one rubric entry: a named review emphasis and its relative
+// weight. Guidance optionally elaborates what the criterion means for this
+// repo; it is passed through to the review prompt.
+type Criterion struct {
+	Name     string  `json:"name"`
+	Weight   float64 `json:"weight"`
+	Guidance string  `json:"guidance,omitempty"`
+}
+
+// Config is the fully resolved configuration.
+type Config struct {
+	// Rubric lists review criteria and weights. Empty means no per-repo
+	// emphasis: the reviewer runs a generic editorial review.
+	Rubric []Criterion
+	// Threshold is the score at or above which a review approves.
+	Threshold float64
+	// Backend is the reviewer command as argv (program + args), executed
+	// without a shell: prompt in, structured response out.
+	Backend []string
+	// Depth is the default review depth when no flag selects one.
+	Depth Depth
+}
+
+// Overrides carries flag-level settings, the highest-precedence source.
+// Nil/absent fields leave the file- or default-derived value in place.
+type Overrides struct {
+	Threshold *float64
+	Backend   []string
+	Depth     *Depth
+}
+
+// Default returns the built-in configuration: no rubric, the verdict
+// package's default threshold, the claude CLI backend, standard depth.
+func Default() *Config {
+	return &Config{
+		Threshold: verdict.DefaultThreshold,
+		Backend:   []string{"claude"},
+		Depth:     DepthStandard,
+	}
+}
+
+// fileConfig is the on-disk schema. Pointers distinguish "absent" from
+// "set to the zero value" so lower-precedence values survive partial files.
+type fileConfig struct {
+	Rubric    []Criterion `json:"rubric"`
+	Threshold *float64    `json:"threshold"`
+	Backend   []string    `json:"backend"`
+	Depth     *Depth      `json:"depth"`
+}
+
+// Load resolves configuration for the repo rooted at repoRoot, applying
+// flag overrides last. Missing config files are skipped silently.
+func Load(repoRoot string, ov Overrides) (*Config, error) {
+	cfg := Default()
+
+	userPath, err := UserConfigPath()
+	if err == nil {
+		if err := mergeFile(cfg, userPath); err != nil {
+			return nil, err
+		}
+	}
+	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName)); err != nil {
+		return nil, err
+	}
+
+	if ov.Threshold != nil {
+		cfg.Threshold = *ov.Threshold
+	}
+	if ov.Backend != nil {
+		cfg.Backend = ov.Backend
+	}
+	if ov.Depth != nil {
+		cfg.Depth = *ov.Depth
+	}
+
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// UserConfigPath returns the user-level config file location:
+// $XDG_CONFIG_HOME/om/config.json when XDG_CONFIG_HOME is set, else
+// ~/.config/om/config.json.
+func UserConfigPath() (string, error) {
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		return filepath.Join(x, "om", "config.json"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("config: locate user config: %w", err)
+	}
+	return filepath.Join(home, ".config", "om", "config.json"), nil
+}
+
+// mergeFile overlays settings from path onto cfg. A missing file is a
+// no-op; unreadable, malformed, or unrecognized content is an error.
+func mergeFile(cfg *Config, path string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("config: read %s: %w", path, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var fc fileConfig
+	if err := dec.Decode(&fc); err != nil {
+		return fmt.Errorf("config: parse %s: %w", path, err)
+	}
+	if fc.Rubric != nil {
+		cfg.Rubric = fc.Rubric
+	}
+	if fc.Threshold != nil {
+		cfg.Threshold = *fc.Threshold
+	}
+	if fc.Backend != nil {
+		cfg.Backend = fc.Backend
+	}
+	if fc.Depth != nil {
+		cfg.Depth = *fc.Depth
+	}
+	return nil
+}
+
+// validate checks the fully merged configuration.
+func (c *Config) validate() error {
+	if !(c.Threshold >= 0 && c.Threshold <= 1) {
+		return fmt.Errorf("config: threshold %v out of range [0.0, 1.0]", c.Threshold)
+	}
+	switch c.Depth {
+	case DepthQuick, DepthStandard, DepthDeep:
+	default:
+		return fmt.Errorf("config: depth %q must be %q, %q, or %q",
+			c.Depth, DepthQuick, DepthStandard, DepthDeep)
+	}
+	if len(c.Backend) == 0 || c.Backend[0] == "" {
+		return errors.New("config: backend command must name a program")
+	}
+	for i, cr := range c.Rubric {
+		if cr.Name == "" {
+			return fmt.Errorf("config: rubric[%d]: name is required", i)
+		}
+		if cr.Weight <= 0 {
+			return fmt.Errorf("config: rubric[%d] (%s): weight %v must be positive", i, cr.Name, cr.Weight)
+		}
+	}
+	return nil
+}
