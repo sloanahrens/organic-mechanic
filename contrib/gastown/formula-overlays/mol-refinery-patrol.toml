@@ -48,6 +48,10 @@ Interpret the exit code — this gate is named **om-editorial**:
   Skip this MR, leave the branch and MR bead intact, and escalate the om
   failure to the Witness.
 
-If the script itself is missing (path above does not exist), log that the
-om gate is not installed, escalate to the Witness, and fall back to the
-original measurement-only procedure above."""
+If the script itself is missing (path above does not exist), treat it
+exactly like exit 2 (infra error, fails closed): do NOT review the diff
+yourself, do NOT merge. Log that the om gate is not installed, skip this
+MR, leave the branch and MR bead intact, and escalate to the Witness.
+There is no fail-open fallback to the original measurement-only
+procedure — a missing gate script is a broken or incomplete install, not
+grounds to admit an unreviewed merge."""
