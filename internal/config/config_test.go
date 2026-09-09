@@ -452,6 +452,66 @@ func TestFileErrorClassification(t *testing.T) {
 			t.Fatalf("Load() error = %v, want it to mention \"timeout 0\"", err)
 		}
 	})
+	// om-j23: an out-of-range threshold, invalid depth, empty backend, or
+	// bad rubric entry set only in the repo file is exactly as deterministic
+	// as an unknown field — it fails identically on every run against this
+	// commit — so it must reach a gate as a FileError too, not just as an
+	// "execution error" a fail-open gate lets through.
+	t.Run("file-only threshold out of range is a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"threshold": 1.5}`)
+		_, err := Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want a *FileError", err)
+		}
+	})
+	t.Run("file-only invalid depth is a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"depth": "thorough"}`)
+		_, err := Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want a *FileError", err)
+		}
+	})
+	t.Run("empty backend from file is a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"backend": []}`)
+		_, err := Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want a *FileError", err)
+		}
+	})
+	t.Run("zero-weight rubric entry from file is a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "x", "weight": 0}]}`)
+		_, err := Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want a *FileError", err)
+		}
+	})
+	t.Run("flag-triggered threshold failure is not a FileError even with a file present", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"threshold": 0.9}`)
+		bad := 1.5
+		_, err := Load(repoRoot, Overrides{Threshold: &bad})
+		var fileErr *FileError
+		if errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want it NOT to be a *FileError (flag overrode the file)", err)
+		}
+	})
+	t.Run("flag-triggered depth failure is not a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		bad := Depth("thorough")
+		_, err := Load(repoRoot, Overrides{Depth: &bad})
+		var fileErr *FileError
+		if errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want it NOT to be a *FileError (no file involved)", err)
+		}
+	})
 }
 
 func TestUserConfigPath(t *testing.T) {

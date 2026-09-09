@@ -188,7 +188,7 @@ case "$om_exit" in
   *)
     detail="om review exited $om_exit: $om_stderr"
     case "$om_stderr" in
-      "om: config error:"*) fail_config "$detail" ;;
+      *"om: config error:"*) fail_config "$detail" ;;
       *) fail_infra "$detail" ;;
     esac
     ;;
