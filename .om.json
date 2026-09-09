@@ -1,6 +1,31 @@
 {
-  "backend": ["claude", "-p"],
+  "backend": [
+    "claude",
+    "-p"
+  ],
   "threshold": 0.6,
   "depth": "standard",
-  "timeout": 300
+  "timeout": 300,
+  "rubric": [
+    {
+      "name": "correctness",
+      "weight": 3,
+      "description": "Logic errors, unhandled edge cases, and broken invariants outrank all else."
+    },
+    {
+      "name": "contract-stability",
+      "weight": 2,
+      "description": "om's consumers are machines: exit codes, the JSON verdict schema, the backend stdin/stdout protocol, and CLI flag semantics are contracts. Flag any change that could break a consumer, and any error path that violates the documented exit-code semantics."
+    },
+    {
+      "name": "tests",
+      "weight": 2,
+      "description": "Changed behavior needs tests at the established seams: table-driven units for logic, golden files for prompts, stub-backend e2e for CLI behavior. Flag untested behavior changes and tests that assert implementation details."
+    },
+    {
+      "name": "clarity",
+      "weight": 1,
+      "description": "Code reads like the surrounding code; comments state constraints, not narration."
+    }
+  ]
 }
