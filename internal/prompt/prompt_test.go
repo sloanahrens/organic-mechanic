@@ -72,6 +72,50 @@ func TestAssembleNoRubric(t *testing.T) {
 	}
 }
 
+// TestAssembleNoContext confirms the repository-context section is omitted
+// entirely when Context is empty or blank — the unchanged default behavior
+// the with/without-context goldens depend on.
+func TestAssembleNoContext(t *testing.T) {
+	for name, ctx := range map[string]string{"empty": "", "blank": "  \n\t"} {
+		t.Run(name, func(t *testing.T) {
+			got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Context: ctx, Diff: fixtureDiff})
+			if err != nil {
+				t.Fatalf("Assemble: %v", err)
+			}
+			if strings.Contains(got, "# Repository context") {
+				t.Errorf("prompt has repository context section with Context = %q:\n%s", ctx, got)
+			}
+		})
+	}
+}
+
+// TestAssembleWithContext pins the assembled prompt when a repo-context
+// block is present, golden-tested like the depth variants.
+func TestAssembleWithContext(t *testing.T) {
+	got, err := Assemble(Input{
+		Depth:   config.DepthStandard,
+		Rubric:  fixtureRubric,
+		Context: "This repo favors small, single-purpose functions. Flag any change that grows a function past ~40 lines.\n",
+		Diff:    fixtureDiff,
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	golden := filepath.Join("testdata", "with_context.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatalf("write golden: %v", err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden (run with -update to create): %v", err)
+	}
+	if got != string(want) {
+		t.Errorf("prompt differs from %s\n--- got ---\n%s\n--- want ---\n%s", golden, got, want)
+	}
+}
+
 func TestAssembleErrors(t *testing.T) {
 	cases := []struct {
 		name string

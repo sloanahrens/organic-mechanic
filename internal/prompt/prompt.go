@@ -16,9 +16,10 @@ import (
 
 // Input carries everything prompt assembly consumes.
 type Input struct {
-	Depth  config.Depth
-	Rubric []config.Criterion
-	Diff   *gitdiff.Result
+	Depth   config.Depth
+	Rubric  []config.Criterion
+	Context string
+	Diff    *gitdiff.Result
 }
 
 // depthInstructions maps each review depth to its effort framing.
@@ -68,6 +69,12 @@ func Assemble(in Input) (string, error) {
 			}
 			b.WriteString("\n")
 		}
+	}
+
+	if ctx := strings.TrimSpace(in.Context); ctx != "" {
+		b.WriteString("\n# Repository context\n\n")
+		b.WriteString(ctx)
+		b.WriteString("\n")
 	}
 
 	b.WriteString("\n# Changed files\n\n")
