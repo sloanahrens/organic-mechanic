@@ -89,6 +89,16 @@ targets=("scripts/om-gate.sh" "formula-overlays/mol-refinery-patrol.toml" "direc
 
 status=0
 deployed_hashes=("" "" "")
+# Tracks which targets this run actually wrote new content to (as opposed
+# to finding them already IN_SYNC, or leaving a blocked HAND_EDITED/
+# UNMANAGED file untouched). Used below to warn about the om-sn6 hazard:
+# a hash match proves the FILE on disk is current, but proves nothing
+# about what a long-running consumer has loaded into its own context.
+written=("no" "no" "no")
+# Human-readable description of who/what consumes each target as prose
+# rather than as an executable — empty string means "not applicable"
+# (om-gate.sh is invoked fresh per run, so it has no staleness window).
+consumer_descriptions=("" "prose formula overlay loaded by om/refinery at prime time" "prose directive loaded by om/refinery at prime time")
 
 # Copy src_path to target_path, error-checking both the mkdir and the cp
 # (neither is checked by `set -u -o pipefail` alone — a read-only rig dir,
@@ -169,6 +179,7 @@ while [ "$i" -lt "${#sources[@]}" ]; do
         log "$target_rel: $state since last deploy — overwriting (--force)"
         if deploy_file "$src_path" "$target_path"; then
           deployed_hashes[i]="$src_hash"
+          written[i]="yes"
         else
           log "$target_rel: ERROR — failed to write $target_path"
           status=1
@@ -193,6 +204,7 @@ while [ "$i" -lt "${#sources[@]}" ]; do
       if deploy_file "$src_path" "$target_path"; then
         log "$target_rel: deployed ($state -> IN_SYNC)"
         deployed_hashes[i]="$src_hash"
+        written[i]="yes"
       else
         log "$target_rel: ERROR — failed to deploy $target_path"
         status=1
@@ -214,6 +226,22 @@ if [ "$check_only" = "yes" ]; then
 fi
 
 [ -f "$rig_dir/scripts/om-gate.sh" ] && chmod +x "$rig_dir/scripts/om-gate.sh"
+
+# om-sn6: a hash match (this run, or a later --check) proves the FILE on
+# disk is current. It proves nothing about what a consumer that is a
+# long-running agent — not a re-executed process — has actually loaded
+# into its context. om-gate.sh needs no signal here: it is invoked fresh
+# on every gate run, so it can never be "in-flight" on stale content. The
+# overlay and directive are consumed as prose at `gt prime` time by
+# om/refinery, which may already be running, so a write to either one
+# opens a staleness window until that consumer re-reads.
+i=0
+while [ "$i" -lt "${#targets[@]}" ]; do
+  if [ "${written[$i]}" = "yes" ] && [ -n "${consumer_descriptions[$i]}" ]; then
+    log "POST-DEPLOY: ${targets[$i]} changed — this is a ${consumer_descriptions[$i]}, and it will NOT notice the change on its own. Re-read is required before its behavior reflects this deploy (a green --check afterwards only confirms the file, not the consumer)."
+  fi
+  i=$((i + 1))
+done
 
 # Always (re)write the manifest, even when this run is blocked or a copy
 # failed — deployed_hashes holds src_hash for every file this run actually

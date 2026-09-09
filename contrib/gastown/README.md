@@ -85,6 +85,18 @@ artifact as unmanaged and exit 1 rather than upgrade it, until you either
 run `--force` (only once you've confirmed the diff is safe to lose) or
 hand-merge the differences and let a clean run establish the manifest.
 
+**After a deploy that changes the overlay or directive, re-read is your
+job, not the tooling's.** `om-gate.sh` is invoked fresh on every gate run,
+so it can't go stale. The overlay and directive are different: they're
+prose an already-running om/refinery loads once at `gt prime` time, so a
+deploy against a live rig leaves it executing the old content with no
+self-detected signal — a subsequent `--check` reports `IN_SYNC` because
+that only proves the *file* is current, not what the refinery has loaded
+(om-sn6, following up on om-c05). `deploy.sh` prints an explicit
+`POST-DEPLOY` line naming which of these it changed; treat that as an
+instruction to have the refinery re-read (`gt prime` again, or a targeted
+nudge/mail) before trusting its behavior reflects the deploy.
+
 Per-repo review behavior (rubric, threshold, backend, depth) lives in the
 target repo's `.om.json` — see the top-level README. This repo's own
 `.om.json` (claude backend, threshold 0.6, standard depth) is the
