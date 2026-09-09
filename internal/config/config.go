@@ -143,7 +143,7 @@ func Load(repoRoot string, ov Overrides) (*Config, error) {
 		cfg.TimeoutSeconds = *ov.Timeout
 	}
 
-	if err := cfg.validate(); err != nil {
+	if err := cfg.validate(ov); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -163,12 +163,13 @@ func UserConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "om", "config.json"), nil
 }
 
-// FileError wraps an error encountered loading or parsing a config file
-// (the user file or the repo's .om.json) — unreadable, malformed JSON, an
-// unrecognized field, or a conflicting field combination. It is distinct
-// from a post-merge validate() error (out-of-range threshold, missing
-// backend, …), which can equally stem from a CLI flag override and so
-// carries no such guarantee.
+// FileError wraps an error encountered loading or parsing a config file (the
+// user file or the repo's .om.json) — unreadable, malformed JSON, an
+// unrecognized field, a conflicting field combination, or a post-merge
+// validate() failure whose value could only have come from a file. A
+// validate() failure is wrapped only when it could not equally stem from a
+// CLI flag override — see validate's doc comment — since a flag-triggered
+// failure carries no such guarantee.
 //
 // The distinction matters to callers: a FileError is deterministic across
 // every run against this repo at this commit — the same file fails the
@@ -259,29 +260,48 @@ func (cfg *Config) resolveContextFile(repoRoot string) error {
 	return nil
 }
 
-// validate checks the fully merged configuration.
-func (c *Config) validate() error {
+// validate checks the fully merged configuration. Backend and Rubric have no
+// flag equivalent (runReview registers neither --backend nor --rubric), so a
+// violation on those fields can only originate from a config file and is
+// always wrapped as a *FileError. Threshold, Depth, and TimeoutSeconds do
+// have flag equivalents: a violation is wrapped as a *FileError only when ov
+// left the corresponding field unset, since Default's own values are always
+// valid — an unset override means the invalid value now in effect could only
+// have come from a merged file, never from the flag.
+func (c *Config) validate(ov Overrides) error {
 	if !(c.Threshold >= 0 && c.Threshold <= 1) {
-		return fmt.Errorf("config: threshold %v out of range [0.0, 1.0]", c.Threshold)
+		err := fmt.Errorf("config: threshold %v out of range [0.0, 1.0]", c.Threshold)
+		if ov.Threshold == nil {
+			return &FileError{err}
+		}
+		return err
 	}
 	switch c.Depth {
 	case DepthQuick, DepthStandard, DepthDeep:
 	default:
-		return fmt.Errorf("config: depth %q must be %q, %q, or %q",
+		err := fmt.Errorf("config: depth %q must be %q, %q, or %q",
 			c.Depth, DepthQuick, DepthStandard, DepthDeep)
+		if ov.Depth == nil {
+			return &FileError{err}
+		}
+		return err
 	}
 	if len(c.Backend) == 0 || c.Backend[0] == "" {
-		return errors.New("config: backend command must name a program")
+		return &FileError{errors.New("config: backend command must name a program")}
 	}
 	if c.TimeoutSeconds <= 0 {
-		return fmt.Errorf("config: timeout %d must be a positive number of seconds", c.TimeoutSeconds)
+		err := fmt.Errorf("config: timeout %d must be a positive number of seconds", c.TimeoutSeconds)
+		if ov.Timeout == nil {
+			return &FileError{err}
+		}
+		return err
 	}
 	for i, cr := range c.Rubric {
 		if cr.Name == "" {
-			return fmt.Errorf("config: rubric[%d]: name is required", i)
+			return &FileError{fmt.Errorf("config: rubric[%d]: name is required", i)}
 		}
 		if cr.Weight <= 0 {
-			return fmt.Errorf("config: rubric[%d] (%s): weight %v must be positive", i, cr.Name, cr.Weight)
+			return &FileError{fmt.Errorf("config: rubric[%d] (%s): weight %v must be positive", i, cr.Name, cr.Weight)}
 		}
 	}
 	return nil
