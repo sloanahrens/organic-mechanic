@@ -72,8 +72,9 @@ func Run(args []string, version string, stdin io.Reader, stdout, stderr io.Write
 }
 
 // runReview drives one review end-to-end and maps its outcome to an exit
-// code. Every failure path reports "execution error" so a gate reading
-// stderr can distinguish infra trouble from an editorial rejection.
+// code. Every failure path reports "execution error" (or, for a config
+// load failure, "config error" — see failConfig) so a gate reading stderr
+// can distinguish infra trouble from an editorial rejection.
 func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("om review", flag.ContinueOnError)
 	// Discard flag's own reporting: parse failures are re-reported through
@@ -137,6 +138,10 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	cfg, err := config.Load(repoRoot(*dir), ov)
 	if err != nil {
+		var fileErr *config.FileError
+		if errors.As(err, &fileErr) {
+			return failConfig(stderr, err)
+		}
 		return fail(stderr, err)
 	}
 
@@ -188,9 +193,32 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // fail reports an execution error and returns the error exit code. The
 // "execution error" wording is load-bearing: it is how a fail-open gate
 // tells infra trouble apart from a request_changes rejection. Every
-// exit-2 path must go through fail or failUsage.
+// exit-2 path must go through fail, failConfig, or failUsage.
 func fail(stderr io.Writer, err error) int {
 	fmt.Fprintln(stderr, "om: execution error:", err)
+	return ExitError
+}
+
+// failConfig reports a *config.FileError — an unreadable or malformed
+// config file, an unknown field, a conflicting field combination — under
+// its own "config error" wording, distinct from fail's generic "execution
+// error". Both still exit 2: this is not a new verdict, only a louder
+// label on an existing one. The distinction matters to a gate consumer
+// (contrib/gastown/om-gate.sh) because the two failure classes call for
+// opposite default handling. A config file error is deterministic — the
+// same repo, at the same commit, fails the same way on every run until a
+// human fixes the file — so a gate must never silently fail open on it:
+// doing so is how two merges once landed with editorial review silently
+// disabled (om-cix). Other exit-2 causes — a hung backend, a missing
+// tool, but also a post-merge validation failure like --timeout 0, which
+// can equally stem from a one-off bad flag rather than the file — are
+// left to fail's generic wording, where fail-open remains the documented
+// default (docs/spec.md story 15).
+// config.Load's own error already names the offending file and field
+// (e.g. `config: parse .om.json: json: unknown field "description"`);
+// this wrapper only adds the label a gate can match on.
+func failConfig(stderr io.Writer, err error) int {
+	fmt.Fprintln(stderr, "om: config error:", err)
 	return ExitError
 }
 

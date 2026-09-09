@@ -163,24 +163,44 @@ func UserConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "om", "config.json"), nil
 }
 
+// FileError wraps an error encountered loading or parsing a config file
+// (the user file or the repo's .om.json) — unreadable, malformed JSON, an
+// unrecognized field, or a conflicting field combination. It is distinct
+// from a post-merge validate() error (out-of-range threshold, missing
+// backend, …), which can equally stem from a CLI flag override and so
+// carries no such guarantee.
+//
+// The distinction matters to callers: a FileError is deterministic across
+// every run against this repo at this commit — the same file fails the
+// same way until a human edits it — so a gate consuming om (see
+// contrib/gastown/om-gate.sh) always fails closed on it rather than
+// defaulting to the fail-open behavior appropriate for a transient
+// execution error.
+type FileError struct {
+	err error
+}
+
+func (e *FileError) Error() string { return e.err.Error() }
+func (e *FileError) Unwrap() error { return e.err }
+
 // mergeFile overlays settings from path onto cfg. A missing file is a
-// no-op; unreadable, malformed, or unrecognized content is an error.
-// A context_file setting is recorded but not read yet — see
-// resolveContextFile — so a lower-precedence file's context_file can be
-// overridden before it is ever opened.
+// no-op; unreadable, malformed, or unrecognized content is an error,
+// always a *FileError. A context_file setting is recorded but not read
+// yet — see resolveContextFile — so a lower-precedence file's
+// context_file can be overridden before it is ever opened.
 func mergeFile(cfg *Config, path string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("config: read %s: %w", path, err)
+		return &FileError{fmt.Errorf("config: read %s: %w", path, err)}
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var fc fileConfig
 	if err := dec.Decode(&fc); err != nil {
-		return fmt.Errorf("config: parse %s: %w", path, err)
+		return &FileError{fmt.Errorf("config: parse %s: %w", path, err)}
 	}
 	if fc.Rubric != nil {
 		cfg.Rubric = fc.Rubric
@@ -198,7 +218,7 @@ func mergeFile(cfg *Config, path string) error {
 		cfg.TimeoutSeconds = *fc.Timeout
 	}
 	if fc.Context != nil && fc.ContextFile != nil {
-		return fmt.Errorf("config: %s: cannot set both context and context_file", path)
+		return &FileError{fmt.Errorf("config: %s: cannot set both context and context_file", path)}
 	}
 	if fc.ContextFile != nil {
 		cfg.contextFile = *fc.ContextFile
@@ -215,9 +235,12 @@ func mergeFile(cfg *Config, path string) error {
 // resolveContextFile reads the context_file recorded by the
 // highest-precedence source that set one, now that every config file has
 // merged and any lower-precedence context_file has had a chance to be
-// overridden. A missing file is still a loud error, never a silent skip.
-// The read is confined to repoRoot via os.OpenInRoot, regardless of which
-// file (user or repo) set it — an absolute path or a traversal (e.g.
+// overridden. A missing file is still a loud error, never a silent skip,
+// and always a *FileError: the referenced path is committed alongside the
+// config that names it, so failure to read it is exactly as deterministic
+// across runs against this repo commit as a malformed config file. The
+// read is confined to repoRoot via os.OpenInRoot, regardless of which file
+// (user or repo) set it — an absolute path or a traversal (e.g.
 // "../../etc/passwd") is rejected rather than escaping the repo.
 func (cfg *Config) resolveContextFile(repoRoot string) error {
 	if cfg.contextFile == "" {
@@ -225,12 +248,12 @@ func (cfg *Config) resolveContextFile(repoRoot string) error {
 	}
 	f, err := os.OpenInRoot(repoRoot, cfg.contextFile)
 	if err != nil {
-		return fmt.Errorf("config: %s: read context_file %q: %w", cfg.contextFileSrc, cfg.contextFile, err)
+		return &FileError{fmt.Errorf("config: %s: read context_file %q: %w", cfg.contextFileSrc, cfg.contextFile, err)}
 	}
 	defer f.Close()
 	content, err := io.ReadAll(f)
 	if err != nil {
-		return fmt.Errorf("config: %s: read context_file %q: %w", cfg.contextFileSrc, cfg.contextFile, err)
+		return &FileError{fmt.Errorf("config: %s: read context_file %q: %w", cfg.contextFileSrc, cfg.contextFile, err)}
 	}
 	cfg.Context = string(content)
 	return nil

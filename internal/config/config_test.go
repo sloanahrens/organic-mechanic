@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -412,6 +413,45 @@ func assertConfig(t *testing.T, got, want *Config) {
 			}
 		}
 	}
+}
+
+// TestFileErrorClassification: callers (the CLI's failConfig) distinguish
+// a broken config file from a post-merge validation failure via
+// errors.As(err, *FileError). A malformed/unknown-field file must satisfy
+// it; a flag-triggered validation failure (which never touches a file)
+// must not — that distinction is what lets a gate fail closed only on the
+// deterministic case (om-cix).
+func TestFileErrorClassification(t *testing.T) {
+	t.Run("unknown field in repo file is a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"treshold": 0.9}`)
+		_, err := Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want a *FileError", err)
+		}
+	})
+	t.Run("missing context_file is a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"context_file": "docs/does-not-exist.md"}`)
+		_, err := Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want a *FileError", err)
+		}
+	})
+	t.Run("flag-triggered validation failure is not a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		bad := 0
+		_, err := Load(repoRoot, Overrides{Timeout: &bad})
+		var fileErr *FileError
+		if errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want it NOT to be a *FileError (no file involved)", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "timeout 0") {
+			t.Fatalf("Load() error = %v, want it to mention \"timeout 0\"", err)
+		}
+	})
 }
 
 func TestUserConfigPath(t *testing.T) {
