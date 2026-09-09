@@ -56,6 +56,11 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
 - **Exit codes**: 0 approve, 1 request_changes, 2 execution error. Gate semantics for 2
   are the overlay's choice; default fail-open (an infra flake must not fake a rejection),
   explicitly logged either way. This is the fail-open/fail-closed boundary of story 15.
+  Exit 2 carries an "execution error" or "config error" label on stderr (same exit code,
+  distinct wording) so a gate can tell a transient infra flake apart from a malformed
+  `.om.json`/user config: the latter is deterministic — every run fails identically until
+  a human fixes the file — so `contrib/gastown/om-gate.sh` always fails closed on it,
+  regardless of `--fail-closed`.
 - **Reviewer backend**: a configured exec-able command — prompt in, structured response
   out. Default backend: the claude CLI. The backend contract is documented so any local
   model behind any CLI is one config entry (agent-agnostic per the map). No backend

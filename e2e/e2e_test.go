@@ -220,6 +220,33 @@ func TestMalformedBackendOutput(t *testing.T) {
 	}
 }
 
+// TestConfigError: a malformed repo config (here, an unknown field) is an
+// execution error like any other, but labeled "config error" rather than
+// the generic "execution error" — the wording a gate uses to fail closed
+// on a deterministic config problem instead of failing open as it would
+// for a transient infra flake (contrib/gastown/om-gate.sh). The message
+// must also name the offending field so a human fixing the file does not
+// have to guess.
+func TestConfigError(t *testing.T) {
+	dir := initRepo(t, "good", map[string]any{"treshold": 0.9})
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "config error") {
+		t.Errorf("stderr should say \"config error\", got:\n%s", res.stderr)
+	}
+	if strings.Contains(res.stderr, "execution error") {
+		t.Errorf("stderr should not say \"execution error\" for a config failure, got:\n%s", res.stderr)
+	}
+	if !strings.Contains(res.stderr, `"treshold"`) {
+		t.Errorf("stderr should name the offending field, got:\n%s", res.stderr)
+	}
+	if res.stdout != "" {
+		t.Errorf("stdout should be empty on config error, got:\n%s", res.stdout)
+	}
+}
+
 // TestThresholdFromConfig: the verdict is derived from score and the
 // configured threshold — the backend's own verdict claim does not bind.
 // The stub scores 0.85 and claims approve; threshold 0.9 rejects it.

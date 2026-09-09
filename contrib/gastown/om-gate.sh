@@ -16,6 +16,18 @@
 #   om exit 2 (execution error)  -> fail-open by default: log loudly and
 #                                   exit 0 (an infra flake must not fake a
 #                                   rejection). --fail-closed exits 2.
+#   om exit 2, stderr says       -> ALWAYS fail-closed (exit 2), regardless
+#   "om: config error:"             of --fail-closed. A malformed .om.json
+#                                    (or user config) is deterministic: the
+#                                    same repo at the same commit fails the
+#                                    same way on every run until a human
+#                                    fixes the file, so silently failing
+#                                    open here does not skip one flaky
+#                                    review — it disables editorial review
+#                                    for every merge until someone notices.
+#                                    That is exactly how om-cix happened:
+#                                    two merges landed unreviewed before the
+#                                    silent fail-open was caught.
 #
 # Usage errors (bad flags, missing --base/--head) always exit 2, even
 # without --fail-closed: a misinvocation must never read as a verdict.
@@ -98,6 +110,21 @@ fail_infra() {
   exit 0
 }
 
+# fail_config handles a deterministic config-loading failure (om's stderr
+# starts with "om: config error:" — see internal/cli/cli.go). Unlike
+# fail_infra, this never fails open and ignores --fail-closed (it is
+# already closed): a malformed .om.json fails identically on every run
+# until a human fixes the file, so failing open would silently disable
+# editorial review for every merge, not just skip one flaky check.
+fail_config() {
+  log "config error: $*"
+  record_wisp_failure "$*"
+  route_comment "om gate: config error — merge blocked (fail-closed)
+$*" "config error"
+  log "fail-closed: blocking the merge (exit 2); config errors always fail closed"
+  exit 2
+}
+
 # record_wisp <score> <recommendation> <description> — the shape gastown's
 # quality-review plugin aggregates (see plugins/quality-review/plugin.md).
 # Best-effort, but the failure reason is logged: an invisible error here
@@ -141,15 +168,30 @@ command -v jq >/dev/null 2>&1 || fail_infra "jq not found on PATH"
 
 verdict_file="$(mktemp "${TMPDIR:-/tmp}/om-verdict.XXXXXX")" \
   || fail_infra "mktemp failed"
-trap 'rm -f "$verdict_file"' EXIT
+stderr_file="$(mktemp "${TMPDIR:-/tmp}/om-stderr.XXXXXX")" \
+  || fail_infra "mktemp failed"
+trap 'rm -f "$verdict_file" "$stderr_file"' EXIT
 
 log "reviewing $base..$head in $dir"
-om review -C "$dir" --base "$base" --head "$head" --out "$verdict_file"
+# Captured (not streamed) so the gate can inspect the full text below to
+# tell a config error (fail-closed, always) apart from any other execution
+# error (fail-open by default) before it decides anything. Replayed to
+# stderr right after so nothing is lost from the CI log.
+om review -C "$dir" --base "$base" --head "$head" --out "$verdict_file" \
+  2>"$stderr_file"
 om_exit=$?
+om_stderr="$(cat "$stderr_file" 2>/dev/null)"
+[ -z "$om_stderr" ] || printf '%s\n' "$om_stderr" >&2
 
 case "$om_exit" in
   0|1) ;;
-  *) fail_infra "om review exited $om_exit" ;;
+  *)
+    detail="om review exited $om_exit: $om_stderr"
+    case "$om_stderr" in
+      "om: config error:"*) fail_config "$detail" ;;
+      *) fail_infra "$detail" ;;
+    esac
+    ;;
 esac
 
 # Validate the verdict shape before trusting any field: `jq -r` renders a
