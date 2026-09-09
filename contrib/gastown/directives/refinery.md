@@ -15,9 +15,9 @@ carries the verdict in its exit code:
 
 | Exit | Meaning | Refinery action |
 |------|---------|-----------------|
-| 0 | approve (or logged fail-open infra error) | proceed with the merge |
+| 0 | approve | proceed with the merge |
 | 1 | request_changes — editorial rejection | abort merge, FIX_NEEDED to the polecat (`Failure-Type: om-editorial`) |
-| 2 | infra error under fail-closed | skip the MR, escalate to Witness, do NOT send FIX_NEEDED |
+| 2 | infra error (always fails closed) | skip the MR, escalate to Witness, do NOT send FIX_NEEDED |
 
 ### Findings routing
 
@@ -34,19 +34,21 @@ The script records one quality-review-result wisp per completed review
 (approve and reject alike), in the shape gastown's quality-review plugin
 aggregates. Do not record a duplicate wisp for merges the gate reviewed.
 
-### Fail-open boundary
+### Fail-closed boundary
 
 An om execution error (exit 2 from `om review`) is infrastructure
-trouble, never a verdict. By default the gate fails open: it logs the
-error, records a failure wisp, and exits 0 so a flake cannot fake a
-rejection. A fail-open pass is always logged as such — if you see
-"fail-open: NOT blocking the merge" in gate output, mention it in your
-merge summary. Rigs that prefer to block on infra trouble install the
-gate with `--fail-closed`.
+trouble, never a verdict. The gate fails closed: it logs the error,
+records a failure wisp, and exits 2 so an unobtainable verdict can never
+be mistaken for an approval (om-yed). This trades throughput for safety —
+sustained infra trouble stalls the queue instead of admitting unreviewed
+merges, which is the accepted tradeoff. A fail-closed skip is always
+logged as such — if you see "fail-closed: blocking the merge" in gate
+output, escalate to the Witness per the table above and mention it in
+your merge summary.
 
 ### Do NOT
 
 - Merge an MR whose om gate exited 1.
 - Re-review the diff yourself when the gate is installed — om is the
   editorial authority; your job is routing its verdict.
-- Treat exit 2 (or a logged fail-open pass) as an approval by om.
+- Treat exit 2 as an approval by om.

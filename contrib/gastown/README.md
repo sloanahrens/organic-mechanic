@@ -17,9 +17,10 @@ What it does, per merge request:
 3. Every completed review records a score wisp in gastown's
    quality-review-result shape, keeping per-worker quality aggregation
    working unchanged.
-4. An om execution error is **fail-open by default**: loudly logged,
-   never a fake rejection (and never a claimed approval). Install with
-   `--fail-closed` to block instead.
+4. An om execution error **fails closed**: loudly logged, and blocks the
+   merge rather than risk a fake rejection or a fake approval — an
+   unobtainable verdict is never treated as a pass (om-yed). There is no
+   fail-open mode.
 
 ## What's in here
 
@@ -126,9 +127,9 @@ bd list --json --all -l type:plugin-run,plugin:quality-review-result --created-a
   transport
 - Record per-run score wisps compatible with the quality-review plugin's
   aggregation (`worker:`, `rig:`, `score:`, `recommendation:` labels)
-- Distinguish infra failure from rejection (om exit 2 vs 1), fail-open by
-  default and explicitly logged either way; usage errors always exit 2 so
-  a misinvocation never reads as a verdict
+- Distinguish infra failure from rejection (om exit 2 vs 1); an infra
+  failure fails closed and is explicitly logged; usage errors always
+  exit 2 so a misinvocation never reads as a verdict
 
 **Does not:**
 
@@ -141,7 +142,7 @@ bd list --json --all -l type:plugin-run,plugin:quality-review-result --created-a
 
 ## When to fork this
 
-Different threshold per rig, a fail-closed posture, deeper review for
-protected branches, or a different wisp taxonomy: copy the harness and
-adapt. `om-gate.sh` is argument-driven and has no gastown-specific state;
-the overlay text is where refinery behavior is decided.
+Different threshold per rig, deeper review for protected branches, or a
+different wisp taxonomy: copy the harness and adapt. `om-gate.sh` is
+argument-driven and has no gastown-specific state; the overlay text is
+where refinery behavior is decided.

@@ -220,6 +220,63 @@ func TestMalformedBackendOutput(t *testing.T) {
 	}
 }
 
+// TestGateScriptFailsClosedOnExecutionError pins contrib/gastown/
+// om-gate.sh's fail-closed policy on execution error (om-yed): an
+// unobtainable verdict must block the merge, never admit it. This is a
+// regression test for the incident that prompted the fix — a malformed
+// backend response fail-opened by default, and only the refinery's own
+// retry-and-distrust policy (not the gate) caught it that time.
+func TestGateScriptFailsClosedOnExecutionError(t *testing.T) {
+	dir := initRepo(t, "malformed", nil)
+
+	jqPath, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("jq not found on PATH")
+	}
+
+	// The gate script resolves `om`, `jq`, and (optionally) `bd`/`gt` by
+	// name via PATH. Build a minimal PATH exposing only what the script
+	// needs plus core system utilities (mktemp, shasum, cat) — deliberately
+	// never the real `bd`/`gt` on this machine, since a found `gt` would
+	// make record_wisp_failure place a live call against the Gas Town Dolt
+	// database as a side effect of running this test.
+	binDir := t.TempDir()
+	if err := os.Symlink(omPath, filepath.Join(binDir, "om")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(jqPath, filepath.Join(binDir, "jq")); err != nil {
+		t.Fatal(err)
+	}
+	minimalPath := strings.Join([]string{binDir, "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, string(os.PathListSeparator))
+
+	gateScript, err := filepath.Abs("../contrib/gastown/om-gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(gateScript, "--base", "main", "--head", "feature", "--dir", dir)
+	cmd.Env = []string{"PATH=" + minimalPath, "HOME=" + t.TempDir()}
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	exit := 0
+	switch e := runErr.(type) {
+	case nil:
+	case *exec.ExitError:
+		exit = e.ExitCode()
+	default:
+		t.Fatalf("run gate script: %v", runErr)
+	}
+
+	if exit != 2 {
+		t.Errorf("gate exit = %d, want 2 (fail closed on execution error)\nstdout:\n%s\nstderr:\n%s",
+			exit, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "fail-closed: blocking the merge") {
+		t.Errorf("stderr should confirm fail-closed, got:\n%s", stderr.String())
+	}
+}
+
 // TestConfigError: a malformed repo config (here, an unknown field) is an
 // execution error like any other, but labeled "config error" rather than
 // the generic "execution error" — the wording a gate uses to fail closed

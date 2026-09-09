@@ -13,24 +13,25 @@
 #                                   findings are recorded as a comment on
 #                                   the MR bead so the FIX_NEEDED mail
 #                                   carries them to the worker)
-#   om exit 2 (execution error)  -> fail-open by default: log loudly and
-#                                   exit 0 (an infra flake must not fake a
-#                                   rejection). --fail-closed exits 2.
-#   om exit 2, stderr says       -> ALWAYS fail-closed (exit 2), regardless
-#   "om: config error:"             of --fail-closed. A malformed .om.json
+#   om exit 2 (execution error)  -> fail-closed: log loudly and exit 2,
+#                                   blocking the merge. An unobtainable
+#                                   verdict is never an approval. This used
+#                                   to fail open by default (--fail-closed
+#                                   was an opt-in) until a backend flake
+#                                   nearly let an unreviewed branch merge —
+#                                   see om-yed. There is no fail-open mode.
+#   om exit 2, stderr says       -> Same fail-closed exit 2 as any other
+#   "om: config error:"             execution error. A malformed .om.json
 #                                    (or user config) is deterministic: the
 #                                    same repo at the same commit fails the
 #                                    same way on every run until a human
-#                                    fixes the file, so silently failing
-#                                    open here does not skip one flaky
-#                                    review — it disables editorial review
-#                                    for every merge until someone notices.
-#                                    That is exactly how om-cix happened:
-#                                    two merges landed unreviewed before the
-#                                    silent fail-open was caught.
+#                                    fixes the file — that is exactly how
+#                                    om-cix happened, two merges landed
+#                                    unreviewed before the fail-open of the
+#                                    time was caught.
 #
-# Usage errors (bad flags, missing --base/--head) always exit 2, even
-# without --fail-closed: a misinvocation must never read as a verdict.
+# Usage errors (bad flags, missing --base/--head) always exit 2: a
+# misinvocation must never read as a verdict.
 #
 # Every completed review — approve or reject — records a score wisp in
 # gastown's quality-review-result shape, keeping per-worker aggregation
@@ -50,7 +51,8 @@
 #                     is recorded as a comment on it
 #   --worker <name>   polecat name for the score wisp (default "unknown")
 #   --rig <name>      rig name for the score wisp (default "unknown")
-#   --fail-closed     exit 2 on om execution error instead of failing open
+#   --fail-closed     accepted for backward compatibility; no-op (fail-
+#                     closed is the only behavior now — see om-yed)
 #
 # Requires: om, jq. bd and gt are used when present (comment routing, wisp
 # recording) and skipped with a warning when absent. Comment routing uses
@@ -75,7 +77,6 @@ dir="."
 mr=""
 worker="unknown"
 rig="unknown"
-fail_closed="no"
 
 # Flag values are checked explicitly: `${2:?}` would abort with exit 1,
 # which the refinery reads as an editorial rejection.
@@ -88,7 +89,9 @@ while [ $# -gt 0 ]; do
     --mr) need_value "$@"; mr="$2"; shift 2 ;;
     --worker) need_value "$@"; worker="$2"; shift 2 ;;
     --rig) need_value "$@"; rig="$2"; shift 2 ;;
-    --fail-closed) fail_closed="yes"; shift ;;
+    # No-op: fail-closed is the only behavior now (om-yed). Accepted so
+    # any caller already passing it keeps working unchanged.
+    --fail-closed) shift ;;
     *) usage_error "unknown argument: $1" ;;
   esac
 done
@@ -97,25 +100,22 @@ done
 [ -n "$head" ] || usage_error "--head is required"
 
 # fail_infra handles anything that is not a verdict: missing tools, om
-# exit 2, unreadable output. Fail-open is the spec default — explicitly
-# logged either way so a silent pass is never truly silent.
+# exit 2, unreadable output. Fails closed unconditionally: an unobtainable
+# verdict is never an approval (om-yed). Always logged so a blocked merge
+# is never a silent mystery.
 fail_infra() {
   log "execution error: $*"
   record_wisp_failure "$*"
-  if [ "$fail_closed" = "yes" ]; then
-    log "fail-closed: blocking the merge (exit 2)"
-    exit 2
-  fi
-  log "fail-open: NOT blocking the merge (exit 0); this was an infra failure, not an approval"
-  exit 0
+  log "fail-closed: blocking the merge (exit 2)"
+  exit 2
 }
 
 # fail_config handles a deterministic config-loading failure (om's stderr
-# starts with "om: config error:" — see internal/cli/cli.go). Unlike
-# fail_infra, this never fails open and ignores --fail-closed (it is
-# already closed): a malformed .om.json fails identically on every run
-# until a human fixes the file, so failing open would silently disable
-# editorial review for every merge, not just skip one flaky check.
+# starts with "om: config error:" — see internal/cli/cli.go). Exits the
+# same way as fail_infra, but additionally routes a dedicated "config
+# error" comment to the MR bead: a malformed .om.json fails identically on
+# every run until a human fixes the file, which is worth calling out
+# distinctly from a transient backend flake in the durable record.
 fail_config() {
   log "config error: $*"
   record_wisp_failure "$*"
@@ -186,9 +186,9 @@ trap 'rm -f "$verdict_file" "$stderr_file"' EXIT
 
 log "reviewing $base..$head in $dir"
 # Captured (not streamed) so the gate can inspect the full text below to
-# tell a config error (fail-closed, always) apart from any other execution
-# error (fail-open by default) before it decides anything. Replayed to
-# stderr right after so nothing is lost from the CI log.
+# tell a config error (routes a dedicated bead comment) apart from any
+# other execution error before it decides anything; both fail closed.
+# Replayed to stderr right after so nothing is lost from the CI log.
 om review -C "$dir" --base "$base" --head "$head" --out "$verdict_file" \
   2>"$stderr_file"
 om_exit=$?
