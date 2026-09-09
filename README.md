@@ -77,7 +77,8 @@ file (bad JSON, unknown fields, invalid values) is an error.
   "rubric": [
     {"name": "correctness", "weight": 2, "guidance": "does the change do what it claims?"},
     {"name": "tests", "weight": 1}
-  ]
+  ],
+  "context_file": "docs/REVIEW-CONTEXT.md"
 }
 ```
 
@@ -88,3 +89,10 @@ file (bad JSON, unknown fields, invalid values) is an error.
 | `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out | `["claude"]` |
 | `timeout` | Positive whole seconds one backend run may take; expiry is an execution error (exit 2) | `300` |
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |
+| `context` | Free-prose repo context, inline, injected into the review prompt as its own section | empty (section omitted) |
+| `context_file` | Same, as a path to a file (e.g. `docs/REVIEW-CONTEXT.md`), always resolved relative to the repo root | empty (section omitted) |
+
+`context` and `context_file` are two forms of the same setting — set at most one per
+config file. A `context_file` that does not exist is an execution error (exit 2), not
+a silent skip. When neither is set, no "Repository context" section appears in the
+prompt and the assembled output is unchanged from today.

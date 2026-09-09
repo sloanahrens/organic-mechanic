@@ -62,6 +62,12 @@ type Config struct {
 	// TimeoutSeconds bounds one backend run; expiry is an execution
 	// error, never a verdict.
 	TimeoutSeconds int
+	// Context is optional free-prose injected into the review prompt as
+	// its own section. Set via the file schema's "context" (inline
+	// string) or "context_file" (path to a repo file, resolved relative
+	// to the repo root) — never both. Empty means the section is
+	// omitted, the unchanged default behavior.
+	Context string
 }
 
 // Overrides carries flag-level settings, the highest-precedence source.
@@ -87,11 +93,13 @@ func Default() *Config {
 // fileConfig is the on-disk schema. Pointers distinguish "absent" from
 // "set to the zero value" so lower-precedence values survive partial files.
 type fileConfig struct {
-	Rubric    []Criterion `json:"rubric"`
-	Threshold *float64    `json:"threshold"`
-	Backend   []string    `json:"backend"`
-	Depth     *Depth      `json:"depth"`
-	Timeout   *int        `json:"timeout"`
+	Rubric      []Criterion `json:"rubric"`
+	Threshold   *float64    `json:"threshold"`
+	Backend     []string    `json:"backend"`
+	Depth       *Depth      `json:"depth"`
+	Timeout     *int        `json:"timeout"`
+	Context     *string     `json:"context"`
+	ContextFile *string     `json:"context_file"`
 }
 
 // Load resolves configuration for the repo rooted at repoRoot, applying
@@ -101,11 +109,11 @@ func Load(repoRoot string, ov Overrides) (*Config, error) {
 
 	userPath, err := UserConfigPath()
 	if err == nil {
-		if err := mergeFile(cfg, userPath); err != nil {
+		if err := mergeFile(cfg, userPath, repoRoot); err != nil {
 			return nil, err
 		}
 	}
-	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName)); err != nil {
+	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName), repoRoot); err != nil {
 		return nil, err
 	}
 
@@ -144,7 +152,9 @@ func UserConfigPath() (string, error) {
 
 // mergeFile overlays settings from path onto cfg. A missing file is a
 // no-op; unreadable, malformed, or unrecognized content is an error.
-func mergeFile(cfg *Config, path string) error {
+// context_file is always resolved relative to repoRoot, regardless of
+// which file (user or repo) sets it.
+func mergeFile(cfg *Config, path, repoRoot string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -172,6 +182,19 @@ func mergeFile(cfg *Config, path string) error {
 	}
 	if fc.Timeout != nil {
 		cfg.TimeoutSeconds = *fc.Timeout
+	}
+	if fc.Context != nil && fc.ContextFile != nil {
+		return fmt.Errorf("config: %s: cannot set both context and context_file", path)
+	}
+	if fc.ContextFile != nil {
+		contextPath := filepath.Join(repoRoot, *fc.ContextFile)
+		data, err := os.ReadFile(contextPath)
+		if err != nil {
+			return fmt.Errorf("config: %s: read context_file %q: %w", path, *fc.ContextFile, err)
+		}
+		cfg.Context = string(data)
+	} else if fc.Context != nil {
+		cfg.Context = *fc.Context
 	}
 	return nil
 }
