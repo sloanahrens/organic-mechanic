@@ -24,12 +24,13 @@ func ptr[T any](v T) *T { return &v }
 
 func TestLoadPrecedence(t *testing.T) {
 	tests := []struct {
-		name      string
-		userFile  string // empty = no file
-		repoFile  string // empty = no file
-		overrides Overrides
-		want      Config
-		wantErr   string // substring; empty = expect success
+		name           string
+		userFile       string            // empty = no file
+		repoFile       string            // empty = no file
+		repoExtraFiles map[string]string // path relative to repoRoot -> content
+		overrides      Overrides
+		want           Config
+		wantErr        string // substring; empty = expect success
 	}{
 		{
 			name: "no files no flags yields defaults",
@@ -144,6 +145,77 @@ func TestLoadPrecedence(t *testing.T) {
 			},
 		},
 		{
+			name:     "repo file sets inline context",
+			repoFile: `{"context": "Watch for the legacy auth path."}`,
+			want: Config{
+				Context:   "Watch for the legacy auth path.",
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "repo file context overrides user file context",
+			userFile: `{"context": "user context"}`,
+			repoFile: `{"context": "repo context"}`,
+			want: Config{
+				Context:   "repo context",
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "repo file context_file reads referenced file",
+			repoFile: `{"context_file": "docs/REVIEW-CONTEXT.md"}`,
+			repoExtraFiles: map[string]string{
+				"docs/REVIEW-CONTEXT.md": "Focus on backward compatibility.\n",
+			},
+			want: Config{
+				Context:   "Focus on backward compatibility.\n",
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "user file context_file resolves relative to repo root",
+			userFile: `{"context_file": "notes/context.md"}`,
+			repoExtraFiles: map[string]string{
+				"notes/context.md": "From user config, resolved against repo root.\n",
+			},
+			want: Config{
+				Context:   "From user config, resolved against repo root.\n",
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "repo file context_file overrides user file context",
+			userFile: `{"context": "user inline context"}`,
+			repoFile: `{"context_file": "docs/REVIEW-CONTEXT.md"}`,
+			repoExtraFiles: map[string]string{
+				"docs/REVIEW-CONTEXT.md": "repo file context",
+			},
+			want: Config{
+				Context:   "repo file context",
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "missing context_file errors loudly",
+			repoFile: `{"context_file": "docs/does-not-exist.md"}`,
+			wantErr:  "read context_file",
+		},
+		{
+			name:     "context and context_file together errors",
+			repoFile: `{"context": "inline", "context_file": "docs/REVIEW-CONTEXT.md"}`,
+			wantErr:  "cannot set both context and context_file",
+		},
+		{
 			name:     "malformed repo file errors",
 			repoFile: `{not json`,
 			wantErr:  "config: parse",
@@ -211,6 +283,9 @@ func TestLoadPrecedence(t *testing.T) {
 			if tt.repoFile != "" {
 				writeFile(t, filepath.Join(repoRoot, RepoFileName), tt.repoFile)
 			}
+			for path, content := range tt.repoExtraFiles {
+				writeFile(t, filepath.Join(repoRoot, path), content)
+			}
 
 			got, err := Load(repoRoot, tt.overrides)
 			if tt.wantErr != "" {
@@ -245,6 +320,9 @@ func assertConfig(t *testing.T, got, want *Config) {
 	}
 	if got.TimeoutSeconds != want.TimeoutSeconds {
 		t.Errorf("TimeoutSeconds = %d, want %d", got.TimeoutSeconds, want.TimeoutSeconds)
+	}
+	if got.Context != want.Context {
+		t.Errorf("Context = %q, want %q", got.Context, want.Context)
 	}
 	if len(got.Backend) != len(want.Backend) {
 		t.Errorf("Backend = %v, want %v", got.Backend, want.Backend)

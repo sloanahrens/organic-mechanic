@@ -153,7 +153,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
-	p, err := prompt.Assemble(prompt.Input{Depth: cfg.Depth, Rubric: cfg.Rubric, Diff: diff})
+	p, err := prompt.Assemble(prompt.Input{Depth: cfg.Depth, Rubric: cfg.Rubric, Context: cfg.Context, Diff: diff})
 	if err != nil {
 		return fail(stderr, err)
 	}
