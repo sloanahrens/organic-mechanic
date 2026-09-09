@@ -21,9 +21,13 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
+      # No continue-on-error here: this job re-runs the suite to produce a
+      # coverage profile, and a failing suite must fail this job's status
+      # rather than being silently reported as "no coverage data" — the
+      # `test` job is the primary gate, but a red suite must not be able to
+      # hide behind a green coverage check too (om-9xn).
       - name: Run tests with coverage
         run: go test ./... -coverprofile=coverage.out
-        continue-on-error: true
       - name: Publish per-package coverage summary
         if: always()
         run: |
@@ -37,9 +41,19 @@ jobs:
             else
               echo "_No coverage data produced (test run failed before writing a profile)._"
             fi
-            echo
-            echo "_internal/cli shows ~0% here: it is covered behaviorally by the e2e suite,"
-            echo "which drives the built binary across the process boundary rather than"
-            echo "calling into the package in-process._"
+            # Only print the internal/cli caveat while it's still true —
+            # once that package gets unit tests, coverage.out will show it,
+            # and this note would go stale and start contradicting the data
+            # printed just above it.
+            if [ ! -f coverage.out ] || ! find internal/cli -name '*_test.go' -print -quit | grep -q .; then
+              echo
+              echo "_internal/cli shows ~0% here: it is covered behaviorally by the e2e suite,"
+              echo "which drives the built binary across the process boundary rather than"
+              echo "calling into the package in-process._"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
+        # continue-on-error stays here, not on the test step above: the
+        # summary must still publish (even a "no data" summary) after a
+        # test failure, but a glitch in this reporting step itself must
+        # never flip an already-correct job status.
         continue-on-error: true

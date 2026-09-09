@@ -422,13 +422,16 @@ func TestEmptyDiff(t *testing.T) {
 // TestContextWiring pins the --context/context_file wiring end-to-end
 // (om-8k7): a repo config setting either one must produce a prompt with a
 // Repository context section that actually reaches the backend, and a
-// context_file the repo doesn't have must fail before any backend runs.
-// The missing-file case is a *config.FileError (om-8ra): the referenced
+// context_file the repo doesn't have — or one that names a path outside
+// the repo — must fail before any backend runs. The missing-file and
+// traversal cases are both a *config.FileError (om-8ra): the referenced
 // path is committed alongside the config that names it, so it fails the
 // same way on every run against this commit until a human fixes it —
 // exactly the determinism that earns the config-error, fail-closed
 // classification (see failConfig, and om-cix for why that distinction
-// exists at all).
+// exists at all). The traversal case additionally pins om-7ae's
+// confinement (os.OpenInRoot) at the process boundary, not just in the
+// internal/config unit tests.
 func TestContextWiring(t *testing.T) {
 	t.Run("inline context reaches the prompt", func(t *testing.T) {
 		want := "Payments team owns billing.go; changes there need a second reviewer."
@@ -474,6 +477,44 @@ func TestContextWiring(t *testing.T) {
 		}
 		if !strings.Contains(res.stderr, "context_file") {
 			t.Errorf("stderr should name context_file, got:\n%s", res.stderr)
+		}
+		if res.stdout != "" {
+			t.Errorf("stdout should be empty on config error, got:\n%s", res.stdout)
+		}
+	})
+
+	t.Run("context_file traversal escaping repo root is a config error", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		writeFile(t, outsideDir, "secret.txt", "top secret\n")
+
+		dir := initRepo(t, "good", nil)
+		rel, err := filepath.Rel(dir, filepath.Join(outsideDir, "secret.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// initRepo already wrote .om.json with the backend setting; overwrite
+		// it with context_file added now that the traversal path — relative
+		// to the just-created repo dir — is known.
+		cfg := map[string]any{"backend": []string{stubPath, "good"}, "context_file": rel}
+		data, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dir, ".om.json", string(data))
+
+		res := runOM(t, dir, "", "review", "--branch", "feature")
+		if res.exit != 2 {
+			t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+		}
+		if !strings.Contains(res.stderr, "config error") {
+			t.Errorf("stderr should say \"config error\", got:\n%s", res.stderr)
+		}
+		if !strings.Contains(res.stderr, "context_file") {
+			t.Errorf("stderr should name context_file, got:\n%s", res.stderr)
+		}
+		if strings.Contains(res.stdout, "top secret") || strings.Contains(res.stderr, "top secret") {
+			t.Errorf("traversal leaked outside-repo content:\nstdout:\n%s\nstderr:\n%s", res.stdout, res.stderr)
 		}
 		if res.stdout != "" {
 			t.Errorf("stdout should be empty on config error, got:\n%s", res.stdout)
