@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -26,6 +27,22 @@ func main() {
 		// the prompt actually arrived on stdin intact.
 		fmt.Printf(`{"score":0.85,"verdict":"approve","summary":"read %d prompt bytes","findings":[{"severity":"minor","path":"greet.go","line":3,"title":"naming","detail":"consider a clearer name"}]}`, len(prompt))
 		fmt.Println()
+	case "echo":
+		// Returns the exact prompt text as the summary field (properly
+		// JSON-encoded, unlike the "good" mode's byte count) so e2e tests
+		// can pin prompt-assembly wiring — e.g. that a repo-config context
+		// setting actually reaches the backend.
+		out, err := json.Marshal(map[string]any{
+			"score":    0.9,
+			"verdict":  "approve",
+			"summary":  string(prompt),
+			"findings": []any{},
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub: marshal:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(out))
 	case "reject":
 		fmt.Println(`{"score":0.30,"verdict":"request_changes","summary":"needs work","findings":[{"severity":"major","path":"greet.go","line":3,"title":"wrong greeting","detail":"the greeting no longer matches the spec"}]}`)
 	case "malformed":

@@ -70,6 +70,14 @@ type Config struct {
 	// both. Empty means the section is omitted, the unchanged default
 	// behavior.
 	Context string
+
+	// contextFile and contextFileSrc track a still-unresolved context_file
+	// setting from the highest-precedence source merged so far. Resolution
+	// (the actual file read) is deferred until every file has merged, so a
+	// repo file can override a user file's context_file even when the
+	// user's path does not exist in this repo — see resolveContextFile.
+	contextFile    string
+	contextFileSrc string
 }
 
 // Overrides carries flag-level settings, the highest-precedence source.
@@ -111,11 +119,14 @@ func Load(repoRoot string, ov Overrides) (*Config, error) {
 
 	userPath, err := UserConfigPath()
 	if err == nil {
-		if err := mergeFile(cfg, userPath, repoRoot); err != nil {
+		if err := mergeFile(cfg, userPath); err != nil {
 			return nil, err
 		}
 	}
-	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName), repoRoot); err != nil {
+	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName)); err != nil {
+		return nil, err
+	}
+	if err := cfg.resolveContextFile(repoRoot); err != nil {
 		return nil, err
 	}
 
@@ -174,11 +185,10 @@ func (e *FileError) Unwrap() error { return e.err }
 
 // mergeFile overlays settings from path onto cfg. A missing file is a
 // no-op; unreadable, malformed, or unrecognized content is an error,
-// always a *FileError. context_file is always confined to repoRoot via
-// os.OpenInRoot, regardless of which file (user or repo) sets it — an
-// absolute path or a traversal (e.g. "../../etc/passwd") is rejected
-// rather than escaping the repo.
-func mergeFile(cfg *Config, path, repoRoot string) error {
+// always a *FileError. A context_file setting is recorded but not read
+// yet — see resolveContextFile — so a lower-precedence file's
+// context_file can be overridden before it is ever opened.
+func mergeFile(cfg *Config, path string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -211,19 +221,41 @@ func mergeFile(cfg *Config, path, repoRoot string) error {
 		return &FileError{fmt.Errorf("config: %s: cannot set both context and context_file", path)}
 	}
 	if fc.ContextFile != nil {
-		data, err := os.OpenInRoot(repoRoot, *fc.ContextFile)
-		if err != nil {
-			return &FileError{fmt.Errorf("config: %s: read context_file %q: %w", path, *fc.ContextFile, err)}
-		}
-		defer data.Close()
-		content, err := io.ReadAll(data)
-		if err != nil {
-			return &FileError{fmt.Errorf("config: %s: read context_file %q: %w", path, *fc.ContextFile, err)}
-		}
-		cfg.Context = string(content)
+		cfg.contextFile = *fc.ContextFile
+		cfg.contextFileSrc = path
+		cfg.Context = ""
 	} else if fc.Context != nil {
 		cfg.Context = *fc.Context
+		cfg.contextFile = ""
+		cfg.contextFileSrc = ""
 	}
+	return nil
+}
+
+// resolveContextFile reads the context_file recorded by the
+// highest-precedence source that set one, now that every config file has
+// merged and any lower-precedence context_file has had a chance to be
+// overridden. A missing file is still a loud error, never a silent skip,
+// and always a *FileError: the referenced path is committed alongside the
+// config that names it, so failure to read it is exactly as deterministic
+// across runs against this repo commit as a malformed config file. The
+// read is confined to repoRoot via os.OpenInRoot, regardless of which file
+// (user or repo) set it — an absolute path or a traversal (e.g.
+// "../../etc/passwd") is rejected rather than escaping the repo.
+func (cfg *Config) resolveContextFile(repoRoot string) error {
+	if cfg.contextFile == "" {
+		return nil
+	}
+	f, err := os.OpenInRoot(repoRoot, cfg.contextFile)
+	if err != nil {
+		return &FileError{fmt.Errorf("config: %s: read context_file %q: %w", cfg.contextFileSrc, cfg.contextFile, err)}
+	}
+	defer f.Close()
+	content, err := io.ReadAll(f)
+	if err != nil {
+		return &FileError{fmt.Errorf("config: %s: read context_file %q: %w", cfg.contextFileSrc, cfg.contextFile, err)}
+	}
+	cfg.Context = string(content)
 	return nil
 }
 

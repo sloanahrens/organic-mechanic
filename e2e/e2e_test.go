@@ -419,6 +419,68 @@ func TestEmptyDiff(t *testing.T) {
 	}
 }
 
+// TestContextWiring pins the --context/context_file wiring end-to-end
+// (om-8k7): a repo config setting either one must produce a prompt with a
+// Repository context section that actually reaches the backend, and a
+// context_file the repo doesn't have must fail before any backend runs.
+// The missing-file case is a *config.FileError (om-8ra): the referenced
+// path is committed alongside the config that names it, so it fails the
+// same way on every run against this commit until a human fixes it —
+// exactly the determinism that earns the config-error, fail-closed
+// classification (see failConfig, and om-cix for why that distinction
+// exists at all).
+func TestContextWiring(t *testing.T) {
+	t.Run("inline context reaches the prompt", func(t *testing.T) {
+		want := "Payments team owns billing.go; changes there need a second reviewer."
+		dir := initRepo(t, "echo", map[string]any{"context": want})
+		res := runOM(t, dir, "", "review", "--branch", "feature")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+		v := parseVerdict(t, res.stdout)
+		if !strings.Contains(v.Summary, "# Repository context") {
+			t.Errorf("prompt missing Repository context section:\n%s", v.Summary)
+		}
+		if !strings.Contains(v.Summary, want) {
+			t.Errorf("prompt missing configured context text:\n%s", v.Summary)
+		}
+	})
+
+	t.Run("context_file reaches the prompt", func(t *testing.T) {
+		want := "See docs/architecture.md before reviewing storage changes."
+		dir := initRepo(t, "echo", map[string]any{"context_file": "CONTEXT.md"})
+		writeFile(t, dir, "CONTEXT.md", want+"\n")
+		res := runOM(t, dir, "", "review", "--branch", "feature")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+		v := parseVerdict(t, res.stdout)
+		if !strings.Contains(v.Summary, "# Repository context") {
+			t.Errorf("prompt missing Repository context section:\n%s", v.Summary)
+		}
+		if !strings.Contains(v.Summary, want) {
+			t.Errorf("prompt missing context_file content:\n%s", v.Summary)
+		}
+	})
+
+	t.Run("missing context_file is a config error", func(t *testing.T) {
+		dir := initRepo(t, "good", map[string]any{"context_file": "does-not-exist.md"})
+		res := runOM(t, dir, "", "review", "--branch", "feature")
+		if res.exit != 2 {
+			t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+		}
+		if !strings.Contains(res.stderr, "config error") {
+			t.Errorf("stderr should say \"config error\", got:\n%s", res.stderr)
+		}
+		if !strings.Contains(res.stderr, "context_file") {
+			t.Errorf("stderr should name context_file, got:\n%s", res.stderr)
+		}
+		if res.stdout != "" {
+			t.Errorf("stdout should be empty on config error, got:\n%s", res.stdout)
+		}
+	})
+}
+
 // TestVersion: om version prints the stamped version and exits 0.
 func TestVersion(t *testing.T) {
 	res := runOM(t, t.TempDir(), "", "version")

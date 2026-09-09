@@ -213,6 +213,31 @@ func TestLoadPrecedence(t *testing.T) {
 			wantErr:  "read context_file",
 		},
 		{
+			name:     "repo file inline context overrides user file's missing context_file",
+			userFile: `{"context_file": "notes/does-not-exist-here.md"}`,
+			repoFile: `{"context": "repo context wins"}`,
+			want: Config{
+				Context:   "repo context wins",
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
+			name:     "repo file context_file overrides user file's missing context_file",
+			userFile: `{"context_file": "notes/does-not-exist-here.md"}`,
+			repoFile: `{"context_file": "docs/REVIEW-CONTEXT.md"}`,
+			repoExtraFiles: map[string]string{
+				"docs/REVIEW-CONTEXT.md": "repo context_file wins",
+			},
+			want: Config{
+				Context:   "repo context_file wins",
+				Threshold: verdict.DefaultThreshold,
+				Backend:   []string{"claude"},
+				Depth:     DepthStandard,
+			},
+		},
+		{
 			name:     "context and context_file together errors",
 			repoFile: `{"context": "inline", "context_file": "docs/REVIEW-CONTEXT.md"}`,
 			wantErr:  "cannot set both context and context_file",
@@ -400,6 +425,15 @@ func TestFileErrorClassification(t *testing.T) {
 	t.Run("unknown field in repo file is a FileError", func(t *testing.T) {
 		repoRoot := t.TempDir()
 		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"treshold": 0.9}`)
+		_, err := Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want a *FileError", err)
+		}
+	})
+	t.Run("missing context_file is a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"context_file": "docs/does-not-exist.md"}`)
 		_, err := Load(repoRoot, Overrides{})
 		var fileErr *FileError
 		if !errors.As(err, &fileErr) {
