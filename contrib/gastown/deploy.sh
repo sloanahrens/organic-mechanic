@@ -100,13 +100,35 @@ written=("no" "no" "no")
 # (om-gate.sh is invoked fresh per run, so it has no staleness window).
 consumer_descriptions=("" "prose formula overlay loaded by om/refinery at prime time" "prose directive loaded by om/refinery at prime time")
 
-# Copy src_path to target_path, error-checking both the mkdir and the cp
-# (neither is checked by `set -u -o pipefail` alone — a read-only rig dir,
+# Copy src_path to target_path via write-to-temp + same-filesystem rename,
+# error-checking the mkdir, the target's writability, and the cp/mv (none of
+# these are checked by `set -u -o pipefail` alone — a read-only rig dir,
 # full disk, or immutable target must not be reported as a successful
-# deploy). Returns non-zero on failure.
+# deploy). A plain `cp` opens the target O_TRUNC before writing: a write
+# that fails partway (ENOSPC, EIO) or is interrupted mid-copy leaves the
+# target truncated while the manifest still holds the previous hash, so the
+# next run misclassifies it as HAND_EDITED and refuses to repair it without
+# --force (om-1r1). Writing to a temp file in the same directory and
+# renaming into place means a failed write never touches target_path — the
+# rename is the only step that can change it, and it's atomic. But rename
+# permission is governed by the containing directory, not the target's own
+# mode, so an existing-but-unwritable target must be checked explicitly
+# (om-24o #3) — otherwise a chmod-0444 target would be silently replaced by
+# a successful rename instead of surfacing the permission failure. Returns
+# non-zero on failure.
 deploy_file() {
   local src_path="$1" target_path="$2"
-  mkdir -p "$(dirname "$target_path")" && cp "$src_path" "$target_path"
+  local tmp_path="$target_path.tmp.$$"
+  mkdir -p "$(dirname "$target_path")" || return 1
+  if [ -e "$target_path" ] && [ ! -w "$target_path" ]; then
+    return 1
+  fi
+  if cp "$src_path" "$tmp_path" && mv "$tmp_path" "$target_path"; then
+    return 0
+  else
+    rm -f "$tmp_path"
+    return 1
+  fi
 }
 
 # Pre-flight: every source artifact must exist before any target is
