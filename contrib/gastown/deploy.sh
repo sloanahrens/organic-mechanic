@@ -8,9 +8,10 @@
 # apart from a human eyeballing md5sums (see om-c05, om-rym). Every deploy
 # writes a manifest — source commit + per-file sha256 — to
 # <town>/<rig>/.gastown-harness-manifest.json, so a later run (or --check
-# alone) can classify each artifact as in sync, drifted, missing, or
-# hand-edited since the last deploy, instead of relying on an agent's habit
-# of running an ad hoc md5 check.
+# alone) can classify each artifact as in sync, drifted, missing, hand-edited
+# since the last deploy, or unmanaged (differs from source with no manifest
+# record — e.g. installed via the old bare-cp steps), instead of relying on
+# an agent's habit of running an ad hoc md5 check.
 #
 # Usage:
 #   deploy.sh --rig <name> [--town <path>] [--check] [--force]
@@ -24,8 +25,9 @@
 #
 # Exit codes:
 #   0   in sync (--check) or deploy completed with nothing blocked
-#   1   drift detected (--check), or a hand-edited file blocked deploy
-#   2   usage error or missing dependency (jq)
+#   1   drift detected (--check), or a hand-edited/unmanaged file blocked
+#       deploy, or a copy failed
+#   2   usage error, missing dependency (jq), or a source artifact is missing
 #
 # Requires: jq. git is used to stamp the source commit when available and
 # is skipped (source_commit "unknown") when absent.
@@ -88,12 +90,26 @@ targets=("scripts/om-gate.sh" "formula-overlays/mol-refinery-patrol.toml" "direc
 status=0
 deployed_hashes=("" "" "")
 
+# Copy src_path to target_path, error-checking both the mkdir and the cp
+# (neither is checked by `set -u -o pipefail` alone — a read-only rig dir,
+# full disk, or immutable target must not be reported as a successful
+# deploy). Returns non-zero on failure.
+deploy_file() {
+  local src_path="$1" target_path="$2"
+  mkdir -p "$(dirname "$target_path")" && cp "$src_path" "$target_path"
+}
+
 i=0
 while [ "$i" -lt "${#sources[@]}" ]; do
   src="${sources[$i]}"
   target_rel="${targets[$i]}"
   src_path="$script_dir/$src"
   target_path="$rig_dir/$target_rel"
+
+  if [ ! -f "$src_path" ]; then
+    log "FATAL: source artifact missing: $src_path"
+    exit 2
+  fi
   src_hash="$(sha256_of "$src_path")"
 
   if [ ! -f "$target_path" ]; then
@@ -104,7 +120,13 @@ while [ "$i" -lt "${#sources[@]}" ]; do
       state="IN_SYNC"
     else
       manifest_hash="$(printf '%s' "$manifest_json" | jq -r --arg f "$target_rel" '.files[$f] // empty')"
-      if [ -n "$manifest_hash" ] && [ "$manifest_hash" != "$installed_hash" ]; then
+      if [ -z "$manifest_hash" ]; then
+        # No manifest entry: we cannot tell "stale copy from the old bare-cp
+        # install steps" from "hand-merged content" apart — treat it as
+        # unmanaged and require --force rather than silently overwriting
+        # (om-24o #1).
+        state="UNMANAGED"
+      elif [ "$manifest_hash" != "$installed_hash" ]; then
         state="HAND_EDITED"
       else
         state="DRIFTED"
@@ -124,24 +146,35 @@ while [ "$i" -lt "${#sources[@]}" ]; do
       log "$target_rel: already in sync"
       deployed_hashes[i]="$src_hash"
       ;;
-    HAND_EDITED)
+    HAND_EDITED|UNMANAGED)
       if [ "$force" = "yes" ]; then
-        log "$target_rel: hand-edited since last deploy — overwriting (--force)"
-        mkdir -p "$(dirname "$target_path")"
-        cp "$src_path" "$target_path"
-        deployed_hashes[i]="$src_hash"
+        log "$target_rel: $state since last deploy — overwriting (--force)"
+        if deploy_file "$src_path" "$target_path"; then
+          deployed_hashes[i]="$src_hash"
+        else
+          log "$target_rel: ERROR — failed to write $target_path"
+          deployed_hashes[i]="$(sha256_of "$target_path" 2>/dev/null || true)"
+          status=1
+        fi
       else
-        log "$target_rel: hand-edited since last deploy — NOT overwriting (rerun with --force to replace, or merge your edits back into $src)"
-        installed_hash="$(sha256_of "$target_path")"
-        deployed_hashes[i]="$installed_hash"
+        if [ "$state" = "UNMANAGED" ]; then
+          log "$target_rel: differs from source with no deploy record — NOT overwriting (rerun with --force if this is stale content you want replaced, or hand-merge your changes into $src and rerun to record it)"
+        else
+          log "$target_rel: hand-edited since last deploy — NOT overwriting (rerun with --force to replace, or merge your edits back into $src)"
+        fi
+        deployed_hashes[i]="$(sha256_of "$target_path")"
         status=1
       fi
       ;;
     MISSING|DRIFTED)
-      mkdir -p "$(dirname "$target_path")"
-      cp "$src_path" "$target_path"
-      log "$target_rel: deployed ($state -> IN_SYNC)"
-      deployed_hashes[i]="$src_hash"
+      if deploy_file "$src_path" "$target_path"; then
+        log "$target_rel: deployed ($state -> IN_SYNC)"
+        deployed_hashes[i]="$src_hash"
+      else
+        log "$target_rel: ERROR — failed to deploy $target_path"
+        deployed_hashes[i]="$(sha256_of "$target_path" 2>/dev/null || true)"
+        status=1
+      fi
       ;;
   esac
   i=$((i + 1))
@@ -158,21 +191,27 @@ fi
 
 [ -f "$rig_dir/scripts/om-gate.sh" ] && chmod +x "$rig_dir/scripts/om-gate.sh"
 
+# Always record what is actually on disk, even when this run is blocked or
+# a copy failed — deployed_hashes already holds the correct current hash for
+# every file, deployed or not. A stale manifest (written only on full
+# success) misclassifies the *other*, untouched files as HAND_EDITED on the
+# next run, wedging the harness (om-24o #2). The non-zero exit code alone
+# signals an incomplete run.
+tmp_manifest="$(mktemp "${TMPDIR:-/tmp}/gastown-manifest.XXXXXX")"
+jq -n \
+  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg commit "$source_commit" \
+  --arg f0 "${targets[0]}" --arg h0 "${deployed_hashes[0]}" \
+  --arg f1 "${targets[1]}" --arg h1 "${deployed_hashes[1]}" \
+  --arg f2 "${targets[2]}" --arg h2 "${deployed_hashes[2]}" \
+  '{deployed_at: $ts, source_commit: $commit, files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}' \
+  > "$tmp_manifest"
+mkdir -p "$rig_dir"
+mv "$tmp_manifest" "$manifest"
 if [ "$status" -eq 0 ]; then
-  tmp_manifest="$(mktemp "${TMPDIR:-/tmp}/gastown-manifest.XXXXXX")"
-  jq -n \
-    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    --arg commit "$source_commit" \
-    --arg f0 "${targets[0]}" --arg h0 "${deployed_hashes[0]}" \
-    --arg f1 "${targets[1]}" --arg h1 "${deployed_hashes[1]}" \
-    --arg f2 "${targets[2]}" --arg h2 "${deployed_hashes[2]}" \
-    '{deployed_at: $ts, source_commit: $commit, files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}' \
-    > "$tmp_manifest"
-  mkdir -p "$rig_dir"
-  mv "$tmp_manifest" "$manifest"
   log "manifest written: $manifest (source commit $source_commit)"
 else
-  log "deploy incomplete — manifest NOT updated (resolve hand-edited files above, or rerun with --force)"
+  log "manifest updated to reflect actual on-disk state: $manifest — deploy incomplete (resolve blocked/failed files above, or rerun with --force)"
 fi
 
 exit "$status"
