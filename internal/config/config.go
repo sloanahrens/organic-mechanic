@@ -68,6 +68,14 @@ type Config struct {
 	// to the repo root) — never both. Empty means the section is
 	// omitted, the unchanged default behavior.
 	Context string
+
+	// contextFile and contextFileSrc track a still-unresolved context_file
+	// setting from the highest-precedence source merged so far. Resolution
+	// (the actual file read) is deferred until every file has merged, so a
+	// repo file can override a user file's context_file even when the
+	// user's path does not exist in this repo — see resolveContextFile.
+	contextFile    string
+	contextFileSrc string
 }
 
 // Overrides carries flag-level settings, the highest-precedence source.
@@ -109,11 +117,14 @@ func Load(repoRoot string, ov Overrides) (*Config, error) {
 
 	userPath, err := UserConfigPath()
 	if err == nil {
-		if err := mergeFile(cfg, userPath, repoRoot); err != nil {
+		if err := mergeFile(cfg, userPath); err != nil {
 			return nil, err
 		}
 	}
-	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName), repoRoot); err != nil {
+	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName)); err != nil {
+		return nil, err
+	}
+	if err := cfg.resolveContextFile(repoRoot); err != nil {
 		return nil, err
 	}
 
@@ -152,9 +163,10 @@ func UserConfigPath() (string, error) {
 
 // mergeFile overlays settings from path onto cfg. A missing file is a
 // no-op; unreadable, malformed, or unrecognized content is an error.
-// context_file is always resolved relative to repoRoot, regardless of
-// which file (user or repo) sets it.
-func mergeFile(cfg *Config, path, repoRoot string) error {
+// A context_file setting is recorded but not read yet — see
+// resolveContextFile — so a lower-precedence file's context_file can be
+// overridden before it is ever opened.
+func mergeFile(cfg *Config, path string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -187,15 +199,31 @@ func mergeFile(cfg *Config, path, repoRoot string) error {
 		return fmt.Errorf("config: %s: cannot set both context and context_file", path)
 	}
 	if fc.ContextFile != nil {
-		contextPath := filepath.Join(repoRoot, *fc.ContextFile)
-		data, err := os.ReadFile(contextPath)
-		if err != nil {
-			return fmt.Errorf("config: %s: read context_file %q: %w", path, *fc.ContextFile, err)
-		}
-		cfg.Context = string(data)
+		cfg.contextFile = *fc.ContextFile
+		cfg.contextFileSrc = path
+		cfg.Context = ""
 	} else if fc.Context != nil {
 		cfg.Context = *fc.Context
+		cfg.contextFile = ""
+		cfg.contextFileSrc = ""
 	}
+	return nil
+}
+
+// resolveContextFile reads the context_file recorded by the
+// highest-precedence source that set one, now that every config file has
+// merged and any lower-precedence context_file has had a chance to be
+// overridden. A missing file is still a loud error, never a silent skip.
+func (cfg *Config) resolveContextFile(repoRoot string) error {
+	if cfg.contextFile == "" {
+		return nil
+	}
+	contextPath := filepath.Join(repoRoot, cfg.contextFile)
+	data, err := os.ReadFile(contextPath)
+	if err != nil {
+		return fmt.Errorf("config: %s: read context_file %q: %w", cfg.contextFileSrc, cfg.contextFile, err)
+	}
+	cfg.Context = string(data)
 	return nil
 }
 
