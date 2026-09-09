@@ -14,3 +14,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make lint
+  coverage:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests with coverage
+        run: go test ./... -coverprofile=coverage.out
+        continue-on-error: true
+      - name: Publish per-package coverage summary
+        if: always()
+        run: |
+          {
+            echo "## Per-package coverage"
+            echo
+            if [ -f coverage.out ]; then
+              echo '```'
+              go tool cover -func=coverage.out
+              echo '```'
+            else
+              echo "_No coverage data produced (test run failed before writing a profile)._"
+            fi
+            echo
+            echo "_internal/cli shows ~0% here: it is covered behaviorally by the e2e suite,"
+            echo "which drives the built binary across the process boundary rather than"
+            echo "calling into the package in-process._"
+          } >> "$GITHUB_STEP_SUMMARY"
+        continue-on-error: true
