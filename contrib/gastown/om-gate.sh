@@ -166,6 +166,18 @@ route_comment() {
 command -v om >/dev/null 2>&1 || fail_infra "om binary not found on PATH"
 command -v jq >/dev/null 2>&1 || fail_infra "jq not found on PATH"
 
+# Log this script's own hash on every run: the cheapest possible defense
+# against silently running a drifted copy (om-c05). Deploy.sh's manifest
+# records the same hash under deploy, so "which version actually executed"
+# is answerable from the gate's own log line, not just from a separate
+# drift check that only runs when an agent remembers to run it.
+self_path="${BASH_SOURCE[0]:-$0}"
+if [ -r "$self_path" ]; then
+  self_hash="$(sha256sum "$self_path" 2>/dev/null | awk '{print $1}')"
+  [ -n "$self_hash" ] || self_hash="$(shasum -a 256 "$self_path" 2>/dev/null | awk '{print $1}')"
+  [ -n "$self_hash" ] && log "gate script sha256: $self_hash ($self_path)"
+fi
+
 verdict_file="$(mktemp "${TMPDIR:-/tmp}/om-verdict.XXXXXX")" \
   || fail_infra "mktemp failed"
 stderr_file="$(mktemp "${TMPDIR:-/tmp}/om-stderr.XXXXXX")" \
