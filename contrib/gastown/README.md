@@ -25,9 +25,10 @@ What it does, per merge request:
 
 | File | Purpose |
 |------|---------|
-| `om-gate.sh` | The gate script. Wraps `om review`, maps exit codes to gate semantics, routes findings to the MR bead, records the score wisp. Shellcheck-clean. |
+| `om-gate.sh` | The gate script. Wraps `om review`, maps exit codes to gate semantics, routes findings to the MR bead, records the score wisp. Logs its own sha256 on every run. Shellcheck-clean. |
 | `formula-overlays/mol-refinery-patrol.toml` | Formula overlay that turns the refinery's measurement-only `quality-review` step into the om-editorial gate. |
 | `directives/refinery.md` | Rig directive: the editorial-gate policy the refinery operates under, whatever formula it runs. |
+| `deploy.sh` | Installs, updates, or checks all three artifacts on a rig in one command, with a version-stamped manifest. Use this instead of the bare `cp` below. |
 
 Both layers are intentional (same shape as gastown's `polecat-pr-flow`
 harness): the directive sets rig-level policy, the overlay wires the
@@ -54,23 +55,28 @@ PATH (`bd` and `gt` are already there in any gastown install).
 # 1. The om binary
 go install github.com/sloanahrens/organic-mechanic/cmd/om@latest
 
-# 2. The gate script (rig-scoped)
-mkdir -p ~/gt/<rig>/scripts
-cp om-gate.sh ~/gt/<rig>/scripts/om-gate.sh
-chmod +x ~/gt/<rig>/scripts/om-gate.sh
-
-# 3. Formula overlay (rig-scoped)
-mkdir -p ~/gt/<rig>/formula-overlays
-cp formula-overlays/mol-refinery-patrol.toml ~/gt/<rig>/formula-overlays/mol-refinery-patrol.toml
-
-# 4. Rig directive (rig-scoped)
-mkdir -p ~/gt/<rig>/directives
-cp directives/refinery.md ~/gt/<rig>/directives/refinery.md
+# 2. The three harness artifacts (gate script, formula overlay, directive)
+./deploy.sh --rig <rig>
 ```
 
-Replace `<rig>` with your rig's name. If your rig already has a refinery
-directive or a `mol-refinery-patrol` overlay, merge this content into the
-existing files rather than overwriting them.
+Replace `<rig>` with your rig's name (deploys under `~/gt/<rig>/` by
+default; pass `--town <path>` for a non-default town root).
+
+`deploy.sh` replaces the old bare-`cp` install steps. It writes a
+version-stamped manifest (source commit + per-file sha256) to
+`~/gt/<rig>/.gastown-harness-manifest.json`, and on every subsequent run
+classifies each artifact as already in sync, needing an update, missing,
+or hand-edited on the rig since the last deploy — a hand-edited file is
+never silently clobbered; rerun with `--force` to replace it anyway, or
+merge your edits back into the source file here first. Run
+`./deploy.sh --rig <rig> --check` any time to report drift without
+writing anything (exit 1 if anything is out of sync) — this is the
+"belongs in the tooling" version of the installed-vs-repo check the
+refinery used to run by hand each cycle (om-c05).
+
+If your rig already has a refinery directive or a `mol-refinery-patrol`
+overlay with content beyond this harness, merge this content into the
+existing files by hand instead of running `deploy.sh` over them.
 
 Per-repo review behavior (rubric, threshold, backend, depth) lives in the
 target repo's `.om.json` — see the top-level README. This repo's own
@@ -80,6 +86,9 @@ dogfood configuration om is gated with.
 ## Verify it's active
 
 ```bash
+# All three artifacts match this repo, or say exactly how they don't
+./deploy.sh --rig <rig> --check
+
 # Overlay step IDs validate against the current formula
 gt doctor
 # Expect: overlay-health: N overlay(s) healthy
