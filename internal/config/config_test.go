@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,6 +307,49 @@ func TestLoadPrecedence(t *testing.T) {
 				tt.want.TimeoutSeconds = DefaultTimeoutSeconds
 			}
 			assertConfig(t, got, &tt.want)
+		})
+	}
+}
+
+// TestContextFileConfinement verifies that context_file cannot read files
+// outside the repo root, whether via a traversal chain or an absolute path.
+// This guards against exfiltrating arbitrary process-readable files into
+// the review prompt (om-7ae).
+func TestContextFileConfinement(t *testing.T) {
+	userDir := t.TempDir()
+	repoRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", userDir)
+
+	outsideDir := t.TempDir()
+	secretPath := filepath.Join(outsideDir, "secret.txt")
+	writeFile(t, secretPath, "top secret\n")
+
+	rel, err := filepath.Rel(repoRoot, secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name        string
+		contextFile string
+	}{
+		{name: "relative traversal escaping repo root", contextFile: rel},
+		{name: "absolute path", contextFile: secretPath},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoConfig := fmt.Sprintf(`{"context_file": %q}`, tt.contextFile)
+			writeFile(t, filepath.Join(repoRoot, RepoFileName), repoConfig)
+			defer os.Remove(filepath.Join(repoRoot, RepoFileName))
+
+			got, err := Load(repoRoot, Overrides{})
+			if err == nil {
+				t.Fatalf("Load() = %+v, want error rejecting path outside repo root", got)
+			}
+			if got != nil && strings.Contains(got.Context, "top secret") {
+				t.Fatalf("Load() leaked outside file content into Context: %q", got.Context)
+			}
 		})
 	}
 }

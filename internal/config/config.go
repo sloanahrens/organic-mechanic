@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -64,9 +65,10 @@ type Config struct {
 	TimeoutSeconds int
 	// Context is optional free-prose injected into the review prompt as
 	// its own section. Set via the file schema's "context" (inline
-	// string) or "context_file" (path to a repo file, resolved relative
-	// to the repo root) — never both. Empty means the section is
-	// omitted, the unchanged default behavior.
+	// string) or "context_file" (path to a repo file, confined to the
+	// repo root — traversal or symlinks escaping it are rejected) — never
+	// both. Empty means the section is omitted, the unchanged default
+	// behavior.
 	Context string
 }
 
@@ -152,8 +154,9 @@ func UserConfigPath() (string, error) {
 
 // mergeFile overlays settings from path onto cfg. A missing file is a
 // no-op; unreadable, malformed, or unrecognized content is an error.
-// context_file is always resolved relative to repoRoot, regardless of
-// which file (user or repo) sets it.
+// context_file is always confined to repoRoot via os.OpenInRoot, regardless
+// of which file (user or repo) sets it — an absolute path or a traversal
+// (e.g. "../../etc/passwd") is rejected rather than escaping the repo.
 func mergeFile(cfg *Config, path, repoRoot string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -187,12 +190,16 @@ func mergeFile(cfg *Config, path, repoRoot string) error {
 		return fmt.Errorf("config: %s: cannot set both context and context_file", path)
 	}
 	if fc.ContextFile != nil {
-		contextPath := filepath.Join(repoRoot, *fc.ContextFile)
-		data, err := os.ReadFile(contextPath)
+		data, err := os.OpenInRoot(repoRoot, *fc.ContextFile)
 		if err != nil {
 			return fmt.Errorf("config: %s: read context_file %q: %w", path, *fc.ContextFile, err)
 		}
-		cfg.Context = string(data)
+		defer data.Close()
+		content, err := io.ReadAll(data)
+		if err != nil {
+			return fmt.Errorf("config: %s: read context_file %q: %w", path, *fc.ContextFile, err)
+		}
+		cfg.Context = string(content)
 	} else if fc.Context != nil {
 		cfg.Context = *fc.Context
 	}
