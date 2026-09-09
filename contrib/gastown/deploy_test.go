@@ -326,6 +326,51 @@ func TestDeployCopyFailureIsSurfaced(t *testing.T) {
 	}
 }
 
+// om-1r1: a copy that fails partway (simulated here by making the target's
+// directory unwritable, so the temp-file write can't even be created) must
+// leave the existing target byte-for-byte untouched and must not leave a
+// stray temp file behind. The write-to-temp-then-rename pattern only ever
+// mutates target_path via the atomic rename, so a write that never reaches
+// that step cannot desynchronize on-disk content from the manifest — the
+// wedge this bead exists to close.
+func TestDeployAtomicWriteLeavesTargetIntactOnDirFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses the permission check this test relies on")
+	}
+	h := newHarness(t)
+	h.run() // establish a clean deployed state
+
+	appendLine(t, h.source("om-gate.sh"), "# upstream change to trigger a copy attempt")
+	target := h.target(relOMGate)
+	before := sha256File(t, target)
+	targetDir := filepath.Dir(target)
+	if err := os.Chmod(targetDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(targetDir, 0o755)
+
+	out, code := h.run()
+	if code != 1 {
+		t.Fatalf("copy failure: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "ERROR") {
+		t.Fatalf("copy failure not logged as an error:\n%s", out)
+	}
+	if got := sha256File(t, target); got != before {
+		t.Fatalf("target changed despite copy failure: got %s want %s", got, before)
+	}
+
+	entries, err := os.ReadDir(targetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp.") {
+			t.Fatalf("leftover temp file after failed write: %s", e.Name())
+		}
+	}
+}
+
 func TestDeployMissingSourceArtifactFails(t *testing.T) {
 	h := newHarness(t)
 	if err := os.Remove(h.source("om-gate.sh")); err != nil {
