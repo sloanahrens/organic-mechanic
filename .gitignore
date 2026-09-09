@@ -1,2 +1,6 @@
 bin/
 /om
+
+# Gas Town / beads runtime state (credential key, backups, locks — never tracked)
+.beads/
+.beads.gate.lock
