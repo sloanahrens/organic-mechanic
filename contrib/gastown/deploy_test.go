@@ -1,5 +1,5 @@
 // Package gastown tests deploy.sh — the om harness install/update/check
-// script in this directory — against the four-state classification
+// script in this directory — against the five-state classification
 // (MISSING/IN_SYNC/DRIFTED/HAND_EDITED/UNMANAGED) and exit-code contract
 // documented in its own header (om-24o #4). Each test shells out to a
 // throwaway copy of deploy.sh plus the shipped artifacts under a temp
@@ -149,17 +149,23 @@ func TestDeployDriftedSourceAutoRepairs(t *testing.T) {
 	}
 }
 
+// The hand-edit protection must survive across consecutive blocked runs,
+// not just the first one — a manifest write that records the blocked
+// file's own (hand-edited) hash would make the second run reclassify it
+// as DRIFTED and silently overwrite it (om-24o gate finding, deploy.sh:165).
 func TestDeployHandEditedBlockedWithoutForce(t *testing.T) {
 	h := newHarness(t)
 	h.run()
 	appendLine(t, h.target(relOMGate), "# local hand edit")
 	before := sha256File(t, h.target(relOMGate))
-	out, code := h.run()
-	if code != 1 {
-		t.Fatalf("hand-edited run: exit %d, want 1\n%s", code, out)
-	}
-	if got := sha256File(t, h.target(relOMGate)); got != before {
-		t.Fatalf("hand-edited target was modified: got %s want %s", got, before)
+	for attempt := 1; attempt <= 2; attempt++ {
+		out, code := h.run()
+		if code != 1 {
+			t.Fatalf("hand-edited run %d: exit %d, want 1\n%s", attempt, code, out)
+		}
+		if got := sha256File(t, h.target(relOMGate)); got != before {
+			t.Fatalf("hand-edited target was modified on run %d: got %s want %s", attempt, got, before)
+		}
 	}
 }
 
@@ -180,6 +186,10 @@ func TestDeployForceReplacesHandEdit(t *testing.T) {
 // bare-cp steps — a target that merely differs from source must be
 // classified UNMANAGED and blocked pending --force, not silently
 // overwritten as if the difference were harmless drift.
+// UNMANAGED protection must also survive across consecutive blocked runs:
+// a manifest write must not fabricate an entry for a file it never
+// deployed, or the second run would see installed_hash == manifest_hash
+// and reclassify DRIFTED instead of UNMANAGED, silently overwriting it.
 func TestDeployNoManifestDiffIsBlockedNotClobbered(t *testing.T) {
 	h := newHarness(t)
 	h.run()
@@ -188,15 +198,65 @@ func TestDeployNoManifestDiffIsBlockedNotClobbered(t *testing.T) {
 	}
 	appendLine(t, h.target(relOMGate), "# hand-merged content, no manifest yet")
 	before := sha256File(t, h.target(relOMGate))
-	out, code := h.run()
+	for attempt := 1; attempt <= 2; attempt++ {
+		out, code := h.run()
+		if code != 1 {
+			t.Fatalf("no-manifest diff run %d: exit %d, want 1\n%s", attempt, code, out)
+		}
+		if got := sha256File(t, h.target(relOMGate)); got != before {
+			t.Fatalf("no-manifest diff was clobbered on run %d: got %s want %s", attempt, got, before)
+		}
+		if _, err := os.Stat(h.manifest()); err != nil {
+			t.Fatalf("manifest not (re)written after blocked run %d: %v", attempt, err)
+		}
+		if got := readManifestHash(t, h.manifest(), relOMGate); got != "" {
+			t.Fatalf("blocked unmanaged file got a manifest entry on run %d: %q", attempt, got)
+		}
+	}
+}
+
+func TestDeployCheckOnCleanTreeExitsZero(t *testing.T) {
+	h := newHarness(t)
+	h.run()
+	out, code := h.run("--check")
+	if code != 0 {
+		t.Fatalf("--check on clean tree: exit %d, want 0\n%s", code, out)
+	}
+}
+
+// --check is documented ("report drift only; never write anything") as
+// always safe to run, including against a rig that has never been
+// deployed to at all.
+func TestDeployCheckNeverWrites(t *testing.T) {
+	h := newHarness(t)
+	out, code := h.run("--check")
+	if code != 1 { // nothing installed yet: every artifact reports MISSING
+		t.Fatalf("--check on empty rig: exit %d, want 1\n%s", code, out)
+	}
+	if _, err := os.Stat(h.manifest()); !os.IsNotExist(err) {
+		t.Fatalf("--check created a manifest: err=%v", err)
+	}
+	if _, err := os.Stat(h.target(relOMGate)); !os.IsNotExist(err) {
+		t.Fatalf("--check wrote a target file: err=%v", err)
+	}
+}
+
+// A blocked hand-edit must still read as HAND_EDITED (not DRIFTED) under
+// --check afterward — the same manifest-poisoning failure mode as
+// TestDeployHandEditedBlockedWithoutForce, observed through --check
+// instead of a plain run.
+func TestDeployCheckPreservesHandEditedClassification(t *testing.T) {
+	h := newHarness(t)
+	h.run()
+	appendLine(t, h.target(relOMGate), "# local hand edit")
+	h.run() // blocked; must not poison the manifest
+
+	out, code := h.run("--check")
 	if code != 1 {
-		t.Fatalf("no-manifest diff: exit %d, want 1\n%s", code, out)
+		t.Fatalf("--check after blocked run: exit %d, want 1\n%s", code, out)
 	}
-	if got := sha256File(t, h.target(relOMGate)); got != before {
-		t.Fatalf("no-manifest diff was clobbered: got %s want %s", got, before)
-	}
-	if _, err := os.Stat(h.manifest()); err != nil {
-		t.Fatalf("manifest not (re)written after blocked run: %v", err)
+	if !strings.Contains(out, relOMGate+": HAND_EDITED") {
+		t.Fatalf("hand-edited file misclassified after blocked run:\n%s", out)
 	}
 }
 
@@ -274,5 +334,35 @@ func TestDeployMissingSourceArtifactFails(t *testing.T) {
 	out, code := h.run()
 	if code != 2 {
 		t.Fatalf("missing source artifact: exit %d, want 2\n%s", code, out)
+	}
+}
+
+// The source-existence check must run as a pre-flight pass, before any
+// target is written — otherwise a missing source later in the list lets
+// exit 2 fire mid-loop, after earlier targets are already deployed but the
+// manifest write (which happens once, after the loop) never runs. That
+// leaves those already-deployed targets with a stale-or-absent manifest
+// entry, misclassified HAND_EDITED the next time their source changes
+// (om-24o gate finding, deploy.sh:109). Removing the *last* source, not the
+// first, is what exercises this: with a mid-loop check, om-gate.sh and the
+// overlay would already be on disk by the time the missing directive is
+// hit.
+func TestDeployMissingSourceArtifactWritesNothing(t *testing.T) {
+	h := newHarness(t)
+	if err := os.Remove(h.source(relDirective)); err != nil {
+		t.Fatal(err)
+	}
+	out, code := h.run()
+	if code != 2 {
+		t.Fatalf("missing source artifact: exit %d, want 2\n%s", code, out)
+	}
+	if _, err := os.Stat(h.target(relOMGate)); !os.IsNotExist(err) {
+		t.Fatalf("om-gate.sh was written despite a later missing source: err=%v", err)
+	}
+	if _, err := os.Stat(h.target(relOverlay)); !os.IsNotExist(err) {
+		t.Fatalf("overlay was written despite a later missing source: err=%v", err)
+	}
+	if _, err := os.Stat(h.manifest()); !os.IsNotExist(err) {
+		t.Fatalf("manifest was written despite a fatal missing-source error: err=%v", err)
 	}
 }

@@ -66,9 +66,11 @@ default; pass `--town <path>` for a non-default town root).
 version-stamped manifest (source commit + per-file sha256) to
 `~/gt/<rig>/.gastown-harness-manifest.json`, and on every subsequent run
 classifies each artifact as already in sync, needing an update, missing,
-or hand-edited on the rig since the last deploy — a hand-edited file is
-never silently clobbered; rerun with `--force` to replace it anyway, or
-merge your edits back into the source file here first. Run
+hand-edited since the last deploy, or unmanaged (differs from source with
+no manifest record at all — e.g. installed via the old bare-`cp` steps, or
+never yet deployed once). Hand-edited and unmanaged files are treated the
+same way: never silently clobbered; rerun with `--force` to replace one
+anyway, or merge your edits back into the source file here first. Run
 `./deploy.sh --rig <rig> --check` any time to report drift without
 writing anything (exit 1 if anything is out of sync) — this is the
 "belongs in the tooling" version of the installed-vs-repo check the
@@ -76,7 +78,11 @@ refinery used to run by hand each cycle (om-c05).
 
 If your rig already has a refinery directive or a `mol-refinery-patrol`
 overlay with content beyond this harness, merge this content into the
-existing files by hand instead of running `deploy.sh` over them.
+existing files by hand instead of running `deploy.sh` over them — a rig
+in that state has no manifest yet, so `deploy.sh` will report each
+artifact as unmanaged and exit 1 rather than upgrade it, until you either
+run `--force` (only once you've confirmed the diff is safe to lose) or
+hand-merge the differences and let a clean run establish the manifest.
 
 Per-repo review behavior (rubric, threshold, backend, depth) lives in the
 target repo's `.om.json` — see the top-level README. This repo's own

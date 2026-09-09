@@ -99,6 +99,22 @@ deploy_file() {
   mkdir -p "$(dirname "$target_path")" && cp "$src_path" "$target_path"
 }
 
+# Pre-flight: every source artifact must exist before any target is
+# touched. Checking this inside the deploy loop below let exit 2 fire
+# after earlier iterations had already copied their targets, skipping the
+# manifest write entirely and leaving those targets' manifest entries
+# stale (misclassified HAND_EDITED next time upstream changes them again —
+# the same wedge om-24o #2 exists to eliminate).
+i=0
+while [ "$i" -lt "${#sources[@]}" ]; do
+  src_path="$script_dir/${sources[$i]}"
+  if [ ! -f "$src_path" ]; then
+    log "FATAL: source artifact missing: $src_path"
+    exit 2
+  fi
+  i=$((i + 1))
+done
+
 i=0
 while [ "$i" -lt "${#sources[@]}" ]; do
   src="${sources[$i]}"
@@ -106,11 +122,16 @@ while [ "$i" -lt "${#sources[@]}" ]; do
   src_path="$script_dir/$src"
   target_path="$rig_dir/$target_rel"
 
-  if [ ! -f "$src_path" ]; then
-    log "FATAL: source artifact missing: $src_path"
-    exit 2
-  fi
   src_hash="$(sha256_of "$src_path")"
+  manifest_hash="$(printf '%s' "$manifest_json" | jq -r --arg f "$target_rel" '.files[$f] // empty')"
+  # Default: carry the existing manifest entry forward unchanged. Only a
+  # branch below that actually writes new content to disk overrides this.
+  # A file that is blocked or fails to copy must NOT have its current
+  # on-disk hash recorded — if it's a blocked hand-edit, recording its own
+  # hash makes installed_hash == manifest_hash on the next run, so the
+  # classifier below falls through to DRIFTED and silently overwrites it
+  # (om-24o gate finding, deploy.sh:165).
+  deployed_hashes[i]="$manifest_hash"
 
   if [ ! -f "$target_path" ]; then
     state="MISSING"
@@ -118,19 +139,16 @@ while [ "$i" -lt "${#sources[@]}" ]; do
     installed_hash="$(sha256_of "$target_path")"
     if [ "$installed_hash" = "$src_hash" ]; then
       state="IN_SYNC"
+    elif [ -z "$manifest_hash" ]; then
+      # No manifest entry: we cannot tell "stale copy from the old bare-cp
+      # install steps" from "hand-merged content" apart — treat it as
+      # unmanaged and require --force rather than silently overwriting
+      # (om-24o #1).
+      state="UNMANAGED"
+    elif [ "$manifest_hash" != "$installed_hash" ]; then
+      state="HAND_EDITED"
     else
-      manifest_hash="$(printf '%s' "$manifest_json" | jq -r --arg f "$target_rel" '.files[$f] // empty')"
-      if [ -z "$manifest_hash" ]; then
-        # No manifest entry: we cannot tell "stale copy from the old bare-cp
-        # install steps" from "hand-merged content" apart — treat it as
-        # unmanaged and require --force rather than silently overwriting
-        # (om-24o #1).
-        state="UNMANAGED"
-      elif [ "$manifest_hash" != "$installed_hash" ]; then
-        state="HAND_EDITED"
-      else
-        state="DRIFTED"
-      fi
+      state="DRIFTED"
     fi
   fi
 
@@ -153,8 +171,11 @@ while [ "$i" -lt "${#sources[@]}" ]; do
           deployed_hashes[i]="$src_hash"
         else
           log "$target_rel: ERROR — failed to write $target_path"
-          deployed_hashes[i]="$(sha256_of "$target_path" 2>/dev/null || true)"
           status=1
+          # deployed_hashes[i] stays the prior manifest entry set above —
+          # the copy failed, so the file's actual on-disk content wasn't
+          # necessarily replaced; don't assert a hash for content we didn't
+          # successfully write.
         fi
       else
         if [ "$state" = "UNMANAGED" ]; then
@@ -162,8 +183,10 @@ while [ "$i" -lt "${#sources[@]}" ]; do
         else
           log "$target_rel: hand-edited since last deploy — NOT overwriting (rerun with --force to replace, or merge your edits back into $src)"
         fi
-        deployed_hashes[i]="$(sha256_of "$target_path")"
         status=1
+        # deployed_hashes[i] stays the prior manifest entry set above — the
+        # file was never touched, so its manifest state (HAND_EDITED's old
+        # hash, or UNMANAGED's empty entry) must be preserved across runs.
       fi
       ;;
     MISSING|DRIFTED)
@@ -172,8 +195,9 @@ while [ "$i" -lt "${#sources[@]}" ]; do
         deployed_hashes[i]="$src_hash"
       else
         log "$target_rel: ERROR — failed to deploy $target_path"
-        deployed_hashes[i]="$(sha256_of "$target_path" 2>/dev/null || true)"
         status=1
+        # deployed_hashes[i] stays the prior manifest entry set above — the
+        # copy failed, so don't assert a hash for content we didn't write.
       fi
       ;;
   esac
@@ -191,27 +215,31 @@ fi
 
 [ -f "$rig_dir/scripts/om-gate.sh" ] && chmod +x "$rig_dir/scripts/om-gate.sh"
 
-# Always record what is actually on disk, even when this run is blocked or
-# a copy failed — deployed_hashes already holds the correct current hash for
-# every file, deployed or not. A stale manifest (written only on full
-# success) misclassifies the *other*, untouched files as HAND_EDITED on the
-# next run, wedging the harness (om-24o #2). The non-zero exit code alone
-# signals an incomplete run.
+# Always (re)write the manifest, even when this run is blocked or a copy
+# failed — deployed_hashes holds src_hash for every file this run actually
+# wrote and the prior manifest entry (unchanged) for every file it didn't.
+# A stale manifest (written only on full success) misclassifies the
+# *other*, untouched files as HAND_EDITED on the next run, wedging the
+# harness (om-24o #2). The non-zero exit code alone signals an incomplete
+# run — a blocked or failed file's own manifest entry never changes.
 tmp_manifest="$(mktemp "${TMPDIR:-/tmp}/gastown-manifest.XXXXXX")"
-jq -n \
+if jq -n \
   --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg commit "$source_commit" \
   --arg f0 "${targets[0]}" --arg h0 "${deployed_hashes[0]}" \
   --arg f1 "${targets[1]}" --arg h1 "${deployed_hashes[1]}" \
   --arg f2 "${targets[2]}" --arg h2 "${deployed_hashes[2]}" \
   '{deployed_at: $ts, source_commit: $commit, files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}' \
-  > "$tmp_manifest"
-mkdir -p "$rig_dir"
-mv "$tmp_manifest" "$manifest"
-if [ "$status" -eq 0 ]; then
-  log "manifest written: $manifest (source commit $source_commit)"
+  > "$tmp_manifest" && mkdir -p "$rig_dir" && mv "$tmp_manifest" "$manifest"; then
+  if [ "$status" -eq 0 ]; then
+    log "manifest written: $manifest (source commit $source_commit)"
+  else
+    log "manifest updated to reflect actual on-disk state: $manifest — deploy incomplete (resolve blocked/failed files above, or rerun with --force)"
+  fi
 else
-  log "manifest updated to reflect actual on-disk state: $manifest — deploy incomplete (resolve blocked/failed files above, or rerun with --force)"
+  log "ERROR — failed to write manifest: $manifest"
+  rm -f "$tmp_manifest"
+  status=1
 fi
 
 exit "$status"
