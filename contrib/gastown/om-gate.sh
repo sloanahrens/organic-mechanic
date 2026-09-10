@@ -35,9 +35,14 @@
 #
 # Every completed review — approve or reject — records a score wisp in
 # gastown's quality-review-result shape, keeping per-worker aggregation
-# intact. Wisp recording and comment routing are best-effort: their
-# failure never changes the gate verdict, and the underlying error is
-# always logged so degradation is visible.
+# intact. The verdict is also mirrored as a comment on the MR bead's
+# source issue (not just the MR bead itself): MR beads/wisps are ephemeral
+# and get purged after merge, so a receipt that lives only there does not
+# survive to be audited later (om-5cu). Wisp recording and comment routing
+# are best-effort: their failure never changes the gate verdict, but it is
+# never a silent "warning: continuing" either — see record_failure_loud.
+# A gate that reviews merges but cannot prove it happened is indistinguishable
+# from a gate that never ran at all (om-5cu).
 #
 # Usage:
 #   om-gate.sh --base <ref> --head <ref> [options]
@@ -48,7 +53,9 @@
 #   --dir <path>      repository directory (default "."); -C is an
 #                     accepted alias, matching `om review -C`
 #   --mr <bead-id>    MR bead: the verdict (approve or rejection findings)
-#                     is recorded as a comment on it
+#                     is recorded as a comment on it, and mirrored onto the
+#                     MR's source_issue when the MR bead's description
+#                     names one (see source_issue_for)
 #   --worker <name>   polecat name for the score wisp (default "unknown")
 #   --rig <name>      rig name for the score wisp (default "unknown")
 #   --fail-closed     accepted for backward compatibility; no-op (fail-
@@ -125,10 +132,28 @@ $*" "config error"
   exit 2
 }
 
+# record_failure_loud <what> <err> — makes a telemetry-recording failure
+# impossible to miss. Before om-5cu, this was a passive "warning:
+# continuing" log line that nobody read: the gate reviewed merges but
+# reported nothing, and the silence was indistinguishable from "the gate
+# never ran". It still never changes the gate verdict — a missing receipt
+# is not a code defect in the reviewed branch — but a human now gets paged
+# instead of a log line nobody tails. Escalation is itself best-effort
+# (if `gt` is broken too, there is nothing left to page with) but its
+# failure is still logged, so degradation is never fully silent.
+record_failure_loud() {
+  local what="$1" err="$2"
+  log "RECORD FAILURE: $what could not be recorded (verdict unchanged): ${err:-no error output}"
+  command -v gt >/dev/null 2>&1 || return 0
+  gt escalate "om-gate: $what recording failed (rig=$rig worker=$worker mr=${mr:-none})" \
+    --severity high --source om-gate.sh \
+    --reason "${err:-no error output}" \
+    --fingerprint "om-gate:record-failure:$rig:$what" >/dev/null 2>&1 \
+    || log "RECORD FAILURE: escalation itself failed; nothing further will surface this"
+}
+
 # record_wisp <score> <recommendation> <description> — the shape gastown's
 # quality-review plugin aggregates (see plugins/quality-review/plugin.md).
-# Best-effort, but the failure reason is logged: an invisible error here
-# is how approvals silently lose their audit trail.
 record_wisp() {
   command -v gt >/dev/null 2>&1 || { log "warning: gt not found; skipping score wisp"; return 0; }
   local err
@@ -136,21 +161,39 @@ record_wisp() {
     --label "worker:$worker" --label "score:$1" --label "recommendation:$2" \
     --title "quality-review: Score $1, $2" \
     --description "$3" 2>&1 >/dev/null)"; then
-    log "warning: score wisp recording failed (continuing): ${err:-no error output}"
+    record_failure_loud "quality-review-result score wisp" "$err"
   fi
 }
 
 record_wisp_failure() {
   command -v gt >/dev/null 2>&1 || return 0
-  gt plugin record-run --plugin quality-review-result --result failure --rig "$rig" \
+  local err
+  if ! err="$(gt plugin record-run --plugin quality-review-result --result failure --rig "$rig" \
     --label "worker:$worker" \
     --title "quality-review: om execution error" \
-    --description "om gate execution error: $1" >/dev/null 2>&1 || true
+    --description "om gate execution error: $1" 2>&1 >/dev/null)"; then
+    record_failure_loud "execution-error wisp" "$err"
+  fi
 }
 
-# route_comment <text> <what> — record the verdict on the MR bead via
-# `bd comments add` (visible in `bd show <mr>`). Best-effort with the
-# error logged; never changes the gate verdict.
+# source_issue_for <mr-bead> — extract the "source_issue: <id>" line that
+# `gt done`/mq_submit writes into every MR bead's description. Best-effort:
+# echoes nothing if bd/jq are missing, the bead can't be read, or the line
+# isn't present (e.g. a hand-crafted MR bead in a test).
+source_issue_for() {
+  command -v bd >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local desc
+  desc="$(bd show "$1" --json 2>/dev/null | jq -r '.[0].description // empty' 2>/dev/null)" || return 0
+  printf '%s\n' "$desc" | sed -n 's/^source_issue:[[:space:]]*//p' | head -n1
+}
+
+# route_comment <text> <what> — record the verdict as a comment on the MR
+# bead via `bd comments add` (visible in `bd show <mr>`), and mirror it
+# onto the MR's source issue when one can be found. MR beads/wisps are
+# ephemeral and get purged after merge (om-5cu); the source issue is not,
+# so the source issue copy is the one that survives to be audited later.
+# Never changes the gate verdict; every failure is loud (record_failure_loud).
 route_comment() {
   [ -n "$mr" ] || { log "no --mr given; $2 not routed to a bead (verdict unchanged)"; return 0; }
   command -v bd >/dev/null 2>&1 \
@@ -159,7 +202,19 @@ route_comment() {
   if err="$(bd comments add "$mr" "$1" 2>&1 >/dev/null)"; then
     log "$2 recorded as comment on MR bead $mr"
   else
-    log "warning: could not record $2 on MR bead $mr (verdict unchanged): ${err:-no error output}"
+    record_failure_loud "$2 comment on MR bead $mr" "$err"
+  fi
+
+  local source_issue
+  source_issue="$(source_issue_for "$mr")"
+  if [ -n "$source_issue" ] && [ "$source_issue" != "$mr" ]; then
+    if err="$(bd comments add "$source_issue" "$1" 2>&1 >/dev/null)"; then
+      log "$2 mirrored to source issue $source_issue (survives MR bead purge)"
+    else
+      record_failure_loud "$2 comment on source issue $source_issue" "$err"
+    fi
+  else
+    log "no source_issue found on MR bead $mr; $2 not mirrored beyond the MR bead"
   fi
 }
 

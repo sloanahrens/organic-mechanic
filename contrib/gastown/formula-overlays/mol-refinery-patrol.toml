@@ -33,6 +33,15 @@ Substitute `<merge-target>` per the Target Resolution Rule, and
 script records the quality-review score wisp itself — do not record a
 second one.
 
+**Never invoke `om review` directly as a substitute for this script.**
+Only this script's exit code is a gate decision, and only its comment
+routing produces a durable, auditable record of the review (om-5cu: most
+merges reviewed via a direct `om review` call left zero trace that a
+review happened at all). If you catch yourself about to run `om review`
+directly to "save a step", stop and use the script instead — a review
+that isn't routed through here did not happen as far as any downstream
+consumer can tell.
+
 Interpret the exit code — this gate is named **om-editorial**:
 
 - **0 (approve)**: gate passed. Proceed to handle-failures normally.
