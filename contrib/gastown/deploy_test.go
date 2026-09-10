@@ -82,8 +82,17 @@ func newHarness(t *testing.T) *harness {
 // some CI runners mount temp dirs noexec) against the harness's town/rig.
 func (h *harness) run(args ...string) (output string, exitCode int) {
 	h.t.Helper()
+	return h.runEnv(nil, args...)
+}
+
+// runEnv is like run but appends extraEnv on top of the test process's own
+// environment — used to point deploy.sh at a fake `gt` for --notify tests
+// without ever risking a real mail send.
+func (h *harness) runEnv(extraEnv []string, args ...string) (output string, exitCode int) {
+	h.t.Helper()
 	full := append([]string{filepath.Join(h.srcRoot, "deploy.sh"), "--rig", h.rig, "--town", h.town}, args...)
 	cmd := exec.Command("bash", full...)
+	cmd.Env = append(os.Environ(), extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		exitErr, ok := err.(*exec.ExitError)
@@ -93,6 +102,17 @@ func (h *harness) run(args ...string) (output string, exitCode int) {
 		return string(out), exitErr.ExitCode()
 	}
 	return string(out), 0
+}
+
+// writeFakeOMBinary writes an executable at srcRoot/fake-om that answers
+// `<path> version` the way the real om binary does ("om version <semver>"),
+// so deploy.sh can stamp a version without needing a real om install.
+func (h *harness) writeFakeOMBinary(version string) string {
+	h.t.Helper()
+	path := filepath.Join(h.srcRoot, "fake-om")
+	content := "#!/usr/bin/env bash\nif [ \"${1:-}\" = version ]; then echo \"om version " + version + "\"; fi\n"
+	writeExecutable(h.t, path, content)
+	return path
 }
 
 func (h *harness) target(rel string) string { return filepath.Join(h.town, h.rig, rel) }
@@ -409,5 +429,228 @@ func TestDeployMissingSourceArtifactWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(h.manifest()); !os.IsNotExist(err) {
 		t.Fatalf("manifest was written despite a fatal missing-source error: err=%v", err)
+	}
+}
+
+// om-v3b: the manifest gains a version stamp for the two artifacts deploy.sh
+// does not copy — the om binary and the target repo's rubric (.om.json) —
+// so `gt mq review` can assert both against a pinned baseline instead of
+// trusting whatever happens to be installed at review time.
+func readManifestField(t *testing.T, manifestPath string) struct {
+	OMBinary struct {
+		Path    string `json:"path"`
+		SHA256  string `json:"sha256"`
+		Version string `json:"version"`
+	} `json:"om_binary"`
+	Rubric struct {
+		Path   string `json:"path"`
+		SHA256 string `json:"sha256"`
+	} `json:"rubric"`
+	NotifiedAt string `json:"notified_at"`
+	Forced     bool   `json:"forced"`
+} {
+	t.Helper()
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		OMBinary struct {
+			Path    string `json:"path"`
+			SHA256  string `json:"sha256"`
+			Version string `json:"version"`
+		} `json:"om_binary"`
+		Rubric struct {
+			Path   string `json:"path"`
+			SHA256 string `json:"sha256"`
+		} `json:"rubric"`
+		NotifiedAt string `json:"notified_at"`
+		Forced     bool   `json:"forced"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	return m
+}
+
+func TestDeployManifestGainsOMBinaryAndRubricStamps(t *testing.T) {
+	h := newHarness(t)
+	binPath := h.writeFakeOMBinary("1.4.0")
+	rubricPath := filepath.Join(h.town, "fixtures", ".om.json")
+	if err := os.MkdirAll(filepath.Dir(rubricPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rubricPath, []byte(`{"rubric":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := h.run("--om-binary", binPath, "--rubric", rubricPath)
+	if code != 0 {
+		t.Fatalf("deploy: exit %d, want 0\n%s", code, out)
+	}
+
+	m := readManifestField(t, h.manifest())
+	if want := sha256File(t, binPath); m.OMBinary.SHA256 != want {
+		t.Fatalf("om_binary.sha256 = %s, want %s", m.OMBinary.SHA256, want)
+	}
+	if m.OMBinary.Version != "1.4.0" {
+		t.Fatalf("om_binary.version = %q, want 1.4.0", m.OMBinary.Version)
+	}
+	if m.OMBinary.Path != binPath {
+		t.Fatalf("om_binary.path = %q, want %q", m.OMBinary.Path, binPath)
+	}
+	if want := sha256File(t, rubricPath); m.Rubric.SHA256 != want {
+		t.Fatalf("rubric.sha256 = %s, want %s", m.Rubric.SHA256, want)
+	}
+	if m.Rubric.Path != ".om.json" {
+		t.Fatalf("rubric.path = %q, want .om.json", m.Rubric.Path)
+	}
+}
+
+// --check must detect a rubric edited (a normal git commit to the target
+// repo's .om.json) since the last deploy the same way it detects drift in
+// the three copied artifacts — by naming the file so a human/agent knows
+// what changed and that a fresh `deploy.sh` run is what re-pins the
+// baseline `gt mq review` will assert against.
+func TestDeployCheckDetectsRubricEditSinceLastDeploy(t *testing.T) {
+	h := newHarness(t)
+	binPath := h.writeFakeOMBinary("1.4.0")
+	rubricPath := filepath.Join(h.town, "fixtures", ".om.json")
+	if err := os.MkdirAll(filepath.Dir(rubricPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rubricPath, []byte(`{"rubric":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.run("--om-binary", binPath, "--rubric", rubricPath)
+
+	appendLine(t, rubricPath, `// edited`)
+
+	out, code := h.run("--check", "--om-binary", binPath, "--rubric", rubricPath)
+	if code != 1 {
+		t.Fatalf("check after rubric edit: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, ".om.json") {
+		t.Fatalf("check output doesn't name the edited rubric:\n%s", out)
+	}
+}
+
+const fakeGTMailScript = `#!/usr/bin/env bash
+set -eu
+log="${FAKE_GT_MAIL_LOG:-/dev/null}"
+if [ "${1:-}" = "mail" ] && [ "${2:-}" = "send" ]; then
+  shift 2
+  printf '%s\n' "$*" >> "$log"
+  exit 0
+fi
+exit 0
+`
+
+// --notify must mail <rig>/refinery with subject HARNESS_CHANGED <commit>
+// whenever a deploy actually changed a managed artifact, and record
+// notified_at on the manifest so a later run can tell the refinery was
+// told. It must never touch a real mail transport — the fake gt on PATH
+// is the only thing standing in for `gt mail send`.
+func TestDeployNotifyMailsRefineryOnChange(t *testing.T) {
+	h := newHarness(t)
+	h.run() // establish a clean baseline
+
+	appendLine(t, h.source("om-gate.sh"), "# upstream change to trigger --notify")
+
+	binDir := t.TempDir()
+	writeExecutable(t, filepath.Join(binDir, "gt"), fakeGTMailScript)
+	mailLog := filepath.Join(t.TempDir(), "mail.log")
+
+	out, code := h.runEnv([]string{
+		"PATH=" + binDir + ":" + os.Getenv("PATH"),
+		"FAKE_GT_MAIL_LOG=" + mailLog,
+	}, "--notify")
+	if code != 0 {
+		t.Fatalf("--notify deploy: exit %d, want 0\n%s", code, out)
+	}
+
+	logged, err := os.ReadFile(mailLog)
+	if err != nil {
+		t.Fatalf("mail stub was never invoked: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(logged), h.rig+"/refinery") {
+		t.Fatalf("mail not addressed to %s/refinery: %q", h.rig, logged)
+	}
+	if !strings.Contains(string(logged), "HARNESS_CHANGED") {
+		t.Fatalf("mail subject missing HARNESS_CHANGED: %q", logged)
+	}
+	if !strings.Contains(string(logged), relOMGate) {
+		t.Fatalf("mail body doesn't list the changed file %s: %q", relOMGate, logged)
+	}
+
+	m := readManifestField(t, h.manifest())
+	if m.NotifiedAt == "" {
+		t.Fatalf("manifest missing notified_at after a successful --notify")
+	}
+}
+
+// --notify must stay silent (no mail, no notified_at) when nothing actually
+// changed — an empty "changed files" notification would be pure noise.
+func TestDeployNotifyIsQuietWhenNothingChanged(t *testing.T) {
+	h := newHarness(t)
+	h.run() // establish a clean baseline
+
+	binDir := t.TempDir()
+	writeExecutable(t, filepath.Join(binDir, "gt"), fakeGTMailScript)
+	mailLog := filepath.Join(t.TempDir(), "mail.log")
+
+	out, code := h.runEnv([]string{
+		"PATH=" + binDir + ":" + os.Getenv("PATH"),
+		"FAKE_GT_MAIL_LOG=" + mailLog,
+	}, "--notify")
+	if code != 0 {
+		t.Fatalf("--notify no-op deploy: exit %d, want 0\n%s", code, out)
+	}
+	if _, err := os.Stat(mailLog); !os.IsNotExist(err) {
+		t.Fatalf("mail stub was invoked despite nothing changing: err=%v", err)
+	}
+	m := readManifestField(t, h.manifest())
+	if m.NotifiedAt != "" {
+		t.Fatalf("notified_at set despite no mail being sent: %q", m.NotifiedAt)
+	}
+}
+
+// --force must show what it's about to discard, not just silently
+// overwrite a hand-edited file, and the manifest must record that this run
+// used --force so a later audit can tell a forced overwrite from an
+// ordinary drift repair.
+func TestDeployForcePrintsDiscardedDiffAndRecordsForced(t *testing.T) {
+	h := newHarness(t)
+	h.run()
+	appendLine(t, h.target(relOMGate), "# local hand edit")
+
+	out, code := h.run("--force")
+	if code != 0 {
+		t.Fatalf("--force run: exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "--- a/"+relOMGate) {
+		t.Fatalf("--force output missing the discarded diff (want a unified diff header):\n%s", out)
+	}
+
+	m := readManifestField(t, h.manifest())
+	if !m.Forced {
+		t.Fatalf("manifest missing forced:true after a --force overwrite")
+	}
+}
+
+// A --force run that finds nothing to force (everything already in sync)
+// must not falsely claim forced:true — that field means "this run actually
+// discarded a hand-edit," not "this run merely accepted --force."
+func TestDeployForceWithNothingToForceDoesNotClaimForced(t *testing.T) {
+	h := newHarness(t)
+	h.run()
+
+	out, code := h.run("--force")
+	if code != 0 {
+		t.Fatalf("--force no-op run: exit %d, want 0\n%s", code, out)
+	}
+	m := readManifestField(t, h.manifest())
+	if m.Forced {
+		t.Fatalf("forced:true recorded despite nothing needing to be forced:\n%s", out)
 	}
 }

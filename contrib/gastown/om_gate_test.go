@@ -94,6 +94,11 @@ case "$cmd" in
 esac
 `
 
+// om-v3b: record_wisp/record_wisp_failure were removed from om-gate.sh
+// (receipts move to `gt mq review`, Go-side). This stub fails loudly if
+// anything still calls `gt plugin record-run` — the only thing those
+// functions ever invoked `gt` for — so a regression is a hard test
+// failure, not a silent gap.
 const fakeGTScript = `#!/usr/bin/env bash
 set -eu
 log="${FAKE_GT_ESCALATE_LOG:-/dev/null}"
@@ -102,22 +107,38 @@ case "${1:-}" in
     printf '%s\n' "$*" >> "$log"
     exit 0
     ;;
+  plugin)
+    if [ "${2:-}" = "record-run" ]; then
+      echo "fake gt: plugin record-run must not be invoked (wisp recording removed from om-gate.sh)" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
   *)
     exit 0
     ;;
 esac
 `
 
+// fakeOMScript writes the verdict to whatever --out path it's given (om-
+// gate.sh must pass its own --out value straight through, om-v3b) and, when
+// FAKE_OM_ARGS_LOG is set, records whether --prior-findings was forwarded.
 const fakeOMScript = `#!/usr/bin/env bash
 set -eu
 out=""
+prior=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--out" ]; then
     out="$a"
+  elif [ "$prev" = "--prior-findings" ]; then
+    prior="$a"
   fi
   prev="$a"
 done
+if [ -n "${FAKE_OM_ARGS_LOG:-}" ]; then
+  printf 'prior-findings=%s\n' "$prior" >> "$FAKE_OM_ARGS_LOG"
+fi
 cat > "$out" <<'EOF'
 {"score": 0.9, "verdict": "approve", "summary": "ok", "findings": []}
 EOF
@@ -175,20 +196,31 @@ func newGateHarness(t *testing.T, state map[string]any) *gateHarness {
 // repo that mutates it) against the fake bd/gt/om on PATH.
 func (h *gateHarness) run(mrID string) (stdout, stderr string, exitCode int) {
 	h.t.Helper()
-	cmd := exec.Command("bash", "om-gate.sh",
+	return h.runWith(mrID, nil, nil)
+}
+
+// runWith is like run but allows extra om-gate.sh args and extra env vars,
+// for exercising --out/--prior-findings passthrough.
+func (h *gateHarness) runWith(mrID string, extraArgs, extraEnv []string) (stdout, stderr string, exitCode int) {
+	h.t.Helper()
+	args := []string{
 		"--base", "HEAD~1",
 		"--head", "HEAD",
 		"--dir", h.dir,
 		"--mr", mrID,
 		"--worker", "amber",
 		"--rig", "testrig",
-	)
-	cmd.Env = append(os.Environ(),
+	}
+	args = append(args, extraArgs...)
+	cmd := exec.Command("bash", append([]string{"om-gate.sh"}, args...)...)
+	env := append(os.Environ(),
 		"PATH="+h.binDir+":"+os.Getenv("PATH"),
 		"FAKE_BD_STATE="+h.stateFile,
 		"FAKE_BD_ADD_LOG="+h.addLog,
 		"FAKE_GT_ESCALATE_LOG="+h.escLog,
 	)
+	env = append(env, extraEnv...)
+	cmd.Env = env
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -343,5 +375,106 @@ func TestGateNoSourceIssueIsQuiet(t *testing.T) {
 	escalated := readLines(t, h.escLog)
 	if len(escalated) != 0 {
 		t.Fatalf("benign missing-source_issue case must not escalate; escalate.log:\n%v", escalated)
+	}
+}
+
+// om-v3b: om-gate.sh must pass its own caller-provided --out straight
+// through to `om review --out`, instead of always writing to an internal
+// mktemp path the caller can't reach — so `gt mq review` (T5) can read the
+// raw verdict back after the gate exits.
+func TestGatePassesOutFlagThroughToOM(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-out": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+	outPath := filepath.Join(h.dir, "verdict-out.json")
+
+	stdout, stderr, code := h.runWith("mr-out", []string{"--out", outPath}, nil)
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("--out file was not written by om-gate.sh: %v", err)
+	}
+	var v struct {
+		Verdict string `json:"verdict"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatalf("--out file is not valid JSON: %v\n%s", err, data)
+	}
+	if v.Verdict != "approve" {
+		t.Fatalf("verdict in --out file = %q, want approve", v.Verdict)
+	}
+}
+
+// A caller-supplied --out file is the caller's to keep — om-gate.sh must
+// not delete it on exit the way it cleans up its own internal mktemp
+// verdict file.
+func TestGateOutFlagFileSurvivesExit(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-out": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+	outPath := filepath.Join(h.dir, "verdict-out.json")
+
+	_, stderr, code := h.runWith("mr-out", []string{"--out", outPath}, nil)
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstderr:\n%s", code, stderr)
+	}
+	if _, err := os.Stat(outPath); err != nil {
+		t.Fatalf("--out file did not survive gate exit: %v", err)
+	}
+}
+
+// om-v3b: --prior-findings must be forwarded to `om review` unchanged, so
+// the reviewer can classify resolved/unresolved/regressed findings from a
+// prior attempt.
+func TestGatePassesPriorFindingsFlagThroughToOM(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-prior": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+	priorPath := filepath.Join(h.dir, "prior-findings.json")
+	if err := os.WriteFile(priorPath, []byte(`[]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	argsLog := filepath.Join(h.dir, "fake-om-args.log")
+
+	stdout, stderr, code := h.runWith(
+		"mr-prior",
+		[]string{"--prior-findings", priorPath},
+		[]string{"FAKE_OM_ARGS_LOG=" + argsLog},
+	)
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	data, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("fake om was not invoked, or didn't log its args: %v", err)
+	}
+	if !strings.Contains(string(data), "prior-findings="+priorPath) {
+		t.Fatalf("--prior-findings not forwarded to om review; fake-om saw:\n%s", data)
+	}
+}
+
+// om-v3b: record_wisp/record_wisp_failure are removed — receipt recording
+// moves to `gt mq review` in Go. This is the explicit regression test named
+// in the task's acceptance criteria; the shared fakeGTScript used by every
+// other test in this file enforces the same thing implicitly.
+func TestGateNeverInvokesPluginRecordRun(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-none": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+	stdout, stderr, code := h.run("mr-none")
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0 (a fake gt that fails on plugin record-run must never fire)\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 }

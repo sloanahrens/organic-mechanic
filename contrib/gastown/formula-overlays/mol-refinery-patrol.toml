@@ -1,7 +1,7 @@
 # Formula overlay: om editorial gate
 #
 # Turns mol-refinery-patrol's measurement-only quality-review step into a
-# real pre-merge editorial gate backed by `om review`. The gate is named
+# real pre-merge editorial gate backed by `om`. The gate is named
 # "om-editorial" in merge summaries and failure diagnoses.
 #
 # Install to: ~/gt/<rig>/formula-overlays/mol-refinery-patrol.toml
@@ -14,33 +14,33 @@ mode = "append"
 description = """
 **om editorial gate (rig override — supersedes the instructions above):**
 
-This rig gates merges editorially with `om`. Ignore the measurement-only
-review procedure above (Steps 1–6): do NOT review the diff yourself, do
-NOT skip on judgment_enabled=false, and a rejection DOES block the merge.
-Instead run the om gate script against the rehearsal merge:
+This rig gates merges editorially with `om`, run through gastown's own
+merge-queue reviewer. Ignore the measurement-only review procedure above
+(Steps 1–6): do NOT review the diff yourself, do NOT skip on
+judgment_enabled=false, and a rejection DOES block the merge. Instead run,
+against the rehearsal merge:
 
 ```bash
-"$HOME/gt/{{rig}}/scripts/om-gate.sh" \\
-  --dir . \\
-  --base "origin/<merge-target>" --head temp \\
-  --mr <mr-bead-id> \\
-  --worker <polecat-name> \\
-  --rig {{rig}}
+gt mq review <mr-bead-id> --rehearsed temp
 ```
 
-Substitute `<merge-target>` per the Target Resolution Rule, and
-`<mr-bead-id>` / `<polecat-name>` from the MR you are processing. The
-script records the quality-review score wisp itself — do not record a
-second one.
+Substitute `<mr-bead-id>` from the MR you are processing; `temp` is the
+already-rehearsed head the refinery prepared per the Target Resolution
+Rule. `gt mq review` computes the diff, asserts the harness version, runs
+the review, and writes both the durable proof (a git note on the reviewed
+commit) and the aggregation receipt itself — do not record anything
+yourself.
 
-**Never invoke `om review` directly as a substitute for this script.**
-Only this script's exit code is a gate decision, and only its comment
-routing produces a durable, auditable record of the review (om-5cu: most
-merges reviewed via a direct `om review` call left zero trace that a
-review happened at all). If you catch yourself about to run `om review`
-directly to "save a step", stop and use the script instead — a review
-that isn't routed through here did not happen as far as any downstream
-consumer can tell.
+**Never invoke `om`'s reviewer or `om-gate.sh` directly as a substitute
+for this command.** Only `gt mq review`'s exit code is a gate decision,
+and only its own recording produces a durable, auditable proof that a
+review happened (om-5cu: most merges reviewed via a direct call to om
+left zero trace of the review afterward — a defect this command is built
+to make structurally impossible, not just documented against). If you
+catch yourself about to run `om` or `om-gate.sh` directly to "save a
+step," stop and use `gt mq review` instead — a review that isn't routed
+through here did not happen as far as any downstream consumer, including
+the merge push precondition, can tell.
 
 Interpret the exit code — this gate is named **om-editorial**:
 
@@ -48,19 +48,21 @@ Interpret the exit code — this gate is named **om-editorial**:
 - **1 (request_changes)**: editorial rejection. Treat exactly like a
   failed quality check caused by the branch: proceed to handle-failures,
   abort the merge, and send FIX_NEEDED to the polecat with
-  `Failure-Type: om-editorial`. The script has already recorded om's
-  summary and findings as a comment on the MR bead, so in the FIX_NEEDED
-  body add: "Editorial review findings are in the comments of MR bead
-  <mr-bead-id> (bd show <mr-bead-id>)."
-- **2 (infra error, always fails closed)**: om itself failed to produce a
-  verdict. Do NOT send FIX_NEEDED (the polecat's work was not judged).
-  Skip this MR, leave the branch and MR bead intact, and escalate the om
-  failure to the Witness.
+  `Failure-Type: om-editorial`. The findings are already recorded as a
+  comment on the MR bead, so in the FIX_NEEDED body add: "Editorial
+  review findings are in the comments of MR bead <mr-bead-id> (bd show
+  <mr-bead-id>)."
+- **2 (infra error, always fails closed)**: `gt mq review` could not
+  reach a verdict. See the failure-class table in `directives/refinery.md`
+  for what caused it. Do NOT send FIX_NEEDED (the polecat's work was not
+  judged). Skip this MR, leave the branch and MR bead intact, and
+  escalate the failure to the Witness.
 
-If the script itself is missing (path above does not exist), treat it
-exactly like exit 2 (infra error, fails closed): do NOT review the diff
-yourself, do NOT merge. Log that the om gate is not installed, skip this
-MR, leave the branch and MR bead intact, and escalate to the Witness.
-There is no fail-open fallback to the original measurement-only
-procedure — a missing gate script is a broken or incomplete install, not
-grounds to admit an unreviewed merge."""
+If `gt mq review` itself is unusable (not available in this `gt`, or the
+command errors before producing exit 0/1/2), treat it exactly like exit 2
+(infra error, fails closed): do NOT review the diff yourself, do NOT
+merge. Log that the om gate is not usable, skip this MR, leave the branch
+and MR bead intact, and escalate to the Witness. There is no fail-open
+fallback to the original measurement-only procedure — an unusable gate is
+a broken or incomplete install, not grounds to admit an unreviewed
+merge."""
