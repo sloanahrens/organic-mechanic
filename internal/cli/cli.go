@@ -50,6 +50,11 @@ Review options:
   --threshold <t>     approve threshold in [0.0, 1.0]
   --timeout <s>       backend run timeout in whole seconds (default 300)
   --out <file>        write the JSON verdict to a file instead of stdout
+  --prior-findings <file>
+                      JSON array of prior findings to classify as
+                      resolved, unresolved, or regressed
+  --prior-head <sha>  sha of the last approved review; only valid with
+                      --prior-findings
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -90,6 +95,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	threshold := fs.String("threshold", "", "approve threshold in [0.0, 1.0]")
 	timeout := fs.String("timeout", "", "backend run timeout in whole seconds")
 	outFile := fs.String("out", "", "write the JSON verdict to this file")
+	priorFindingsFile := fs.String("prior-findings", "", "JSON array of prior findings to classify")
+	priorHead := fs.String("prior-head", "", "sha of the last approved review")
 	if err := fs.Parse(args); err != nil {
 		return failUsage(stderr, err.Error())
 	}
@@ -114,6 +121,32 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	})
 	if headSet && *base == "" {
 		return failUsage(stderr, "--head is only valid with --base")
+	}
+	if *priorHead != "" && *priorFindingsFile == "" {
+		return failUsage(stderr, "--prior-head is only valid with --prior-findings")
+	}
+
+	var priorFindings []verdict.PriorFinding
+	if *priorFindingsFile != "" {
+		data, err := os.ReadFile(*priorFindingsFile)
+		if err != nil {
+			return fail(stderr, fmt.Errorf("reading --prior-findings: %w", err))
+		}
+		if err := json.Unmarshal(data, &priorFindings); err != nil {
+			return fail(stderr, fmt.Errorf("parsing --prior-findings: %w", err))
+		}
+		if err := validatePriorFindings(priorFindings); err != nil {
+			return fail(stderr, fmt.Errorf("--prior-findings: %w", err))
+		}
+	}
+	// An empty or null --prior-findings file (a resubmit with nothing
+	// carried over) must behave like no flag was given at all: the prompt
+	// only adds the classification section when there is something to
+	// classify (prompt.Assemble gates on the same condition), so requiring
+	// prior_findings in the response here too would guarantee exit 2.
+	var priorFindingIDs []string
+	for _, f := range priorFindings {
+		priorFindingIDs = append(priorFindingIDs, f.ID)
 	}
 
 	ov := config.Overrides{}
@@ -158,7 +191,14 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
-	p, err := prompt.Assemble(prompt.Input{Depth: cfg.Depth, Rubric: cfg.Rubric, Context: cfg.Context, Diff: diff})
+	p, err := prompt.Assemble(prompt.Input{
+		Depth:         cfg.Depth,
+		Rubric:        cfg.Rubric,
+		Context:       cfg.Context,
+		Diff:          diff,
+		PriorFindings: priorFindings,
+		PriorHead:     *priorHead,
+	})
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -167,7 +207,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// becomes a bounded execution error instead of a stalled pipeline.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
-	res, err := backend.Run(ctx, cfg.Backend, p)
+	res, err := backend.Run(ctx, cfg.Backend, p, priorFindingIDs)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("backend timed out after %ds: %w", cfg.TimeoutSeconds, err)
@@ -188,6 +228,36 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return ExitApprove
 	}
 	return ExitRequestChanges
+}
+
+// validatePriorFindings rejects a --prior-findings entry that could never
+// be classified correctly: an empty or duplicate id makes the id the
+// classification hinges on ambiguous, and a missing path/title or
+// unrecognized severity means the entry cannot even be rendered into the
+// prompt for the reviewer to see.
+func validatePriorFindings(findings []verdict.PriorFinding) error {
+	seen := make(map[string]bool, len(findings))
+	for i, f := range findings {
+		if f.ID == "" {
+			return fmt.Errorf("entry %d: id is required", i)
+		}
+		if seen[f.ID] {
+			return fmt.Errorf("entry %d: duplicate id %q", i, f.ID)
+		}
+		seen[f.ID] = true
+		if f.Path == "" {
+			return fmt.Errorf("entry %d (id %q): path is required", i, f.ID)
+		}
+		if f.Title == "" {
+			return fmt.Errorf("entry %d (id %q): title is required", i, f.ID)
+		}
+		switch f.Severity {
+		case verdict.SeverityCritical, verdict.SeverityMajor, verdict.SeverityMinor, verdict.SeverityInfo:
+		default:
+			return fmt.Errorf("entry %d (id %q): invalid severity %q", i, f.ID, f.Severity)
+		}
+	}
+	return nil
 }
 
 // fail reports an execution error and returns the error exit code. The

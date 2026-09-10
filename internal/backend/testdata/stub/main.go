@@ -45,6 +45,11 @@ func main() {
 		fmt.Println(string(out))
 	case "reject":
 		fmt.Println(`{"score":0.30,"verdict":"request_changes","summary":"needs work","findings":[{"severity":"major","path":"greet.go","line":3,"title":"wrong greeting","detail":"the greeting no longer matches the spec"}]}`)
+	case "prior-findings":
+		// Classifies whatever --prior-findings gave it: a canned
+		// resolved/unresolved pair so tests can assert the field arrives
+		// non-null without needing real classification logic here.
+		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"prior findings classified","findings":[],"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":["bbbbbbbbbbbb"],"regressed":[]}}`)
 	case "malformed":
 		fmt.Println("I reviewed the change and it looks pretty good overall!")
 	case "trailing-junk":

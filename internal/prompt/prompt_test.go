@@ -9,6 +9,7 @@ import (
 
 	"github.com/sloanahrens/organic-mechanic/internal/config"
 	"github.com/sloanahrens/organic-mechanic/internal/gitdiff"
+	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files with current output")
@@ -113,6 +114,55 @@ func TestAssembleWithContext(t *testing.T) {
 	}
 	if got != string(want) {
 		t.Errorf("prompt differs from %s\n--- got ---\n%s\n--- want ---\n%s", golden, got, want)
+	}
+}
+
+// fixturePriorFindings pins two prior findings — one with a line, one
+// without — so the golden output exercises both id formats.
+var fixturePriorFindings = []verdict.PriorFinding{
+	{ID: "aaaaaaaaaaaa", Severity: verdict.SeverityMajor, Path: "greet.go", Line: 3, Title: "unclear name", Attempt: 1},
+	{ID: "bbbbbbbbbbbb", Severity: verdict.SeverityMinor, Path: "README.md", Title: "docs drift", Attempt: 1},
+}
+
+// TestAssemblePriorFindingsGolden pins the "Prior findings" section: two
+// findings, with and without a line, plus the delta-first instruction
+// when PriorHead is set.
+func TestAssemblePriorFindingsGolden(t *testing.T) {
+	got, err := Assemble(Input{
+		Depth:         config.DepthStandard,
+		Rubric:        fixtureRubric,
+		Diff:          fixtureDiff,
+		PriorFindings: fixturePriorFindings,
+		PriorHead:     "abc1234",
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	golden := filepath.Join("testdata", "prior_findings.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatalf("write golden: %v", err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden (run with -update to create): %v", err)
+	}
+	if got != string(want) {
+		t.Errorf("prompt differs from %s\n--- got ---\n%s\n--- want ---\n%s", golden, got, want)
+	}
+}
+
+// TestAssembleNoPriorFindings confirms the section is omitted entirely
+// when PriorFindings is empty — the unchanged default every other golden
+// depends on.
+func TestAssembleNoPriorFindings(t *testing.T) {
+	got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if strings.Contains(got, "# Prior findings") {
+		t.Errorf("prompt has prior findings section with none given:\n%s", got)
 	}
 }
 

@@ -359,6 +359,160 @@ func TestOutFile(t *testing.T) {
 	}
 }
 
+// TestPriorFindingsFlag: --prior-findings feeds the classification file
+// into the prompt, and a backend that classifies it back returns a
+// non-null prior_findings object in the verdict — the property
+// `gt mq review`'s resubmit handling depends on. The stub's "prior-findings"
+// mode always classifies aaaaaaaaaaaa as resolved and bbbbbbbbbbbb as
+// unresolved, so both ids are given here — the classification must exactly
+// cover the input set (om-59p completeness check).
+func TestPriorFindingsFlag(t *testing.T) {
+	dir := initRepo(t, "prior-findings", nil)
+	findingsPath := filepath.Join(t.TempDir(), "prior.json")
+	findings := `[` +
+		`{"id":"aaaaaaaaaaaa","severity":"major","path":"greet.go","line":3,"title":"wrong greeting","attempt":1},` +
+		`{"id":"bbbbbbbbbbbb","severity":"minor","path":"README.md","title":"docs drift","attempt":1}` +
+		`]`
+	if err := os.WriteFile(findingsPath, []byte(findings), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(t.TempDir(), "verdict.json")
+	stdinDiff := git(t, dir, "diff", "main", "feature")
+	res := runOM(t, dir, stdinDiff, "review", "--stdin", "--prior-findings", findingsPath, "--out", outPath)
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read --out file: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("unmarshal verdict: %v", err)
+	}
+	if doc["prior_findings"] == nil {
+		t.Errorf("prior_findings is null/absent, want populated:\n%s", data)
+	}
+	v := parseVerdict(t, string(data))
+	if v.PriorFindings == nil || len(v.PriorFindings.Resolved) == 0 {
+		t.Errorf("PriorFindings = %+v, want a resolved entry", v.PriorFindings)
+	}
+}
+
+// TestPriorFindingsRequired: once --prior-findings is given with at least
+// one entry, a backend response that omits prior_findings is malformed
+// output, not a silent pass — the classification was requested, not
+// optional.
+func TestPriorFindingsRequired(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	findingsPath := filepath.Join(t.TempDir(), "prior.json")
+	if err := os.WriteFile(findingsPath, []byte(`[{"id":"aaaaaaaaaaaa","severity":"major","path":"greet.go","title":"wrong greeting"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "prior_findings") {
+		t.Errorf("stderr should mention prior_findings, got:\n%s", res.stderr)
+	}
+}
+
+// TestPriorFindingsIncompleteClassification: a backend that classifies an
+// id outside the given set (or leaves one unclassified) fails the run
+// instead of the extra/missing id silently reading as resolved-by-omission
+// on the resubmit consumer's side (om-59p, major finding #2). The stub's
+// "prior-findings" mode always emits bbbbbbbbbbbb as unresolved regardless
+// of input; giving it only aaaaaaaaaaaa makes that id unknown.
+func TestPriorFindingsIncompleteClassification(t *testing.T) {
+	dir := initRepo(t, "prior-findings", nil)
+	findingsPath := filepath.Join(t.TempDir(), "prior.json")
+	if err := os.WriteFile(findingsPath, []byte(`[{"id":"aaaaaaaaaaaa","severity":"major","path":"greet.go","title":"wrong greeting"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "prior_findings") {
+		t.Errorf("stderr should mention prior_findings, got:\n%s", res.stderr)
+	}
+}
+
+// TestPriorFindingsFileMissing: an unreadable --prior-findings file is an
+// execution error, reported before any backend runs.
+func TestPriorFindingsFileMissing(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", filepath.Join(dir, "no-such-file.json"))
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "execution error") {
+		t.Errorf("stderr should say \"execution error\", got:\n%s", res.stderr)
+	}
+}
+
+// TestPriorFindingsFileMalformed: a --prior-findings file that is present
+// but not valid JSON is an execution error, distinct from the
+// file-missing case — the parse-error branch, previously untested.
+func TestPriorFindingsFileMalformed(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	findingsPath := filepath.Join(t.TempDir(), "prior.json")
+	if err := os.WriteFile(findingsPath, []byte(`not valid json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "execution error") {
+		t.Errorf("stderr should say \"execution error\", got:\n%s", res.stderr)
+	}
+}
+
+// TestPriorFindingsFileEmptyArray: an empty (or null) --prior-findings
+// file — a resubmit with nothing carried over from the last rejection —
+// must review normally, not guarantee exit 2 (om-59p, major finding #1).
+// The prompt never asks for a classification when there is nothing to
+// classify, so the backend is never required to answer with one either.
+func TestPriorFindingsFileEmptyArray(t *testing.T) {
+	for _, content := range []string{`[]`, `null`} {
+		t.Run(content, func(t *testing.T) {
+			dir := initRepo(t, "good", nil)
+			findingsPath := filepath.Join(t.TempDir(), "prior.json")
+			if err := os.WriteFile(findingsPath, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
+			if res.exit != 0 {
+				t.Errorf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+			}
+			v := parseVerdict(t, res.stdout)
+			if v.Verdict != verdict.Approve {
+				t.Errorf("verdict = %q, want %q", v.Verdict, verdict.Approve)
+			}
+		})
+	}
+}
+
+// TestPriorFindingsEntryValidation: a --prior-findings entry missing an id
+// cannot be classified (the id is what the classification hinges on), so
+// it is rejected as an execution error before any backend runs.
+func TestPriorFindingsEntryValidation(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	findingsPath := filepath.Join(t.TempDir(), "prior.json")
+	if err := os.WriteFile(findingsPath, []byte(`[{"severity":"major","path":"greet.go","title":"wrong greeting"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "id is required") {
+		t.Errorf("stderr should mention the missing id, got:\n%s", res.stderr)
+	}
+}
+
 // TestDepthFlag: a valid depth is accepted; an invalid one is an
 // execution error before any backend runs.
 func TestDepthFlag(t *testing.T) {
@@ -428,6 +582,7 @@ func TestUsageErrors(t *testing.T) {
 		{"non-numeric timeout", []string{"review", "--branch", "feature", "--timeout", "x"}},
 		{"zero timeout", []string{"review", "--branch", "feature", "--timeout", "0"}},
 		{"unknown flag", []string{"review", "--branch", "feature", "--frobnicate"}},
+		{"prior-head without prior-findings", []string{"review", "--branch", "feature", "--prior-head", "abc123"}},
 		{"unknown command", []string{"frobnicate"}},
 	}
 	for _, tc := range cases {
