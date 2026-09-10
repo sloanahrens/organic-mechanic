@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 
 func TestRunGood(t *testing.T) {
 	prompt := "review this diff please\n"
-	res, err := Run(context.Background(), []string{stubPath, "good"}, prompt)
+	res, err := Run(context.Background(), []string{stubPath, "good"}, prompt, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -54,6 +54,26 @@ func TestRunGood(t *testing.T) {
 	}
 	if len(res.Findings) != 1 || res.Findings[0].Severity != verdict.SeverityMinor || res.Findings[0].Path != "greet.go" {
 		t.Errorf("findings = %+v, want one minor finding on greet.go", res.Findings)
+	}
+}
+
+// TestRunRequiresPriorFindings covers the requirePriorFindings contract: a
+// response that omits prior_findings is malformed output once the caller
+// asked for classification, but the same response is fine when it didn't.
+func TestRunRequiresPriorFindings(t *testing.T) {
+	priorIDs := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
+	if _, err := Run(context.Background(), []string{stubPath, "good"}, "prompt", priorIDs); err == nil || !strings.Contains(err.Error(), "prior_findings") {
+		t.Fatalf("Run with priorFindingIDs set on a response without it: err = %v, want error mentioning prior_findings", err)
+	}
+	res, err := Run(context.Background(), []string{stubPath, "prior-findings"}, "prompt", priorIDs)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.PriorFindings == nil {
+		t.Fatal("PriorFindings = nil, want populated")
+	}
+	if len(res.PriorFindings.Resolved) != 1 || len(res.PriorFindings.Unresolved) != 1 {
+		t.Errorf("PriorFindings = %+v, want one resolved and one unresolved", res.PriorFindings)
 	}
 }
 
@@ -73,7 +93,7 @@ func TestRunBadOutput(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
-			res, err := Run(context.Background(), []string{stubPath, tc.mode}, "prompt")
+			res, err := Run(context.Background(), []string{stubPath, tc.mode}, "prompt", nil)
 			if res != nil {
 				t.Errorf("got verdict %+v from %s output, want none", res, tc.mode)
 			}
@@ -85,7 +105,7 @@ func TestRunBadOutput(t *testing.T) {
 }
 
 func TestRunBackendFailure(t *testing.T) {
-	res, err := Run(context.Background(), []string{stubPath, "fail"}, "prompt")
+	res, err := Run(context.Background(), []string{stubPath, "fail"}, "prompt", nil)
 	if res != nil {
 		t.Errorf("got verdict %+v from failing backend, want none", res)
 	}
@@ -98,10 +118,10 @@ func TestRunBackendFailure(t *testing.T) {
 }
 
 func TestRunExecErrors(t *testing.T) {
-	if _, err := Run(context.Background(), nil, "prompt"); err == nil || !strings.Contains(err.Error(), "must name a program") {
+	if _, err := Run(context.Background(), nil, "prompt", nil); err == nil || !strings.Contains(err.Error(), "must name a program") {
 		t.Errorf("empty argv error = %v", err)
 	}
-	if _, err := Run(context.Background(), []string{"/nonexistent/om-backend"}, "prompt"); err == nil {
+	if _, err := Run(context.Background(), []string{"/nonexistent/om-backend"}, "prompt", nil); err == nil {
 		t.Error("nonexistent program: want error, got nil")
 	}
 }
@@ -113,7 +133,7 @@ func TestRunExecErrors(t *testing.T) {
 func TestRunTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	res, err := Run(ctx, []string{stubPath, "sleep"}, "prompt")
+	res, err := Run(ctx, []string{stubPath, "sleep"}, "prompt", nil)
 	if res != nil {
 		t.Errorf("got verdict %+v from timed-out backend, want none", res)
 	}
@@ -128,7 +148,7 @@ func TestRunTimeout(t *testing.T) {
 func TestRunCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := Run(ctx, []string{stubPath, "good"}, "prompt")
+	_, err := Run(ctx, []string{stubPath, "good"}, "prompt", nil)
 	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Errorf("Run error = %v, want context canceled", err)
 	}

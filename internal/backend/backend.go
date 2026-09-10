@@ -17,8 +17,13 @@ import (
 )
 
 // Run executes the backend argv, writes prompt to its stdin, and parses
-// its stdout as a verdict document.
-func Run(ctx context.Context, argv []string, prompt string) (*verdict.Result, error) {
+// its stdout as a verdict document. When priorFindingIDs is non-empty (the
+// caller supplied --prior-findings with at least one entry), a response
+// that omits prior_findings, or that does not classify exactly those ids,
+// is treated as malformed output — the classification the prompt asked
+// for is not optional once requested. An empty priorFindingIDs behaves
+// like Parse: nothing was asked, so nothing is required.
+func Run(ctx context.Context, argv []string, prompt string, priorFindingIDs []string) (*verdict.Result, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return nil, errors.New("backend: command must name a program")
 	}
@@ -39,7 +44,13 @@ func Run(ctx context.Context, argv []string, prompt string) (*verdict.Result, er
 		return nil, fmt.Errorf("backend: %s: %w%s", argv[0], err, stderrTail(stderr.String()))
 	}
 
-	res, err := verdict.Parse([]byte(stdout.String()))
+	var res *verdict.Result
+	var err error
+	if len(priorFindingIDs) > 0 {
+		res, err = verdict.ParseWithPriorFindings([]byte(stdout.String()), priorFindingIDs)
+	} else {
+		res, err = verdict.Parse([]byte(stdout.String()))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("backend: %s: malformed output: %w", argv[0], err)
 	}

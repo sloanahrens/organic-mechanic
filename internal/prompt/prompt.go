@@ -12,6 +12,7 @@ import (
 
 	"github.com/sloanahrens/organic-mechanic/internal/config"
 	"github.com/sloanahrens/organic-mechanic/internal/gitdiff"
+	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
 // Input carries everything prompt assembly consumes.
@@ -20,6 +21,13 @@ type Input struct {
 	Rubric  []config.Criterion
 	Context string
 	Diff    *gitdiff.Result
+
+	// PriorFindings, when non-empty, asks the reviewer to classify each
+	// entry as resolved, unresolved, or regressed. PriorHead, when set,
+	// names the sha of the last approved review so the reviewer looks at
+	// what changed since then first.
+	PriorFindings []verdict.PriorFinding
+	PriorHead     string
 }
 
 // depthInstructions maps each review depth to its effort framing.
@@ -77,6 +85,27 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("\n")
 	}
 
+	if len(in.PriorFindings) > 0 {
+		b.WriteString("\n# Prior findings\n\n")
+		b.WriteString("A previous review attempt on this work raised the findings below. For\n")
+		b.WriteString("each one, decide whether the current change resolved it, left it\n")
+		b.WriteString("unresolved, or regressed it (fixed once, now reintroduced).\n\n")
+		for _, pf := range in.PriorFindings {
+			fmt.Fprintf(&b, "- id:%s sev:%s %s", pf.ID, pf.Severity, pf.Path)
+			if pf.Line > 0 {
+				fmt.Fprintf(&b, ":%d", pf.Line)
+			}
+			fmt.Fprintf(&b, " — %s\n", pf.Title)
+		}
+		if in.PriorHead != "" {
+			fmt.Fprintf(&b, "\nReview the delta since %s first: that is what changed since the last\n", in.PriorHead)
+			b.WriteString("approved review and is where a regression is most likely to hide.\n")
+		}
+		b.WriteString("\nAdd a \"prior_findings\" object to your JSON response classifying every id\n")
+		b.WriteString("above into one of three arrays:\n\n")
+		b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}` + "\n")
+	}
+
 	b.WriteString("\n# Changed files\n\n")
 	if len(in.Diff.Files) == 0 {
 		b.WriteString("(none listed)\n")
@@ -94,14 +123,21 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("\n")
 	}
 
-	b.WriteString(responseFormat)
+	b.WriteString(responseFormat(len(in.PriorFindings) > 0))
 	return b.String(), nil
 }
 
 // responseFormat spells out the backend's side of the contract: one JSON
 // verdict document on stdout, nothing else. It must stay in sync with the
-// verdict package's schema and the contract documented in the README.
-const responseFormat = `
+// verdict package's schema and the contract documented in the README. The
+// schema's own "prior_findings" member appears only when the prompt
+// actually asked for a classification — otherwise a schema-literal backend
+// would see the field, add it unprompted, and mislead nothing (since it's
+// optional), but a backend that *was* asked and follows only this terminal,
+// most-explicit schema would omit it if it were never shown here.
+func responseFormat(withPriorFindings bool) string {
+	var b strings.Builder
+	b.WriteString(`
 # Response format
 
 Respond with exactly one JSON object on stdout and nothing else — no prose,
@@ -119,8 +155,15 @@ no code fences. Schema:
       "title": <string: short name of the issue>,
       "detail": <string: what is wrong and why it matters>
     }
-  ]
+  ]`)
+	if withPriorFindings {
+		b.WriteString(`,
+  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}`)
+	}
+	b.WriteString(`
 }
 
 An empty findings array is valid for a clean change.
-`
+`)
+	return b.String()
+}

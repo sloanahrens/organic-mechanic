@@ -50,9 +50,17 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
 - **Core command**: `om review` against a base/head ref pair, a branch, or a diff on
   stdin. Depth flag mirrors gastown's `review_depth` vocabulary (quick/standard/deep).
 - **Verdict schema** (the CLI contract, JSON):
-  `{score: 0.0–1.0, verdict: "approve"|"request_changes", summary, findings: [{severity, path, line?, title, detail}]}`.
+  `{score: 0.0–1.0, verdict: "approve"|"request_changes", summary, findings: [{id, severity, path, line?, title, detail}], prior_findings?: {resolved, unresolved, regressed}}`.
   Verdict = score ≥ threshold. Threshold configurable, default 0.60 (gastown's
-  aggregation "OK" line).
+  aggregation "OK" line). `findings[].id` is derived by om (first 12 hex of
+  sha256(path|title)), stable across runs, never supplied by the backend.
+  `prior_findings` classifies ids from an `--prior-findings <file>` input
+  (`om review --prior-findings <file> [--prior-head <sha>]`) and, once that file
+  names at least one finding, is required in the response and must completely
+  classify exactly those ids — no id omitted, none unknown, none in two buckets.
+  An empty or null `--prior-findings` file (nothing carried over from the last
+  rejection) is equivalent to omitting the flag: no classification is asked for
+  or required. A resubmit's convergence check reads `prior_findings`.
 - **Exit codes**: 0 approve, 1 request_changes, 2 execution error. Exit 2 always fails
   closed: an unobtainable verdict is never an approval (om-yed), and a stalled merge
   queue is the accepted tradeoff over an unreviewed merge. This is the fail-open/
