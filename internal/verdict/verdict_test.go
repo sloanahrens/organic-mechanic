@@ -194,6 +194,47 @@ func TestFindingIDStability(t *testing.T) {
 	}
 }
 
+// TestFindingIDDisambiguation covers the collision this feature depends on
+// not happening: two findings with the same path and title within one
+// verdict (the same rule flagged at two different lines) must get distinct
+// ids, and the result must itself survive as --prior-findings input on a
+// resubmit (verdict.PriorFinding uses the same id field and the cli layer
+// rejects duplicates outright).
+func TestFindingIDDisambiguation(t *testing.T) {
+	doc := `{"score":0.4,"verdict":"request_changes","summary":"s","findings":[` +
+		`{"severity":"major","path":"a.go","title":"missing nil check","detail":"line 10","line":10},` +
+		`{"severity":"major","path":"a.go","title":"missing nil check","detail":"line 40","line":40},` +
+		`{"severity":"minor","path":"b.go","title":"unrelated","detail":"d"}` +
+		`]}`
+	r, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(r.Findings) != 3 {
+		t.Fatalf("len(Findings) = %d, want 3", len(r.Findings))
+	}
+	ids := make(map[string]bool, len(r.Findings))
+	for _, f := range r.Findings {
+		if f.ID == "" {
+			t.Fatalf("Finding %+v has empty id", f)
+		}
+		if ids[f.ID] {
+			t.Fatalf("duplicate id %q across findings: %+v", f.ID, r.Findings)
+		}
+		ids[f.ID] = true
+	}
+	base := findingID("a.go", "missing nil check")
+	if r.Findings[0].ID != base {
+		t.Errorf("first occurrence ID = %q, want unsuffixed base %q (stability for the common case)", r.Findings[0].ID, base)
+	}
+	if r.Findings[1].ID != base+"-2" {
+		t.Errorf("second occurrence ID = %q, want %q", r.Findings[1].ID, base+"-2")
+	}
+	if r.Findings[2].ID != findingID("b.go", "unrelated") {
+		t.Errorf("unrelated finding ID = %q, want its own base id unchanged", r.Findings[2].ID)
+	}
+}
+
 // TestParseWithPriorFindings covers the contract backend.Run relies on:
 // a response missing prior_findings fails when required, and passes it
 // through unchanged when it completely classifies the given ids.

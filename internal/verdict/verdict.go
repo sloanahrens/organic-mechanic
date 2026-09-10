@@ -37,6 +37,10 @@ const DefaultThreshold = 0.60
 // from backend output — Parse always derives it from Path and Title (see
 // findingID) so the same finding gets the same id across review runs,
 // letting a resubmit's --prior-findings name exactly which one it means.
+// Two findings sharing a path and title within the same verdict (e.g. the
+// same rule flagged at two different lines) get disambiguated with a
+// "-2", "-3", ... suffix — see disambiguateFindingIDs — so that om's own
+// findings array is always valid --prior-findings input.
 type Finding struct {
 	ID       string   `json:"id"`
 	Severity Severity `json:"severity"`
@@ -53,6 +57,27 @@ type Finding struct {
 func findingID(path, title string) string {
 	sum := sha256.Sum256([]byte(path + "|" + title))
 	return hex.EncodeToString(sum[:])[:12]
+}
+
+// disambiguateFindingIDs appends a per-verdict ordinal to every finding
+// after the first sharing a base id, so that two findings with the same
+// path and title never collide within one verdict's findings array.
+// validatePriorFindings rejects duplicate ids outright, so an undisambiguated
+// collision would make every resubmit of such a review fail closed with no
+// way out short of hand-editing the carried-over file. The first occurrence
+// keeps its bare hash id — preserving findingID's cross-run stability for
+// the common case of one finding per path+title — and only later
+// occurrences in the same verdict take on a "-2", "-3", ... suffix, so a
+// resubmit still recognizes the non-colliding findings it already knows.
+func disambiguateFindingIDs(findings []Finding) {
+	seen := make(map[string]int, len(findings))
+	for i := range findings {
+		base := findings[i].ID
+		seen[base]++
+		if n := seen[base]; n > 1 {
+			findings[i].ID = fmt.Sprintf("%s-%d", base, n)
+		}
+	}
 }
 
 // PriorFinding is one entry from an --prior-findings input file: an
@@ -108,6 +133,7 @@ func Parse(data []byte) (*Result, error) {
 	for i := range r.Findings {
 		r.Findings[i].ID = findingID(r.Findings[i].Path, r.Findings[i].Title)
 	}
+	disambiguateFindingIDs(r.Findings)
 	if r.PriorFindings != nil {
 		// A backend may legitimately answer with only some buckets
 		// populated (e.g. everything resolved). Normalize the other

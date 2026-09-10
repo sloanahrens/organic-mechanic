@@ -54,6 +54,11 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   Verdict = score ≥ threshold. Threshold configurable, default 0.60 (gastown's
   aggregation "OK" line). `findings[].id` is derived by om (first 12 hex of
   sha256(path|title)), stable across runs, never supplied by the backend.
+  Two findings sharing a path and title within the same verdict get a
+  "-2", "-3", ... ordinal suffix on the id so the emitted `findings` array
+  is always itself valid `--prior-findings` input (ids never collide within
+  one verdict); the first occurrence keeps the bare hash, so cross-run
+  stability holds for the common one-finding-per-path+title case.
   `prior_findings` classifies ids from an `--prior-findings <file>` input
   (`om review --prior-findings <file> [--prior-head <sha>]`) and, once that file
   names at least one finding, is required in the response and must completely
