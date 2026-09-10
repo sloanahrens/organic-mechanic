@@ -14,9 +14,11 @@ What it does, per merge request:
    existing FIX_NEEDED mail (which carries `MR-Bead-ID`) leads the
    worker straight to them. Approvals get a comment too, so every
    verdict leaves a durable record.
-3. Every completed review records a score wisp in gastown's
-   quality-review-result shape, keeping per-worker quality aggregation
-   working unchanged.
+3. `om-gate.sh` itself only invokes om and routes its verdict — it does
+   not record anything durable on its own. That's `gt mq review`'s job:
+   it writes a git note (the proof) and a receipt bead (for per-worker
+   aggregation) on every verdict, and is the only supported way to run
+   this gate. Never invoke `om-gate.sh` directly from refinery automation.
 4. An om execution error **fails closed**: loudly logged, and blocks the
    merge rather than risk a fake rejection or a fake approval — an
    unobtainable verdict is never treated as a pass (om-yed). There is no
@@ -26,7 +28,7 @@ What it does, per merge request:
 
 | File | Purpose |
 |------|---------|
-| `om-gate.sh` | The gate script. Wraps `om review`, maps exit codes to gate semantics, routes findings to the MR bead, records the score wisp. Logs its own sha256 on every run. Shellcheck-clean. |
+| `om-gate.sh` | The gate invoker. Wraps `om review`, maps exit codes to gate semantics, routes findings to the MR bead. Invoker-only — called by `gt mq review`, never directly; recording (note + receipt) is `gt mq review`'s job. Logs its own sha256 on every run. Shellcheck-clean. |
 | `formula-overlays/mol-refinery-patrol.toml` | Formula overlay that turns the refinery's measurement-only `quality-review` step into the om-editorial gate. |
 | `directives/refinery.md` | Rig directive: the editorial-gate policy the refinery operates under, whatever formula it runs. |
 | `deploy.sh` | Installs, updates, or checks all three artifacts on a rig in one command, with a version-stamped manifest. Use this instead of the bare `cp` below. |
@@ -127,12 +129,9 @@ gt directive show refinery --rig <rig>
 
 End-to-end proving ground: submit a deliberately bad MR and watch the
 FIX_NEEDED round-trip — the MR bead's comments (`bd show <mr-bead>`)
-should carry om's findings, and a `quality-review-result` wisp should
-exist for the run:
-
-```bash
-bd list --json --all -l type:plugin-run,plugin:quality-review-result --created-after=-1h
-```
+should carry om's findings, and (once `gt mq review` runs it, not the raw
+gate script above) `git notes --ref om show <head-sha>` should show the
+recorded verdict.
 
 ## What this does / does not do
 
@@ -143,8 +142,6 @@ bd list --json --all -l type:plugin-run,plugin:quality-review-result --created-a
   bead's comments (`bd comments add`, which exists in bd 1.2.2; `bd
   update --append-notes` does not), rider on the existing FIX_NEEDED
   transport
-- Record per-run score wisps compatible with the quality-review plugin's
-  aggregation (`worker:`, `rig:`, `score:`, `recommendation:` labels)
 - Distinguish infra failure from rejection (om exit 2 vs 1); an infra
   failure fails closed and is explicitly logged; usage errors always
   exit 2 so a misinvocation never reads as a verdict
@@ -160,7 +157,7 @@ bd list --json --all -l type:plugin-run,plugin:quality-review-result --created-a
 
 ## When to fork this
 
-Different threshold per rig, deeper review for protected branches, or a
-different wisp taxonomy: copy the harness and adapt. `om-gate.sh` is
-argument-driven and has no gastown-specific state; the overlay text is
-where refinery behavior is decided.
+Different threshold per rig, or deeper review for protected branches: copy
+the harness and adapt. `om-gate.sh` is argument-driven and has no
+gastown-specific state; the overlay text is where refinery behavior is
+decided.

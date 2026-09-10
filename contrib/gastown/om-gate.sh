@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# om-gate.sh — gastown pre-merge editorial gate wrapping `om review`.
+# om-gate.sh — backend-agnostic invoker wrapping `om review`.
 #
-# Invoked by the refinery (via the mol-refinery-patrol formula overlay in
-# this directory) against the rehearsal merge of an MR branch. Maps om's
-# exit codes onto gate semantics:
+# Invoker-only: this script's job is running om, parsing its verdict, and
+# routing that verdict to the MR bead and source issue. It does not decide
+# whether a merge may proceed and it does not record durable proof that a
+# review happened — those are `gt mq review`'s job (the git note + receipt
+# bead it writes on every verdict is the actual audit trail; see the om
+# gate coverage design). Called only by `gt mq review`; never invoked
+# directly by the refinery. Maps om's exit codes onto gate semantics:
 #
-#   om exit 0 (approve)          -> gate exit 0 (merge proceeds; the
-#                                   verdict is recorded as a comment on
-#                                   the MR bead so approvals leave a
-#                                   durable audit trail)
+#   om exit 0 (approve)          -> gate exit 0 (verdict is recorded as a
+#                                   comment on the MR bead so approvals
+#                                   leave a durable audit trail)
 #   om exit 1 (request_changes)  -> gate exit 1 (editorial rejection:
 #                                   findings are recorded as a comment on
 #                                   the MR bead so the FIX_NEEDED mail
@@ -33,38 +36,45 @@
 # Usage errors (bad flags, missing --base/--head) always exit 2: a
 # misinvocation must never read as a verdict.
 #
-# Every completed review — approve or reject — records a score wisp in
-# gastown's quality-review-result shape, keeping per-worker aggregation
-# intact. The verdict is also mirrored as a comment on the MR bead's
-# source issue (not just the MR bead itself): MR beads/wisps are ephemeral
-# and get purged after merge, so a receipt that lives only there does not
-# survive to be audited later (om-5cu). Wisp recording and comment routing
-# are best-effort: their failure never changes the gate verdict, but it is
-# never a silent "warning: continuing" either — see record_failure_loud.
-# A gate that reviews merges but cannot prove it happened is indistinguishable
+# Comment routing (verdict on the MR bead, mirrored onto its source issue)
+# is best-effort: its failure never changes the gate verdict, but it is
+# never a silent "warning: continuing" either — see record_failure_loud. A
+# gate that reviews merges but cannot prove it happened is indistinguishable
 # from a gate that never ran at all (om-5cu).
 #
 # Usage:
 #   om-gate.sh --base <ref> --head <ref> [options]
 #
 # Options:
-#   --base <ref>      base of the diff (e.g. origin/main)         [required]
-#   --head <ref>      head of the diff (e.g. temp)                [required]
-#   --dir <path>      repository directory (default "."); -C is an
-#                     accepted alias, matching `om review -C`
-#   --mr <bead-id>    MR bead: the verdict (approve or rejection findings)
-#                     is recorded as a comment on it, and mirrored onto the
-#                     MR's source_issue when the MR bead's description
-#                     names one (see source_issue_for)
-#   --worker <name>   polecat name for the score wisp (default "unknown")
-#   --rig <name>      rig name for the score wisp (default "unknown")
-#   --fail-closed     accepted for backward compatibility; no-op (fail-
-#                     closed is the only behavior now — see om-yed)
+#   --base <ref>            base of the diff (e.g. origin/main)   [required]
+#   --head <ref>             head of the diff (e.g. temp)         [required]
+#   --dir <path>             repository directory (default "."); -C is an
+#                            accepted alias, matching `om review -C`
+#   --mr <bead-id>           MR bead: the verdict (approve or rejection
+#                            findings) is recorded as a comment on it, and
+#                            mirrored onto the MR's source_issue when the MR
+#                            bead's description names one (see
+#                            source_issue_for)
+#   --worker <name>          polecat name, included in escalations on a
+#                            recording failure (default "unknown")
+#   --rig <name>             rig name, included in escalations on a
+#                            recording failure (default "unknown")
+#   --out <file>             write the JSON verdict here instead of an
+#                            internal temp file, forwarded straight to
+#                            `om review --out`; the caller owns this file
+#                            (never deleted by this script) and can read it
+#                            after the gate exits
+#   --prior-findings <file>  forwarded straight to `om review
+#                            --prior-findings`, unexamined
+#   --fail-closed            accepted for backward compatibility; no-op
+#                            (fail-closed is the only behavior now — see
+#                            om-yed)
 #
-# Requires: om, jq. bd and gt are used when present (comment routing, wisp
-# recording) and skipped with a warning when absent. Comment routing uses
-# `bd comments add`, which exists in bd 1.2.2 and shows up in `bd show`;
-# `bd update --append-notes` does not exist in all deployed bd versions.
+# Requires: om, jq. bd and gt are used when present (comment routing,
+# escalation on a recording failure) and skipped with a warning when
+# absent. Comment routing uses `bd comments add`, which exists in bd 1.2.2
+# and shows up in `bd show`; `bd update --append-notes` does not exist in
+# all deployed bd versions.
 
 set -u -o pipefail
 
@@ -74,7 +84,7 @@ log() { printf 'om-gate: %s\n' "$*" >&2; }
 # 1) from a bad invocation would fake an approval or a rejection.
 usage_error() {
   log "usage error: $*"
-  log "usage: om-gate.sh --base <ref> --head <ref> [--dir <path>] [--mr <bead-id>] [--worker <name>] [--rig <name>] [--fail-closed]"
+  log "usage: om-gate.sh --base <ref> --head <ref> [--dir <path>] [--mr <bead-id>] [--worker <name>] [--rig <name>] [--out <file>] [--prior-findings <file>] [--fail-closed]"
   exit 2
 }
 
@@ -84,6 +94,8 @@ dir="."
 mr=""
 worker="unknown"
 rig="unknown"
+out_arg=""
+prior_findings=""
 
 # Flag values are checked explicitly: `${2:?}` would abort with exit 1,
 # which the refinery reads as an editorial rejection.
@@ -96,6 +108,8 @@ while [ $# -gt 0 ]; do
     --mr) need_value "$@"; mr="$2"; shift 2 ;;
     --worker) need_value "$@"; worker="$2"; shift 2 ;;
     --rig) need_value "$@"; rig="$2"; shift 2 ;;
+    --out) need_value "$@"; out_arg="$2"; shift 2 ;;
+    --prior-findings) need_value "$@"; prior_findings="$2"; shift 2 ;;
     # No-op: fail-closed is the only behavior now (om-yed). Accepted so
     # any caller already passing it keeps working unchanged.
     --fail-closed) shift ;;
@@ -112,7 +126,6 @@ done
 # is never a silent mystery.
 fail_infra() {
   log "execution error: $*"
-  record_wisp_failure "$*"
   log "fail-closed: blocking the merge (exit 2)"
   exit 2
 }
@@ -125,7 +138,6 @@ fail_infra() {
 # distinctly from a transient backend flake in the durable record.
 fail_config() {
   log "config error: $*"
-  record_wisp_failure "$*"
   route_comment "om gate: config error — merge blocked (fail-closed)
 $*" "config error"
   log "fail-closed: blocking the merge (exit 2); config errors always fail closed"
@@ -150,30 +162,6 @@ record_failure_loud() {
     --reason "${err:-no error output}" \
     --fingerprint "om-gate:record-failure:$rig:$what" >/dev/null 2>&1 \
     || log "RECORD FAILURE: escalation itself failed; nothing further will surface this"
-}
-
-# record_wisp <score> <recommendation> <description> — the shape gastown's
-# quality-review plugin aggregates (see plugins/quality-review/plugin.md).
-record_wisp() {
-  command -v gt >/dev/null 2>&1 || { log "warning: gt not found; skipping score wisp"; return 0; }
-  local err
-  if ! err="$(gt plugin record-run --plugin quality-review-result --result success --rig "$rig" \
-    --label "worker:$worker" --label "score:$1" --label "recommendation:$2" \
-    --title "quality-review: Score $1, $2" \
-    --description "$3" 2>&1 >/dev/null)"; then
-    record_failure_loud "quality-review-result score wisp" "$err"
-  fi
-}
-
-record_wisp_failure() {
-  command -v gt >/dev/null 2>&1 || return 0
-  local err
-  if ! err="$(gt plugin record-run --plugin quality-review-result --result failure --rig "$rig" \
-    --label "worker:$worker" \
-    --title "quality-review: om execution error" \
-    --description "om gate execution error: $1" 2>&1 >/dev/null)"; then
-    record_failure_loud "execution-error wisp" "$err"
-  fi
 }
 
 # Bead-id grammar (matches gastown's own issuePattern): lowercase prefix,
@@ -294,19 +282,27 @@ if [ -r "$self_path" ]; then
   [ -n "$self_hash" ] && log "gate script sha256: $self_hash ($self_path)"
 fi
 
-verdict_file="$(mktemp "${TMPDIR:-/tmp}/om-verdict.XXXXXX")" \
-  || fail_infra "mktemp failed"
+# A caller-supplied --out is the caller's file to keep (gt mq review needs
+# to read the verdict back after this script exits) — only an internal
+# mktemp fallback is cleaned up on exit.
+if [ -n "$out_arg" ]; then
+  verdict_file="$out_arg"
+else
+  verdict_file="$(mktemp "${TMPDIR:-/tmp}/om-verdict.XXXXXX")" \
+    || fail_infra "mktemp failed"
+fi
 stderr_file="$(mktemp "${TMPDIR:-/tmp}/om-stderr.XXXXXX")" \
   || fail_infra "mktemp failed"
-trap 'rm -f "$verdict_file" "$stderr_file"' EXIT
+trap 'rm -f "$stderr_file"; [ -n "$out_arg" ] || rm -f "$verdict_file"' EXIT
 
 log "reviewing $base..$head in $dir"
+om_review_args=(-C "$dir" --base "$base" --head "$head" --out "$verdict_file")
+[ -z "$prior_findings" ] || om_review_args+=(--prior-findings "$prior_findings")
 # Captured (not streamed) so the gate can inspect the full text below to
 # tell a config error (routes a dedicated bead comment) apart from any
 # other execution error before it decides anything; both fail closed.
 # Replayed to stderr right after so nothing is lost from the CI log.
-om review -C "$dir" --base "$base" --head "$head" --out "$verdict_file" \
-  2>"$stderr_file"
+om review "${om_review_args[@]}" 2>"$stderr_file"
 om_exit=$?
 om_stderr="$(cat "$stderr_file" 2>/dev/null)"
 [ -z "$om_stderr" ] || printf '%s\n' "$om_stderr" >&2
@@ -332,22 +328,15 @@ jq -e 'type == "object"
   || fail_infra "verdict file is not valid JSON or is missing score/verdict/findings"
 
 score="$(jq -r '.score' "$verdict_file")"
-recommendation="$(jq -r '.verdict' "$verdict_file")"
 finding_count="$(jq -r '.findings | length' "$verdict_file")"
 severity_breakdown="$(jq -r \
   '[.findings[].severity] | group_by(.) | map("\(length) \(.[0])") | join(", ")' \
   "$verdict_file")"
 
-description="Score: $score, $recommendation. Findings: $finding_count"
-if [ -n "$severity_breakdown" ]; then
-  description="$description ($severity_breakdown)"
-fi
-record_wisp "$score" "$recommendation" "$description"
-
 if [ "$om_exit" -eq 0 ]; then
   log "approve (score $score) — merge may proceed"
-  # Approvals need a durable record too: the wisp is best-effort, and an
-  # approved merge with no persisted verdict is unauditable.
+  # Approvals need a durable record too: comment routing is best-effort,
+  # and an approved merge with no persisted verdict is unauditable.
   route_comment "om editorial review — approve (score $score)
 Summary: $(jq -r '.summary // "(none)"' "$verdict_file")
 Findings: $finding_count${severity_breakdown:+ ($severity_breakdown)}" \

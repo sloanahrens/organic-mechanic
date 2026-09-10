@@ -14,23 +14,42 @@
 # an agent's habit of running an ad hoc md5 check.
 #
 # Usage:
-#   deploy.sh --rig <name> [--town <path>] [--check] [--force]
+#   deploy.sh --rig <name> [--town <path>] [--check] [--force] [--notify]
+#             [--om-binary <path>] [--rubric <path>]
 #
 # Options:
-#   --rig <name>    rig to deploy to (required)
-#   --town <path>   town root (default: $HOME/gt)
-#   --check         report drift only; never write anything
-#   --force         overwrite a file even if it was hand-edited since the
-#                   last deploy (diverges from the recorded manifest hash)
+#   --rig <name>       rig to deploy to (required)
+#   --town <path>      town root (default: $HOME/gt)
+#   --check            report drift only; never write anything
+#   --force            overwrite a file even if it was hand-edited since the
+#                      last deploy (diverges from the recorded manifest hash)
+#   --notify           after a deploy that actually changed something, mail
+#                      <rig>/refinery ("HARNESS_CHANGED <commit>") listing
+#                      what changed, and record notified_at on the manifest.
+#                      No-op (and no mail) when nothing changed. Requires gt.
+#   --om-binary <path> om binary to stamp in the manifest (default: the
+#                      first `om` found on PATH)
+#   --rubric <path>    rubric (.om.json) to stamp in the manifest (default:
+#                      <rig_dir>/mayor/rig/.om.json)
 #
 # Exit codes:
 #   0   in sync (--check) or deploy completed with nothing blocked
 #   1   drift detected (--check), or a hand-edited/unmanaged file blocked
-#       deploy, or a copy failed
+#       deploy, or a copy failed, or --notify was requested but failed
 #   2   usage error, missing dependency (jq), or a source artifact is missing
 #
 # Requires: jq. git is used to stamp the source commit when available and
 # is skipped (source_commit "unknown") when absent.
+#
+# Version discipline: the manifest also stamps two artifacts this script
+# does not copy anywhere — the om binary and the target repo's rubric
+# (.om.json) — so a consumer (`gt mq review`) can assert both against a
+# pinned baseline instead of trusting whatever happens to be installed at
+# review time. Unlike the three copied artifacts, these are never blocked
+# or force-overwritten: a deploy run always re-stamps them to their current
+# on-disk state (that IS the "blessing" action — there is nothing to copy),
+# and when neither is found this run, the previous manifest entry is
+# carried forward unchanged rather than dropped.
 
 set -u -o pipefail
 
@@ -38,7 +57,7 @@ log() { printf 'deploy: %s\n' "$*" >&2; }
 
 usage_error() {
   log "usage error: $*"
-  log "usage: deploy.sh --rig <name> [--town <path>] [--check] [--force]"
+  log "usage: deploy.sh --rig <name> [--town <path>] [--check] [--force] [--notify] [--om-binary <path>] [--rubric <path>]"
   exit 2
 }
 
@@ -46,6 +65,9 @@ rig=""
 town="${HOME}/gt"
 check_only="no"
 force="no"
+notify="no"
+om_binary_arg=""
+rubric_arg=""
 
 need_value() { [ $# -ge 2 ] || usage_error "$1 needs a value"; }
 while [ $# -gt 0 ]; do
@@ -54,6 +76,9 @@ while [ $# -gt 0 ]; do
     --town) need_value "$@"; town="$2"; shift 2 ;;
     --check) check_only="yes"; shift ;;
     --force) force="yes"; shift ;;
+    --notify) notify="yes"; shift ;;
+    --om-binary) need_value "$@"; om_binary_arg="$2"; shift 2 ;;
+    --rubric) need_value "$@"; rubric_arg="$2"; shift 2 ;;
     *) usage_error "unknown argument: $1" ;;
   esac
 done
@@ -82,12 +107,56 @@ manifest="$rig_dir/.gastown-harness-manifest.json"
 manifest_json="{}"
 [ -f "$manifest" ] && manifest_json="$(cat "$manifest")"
 
+# om_version_of <binary> — parse "om version <semver>" down to just the
+# version token. Empty on any failure (binary not runnable, unexpected
+# output) rather than aborting the deploy over a stamp we can't get.
+om_version_of() {
+  local out
+  out="$("$1" version 2>/dev/null)" || { printf ''; return 0; }
+  printf '%s' "$out" | awk '{print $NF}'
+}
+
+# Resolve the om binary and rubric (.om.json) to stamp. Neither is copied
+# anywhere by this script — the binary is installed separately (go install,
+# homebrew, ...) and the rubric is rig content living in the target repo,
+# reviewed like code — so "resolve" here means "find what's already there
+# and record it", never "write it".
+om_binary_path=""
+if [ -n "$om_binary_arg" ]; then
+  om_binary_path="$om_binary_arg"
+elif command -v om >/dev/null 2>&1; then
+  om_binary_path="$(command -v om)"
+fi
+om_binary_hash=""
+om_binary_version=""
+if [ -n "$om_binary_path" ] && [ -f "$om_binary_path" ]; then
+  om_binary_hash="$(sha256_of "$om_binary_path")"
+  om_binary_version="$(om_version_of "$om_binary_path")"
+else
+  [ -z "$om_binary_arg" ] || log "om binary not found at $om_binary_arg"
+  om_binary_path=""
+fi
+
+rubric_path="$rubric_arg"
+[ -n "$rubric_path" ] || rubric_path="$rig_dir/mayor/rig/.om.json"
+rubric_hash=""
+if [ -f "$rubric_path" ]; then
+  rubric_hash="$(sha256_of "$rubric_path")"
+else
+  [ -z "$rubric_arg" ] || log "rubric not found at $rubric_arg"
+  rubric_path=""
+fi
+
+prior_om_binary_hash="$(printf '%s' "$manifest_json" | jq -r '.om_binary.sha256 // empty')"
+prior_rubric_hash="$(printf '%s' "$manifest_json" | jq -r '.rubric.sha256 // empty')"
+
 # Parallel indexed arrays (not associative — this script targets bash 3.2,
 # the macOS default, which has no `declare -A`).
 sources=("om-gate.sh" "formula-overlays/mol-refinery-patrol.toml" "directives/refinery.md")
 targets=("scripts/om-gate.sh" "formula-overlays/mol-refinery-patrol.toml" "directives/refinery.md")
 
 status=0
+did_force="no"
 deployed_hashes=("" "" "")
 # Tracks which targets this run actually wrote new content to (as opposed
 # to finding them already IN_SYNC, or leaving a blocked HAND_EDITED/
@@ -198,10 +267,12 @@ while [ "$i" -lt "${#sources[@]}" ]; do
       ;;
     HAND_EDITED|UNMANAGED)
       if [ "$force" = "yes" ]; then
-        log "$target_rel: $state since last deploy — overwriting (--force)"
+        log "$target_rel: $state since last deploy — overwriting (--force); diff below is what gets discarded"
+        diff -u -L "a/$target_rel" -L "b/$target_rel" "$target_path" "$src_path"
         if deploy_file "$src_path" "$target_path"; then
           deployed_hashes[i]="$src_hash"
           written[i]="yes"
+          did_force="yes"
         else
           log "$target_rel: ERROR — failed to write $target_path"
           status=1
@@ -239,6 +310,21 @@ while [ "$i" -lt "${#sources[@]}" ]; do
 done
 
 if [ "$check_only" = "yes" ]; then
+  # om_binary and rubric are stamped, never deployed — --check compares the
+  # freshly-probed current state against the last-recorded manifest entry
+  # (the "check on a clean rig with neither installed yet" case is a
+  # no-op: both sides empty, no drift to report). A normal deploy always
+  # re-stamps both to their current state, so this comparison only makes
+  # sense under --check, which never writes anything.
+  if [ -n "$om_binary_hash$prior_om_binary_hash" ] && [ "$om_binary_hash" != "$prior_om_binary_hash" ]; then
+    log "om binary: CHANGED since last deploy${om_binary_path:+ ($om_binary_path)}"
+    status=1
+  fi
+  if [ -n "$rubric_hash$prior_rubric_hash" ] && [ "$rubric_hash" != "$prior_rubric_hash" ]; then
+    log ".om.json (rubric): CHANGED since last deploy${rubric_path:+ ($rubric_path)}"
+    status=1
+  fi
+
   if [ "$status" -eq 0 ]; then
     log "all artifacts in sync"
   else
@@ -265,6 +351,40 @@ while [ "$i" -lt "${#targets[@]}" ]; do
   i=$((i + 1))
 done
 
+# --notify: tell the refinery a harness change landed, so it re-reads the
+# overlay/directive (or restarts if mid-cycle) instead of running on stale
+# prose it already loaded at `gt prime` time (om-sn6). Only fires when
+# something actually changed this run — an empty "nothing changed" mail is
+# noise — and only ever attempts a send; a missing gt or a failed send is
+# reported and counted against the exit status, never silently dropped.
+changed_items=()
+i=0
+while [ "$i" -lt "${#targets[@]}" ]; do
+  [ "${written[$i]}" = "yes" ] && changed_items+=("${targets[$i]}")
+  i=$((i + 1))
+done
+if [ "$om_binary_hash" != "$prior_om_binary_hash" ] && [ -n "$om_binary_hash$prior_om_binary_hash" ]; then
+  changed_items+=("om binary")
+fi
+if [ "$rubric_hash" != "$prior_rubric_hash" ] && [ -n "$rubric_hash$prior_rubric_hash" ]; then
+  changed_items+=(".om.json (rubric)")
+fi
+
+notified_at=""
+if [ "$notify" = "yes" ] && [ "${#changed_items[@]}" -gt 0 ]; then
+  subject="HARNESS_CHANGED $source_commit"
+  body="Changed:
+$(printf '  - %s\n' "${changed_items[@]}")
+re-read overlay and directive before the next cycle; restart if mid-cycle"
+  if command -v gt >/dev/null 2>&1 && gt mail send "$rig/refinery" -s "$subject" -m "$body" >/dev/null 2>&1; then
+    notified_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    log "notify: mailed $rig/refinery: $subject"
+  else
+    log "notify: ERROR — failed to mail $rig/refinery (gt missing, or mail send failed)"
+    status=1
+  fi
+fi
+
 # Always (re)write the manifest, even when this run is blocked or a copy
 # failed — deployed_hashes holds src_hash for every file this run actually
 # wrote and the prior manifest entry (unchanged) for every file it didn't.
@@ -272,6 +392,21 @@ done
 # *other*, untouched files as HAND_EDITED on the next run, wedging the
 # harness (om-24o #2). The non-zero exit code alone signals an incomplete
 # run — a blocked or failed file's own manifest entry never changes.
+# om_binary/rubric carry the prior manifest entry forward when this run
+# found nothing to stamp (om not on PATH, rubric not present) — the
+# baseline a review asserts against must not vanish just because one
+# deploy invocation happened to run somewhere that couldn't see it.
+om_binary_path_out="$om_binary_path" om_binary_hash_out="$om_binary_hash" om_binary_version_out="$om_binary_version"
+if [ -z "$om_binary_hash_out" ]; then
+  om_binary_path_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.path // empty')"
+  om_binary_hash_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.sha256 // empty')"
+  om_binary_version_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.version // empty')"
+fi
+rubric_hash_out="$rubric_hash"
+if [ -z "$rubric_hash_out" ]; then
+  rubric_hash_out="$(printf '%s' "$manifest_json" | jq -r '.rubric.sha256 // empty')"
+fi
+
 tmp_manifest="$(mktemp "${TMPDIR:-/tmp}/gastown-manifest.XXXXXX")"
 if jq -n \
   --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -279,7 +414,15 @@ if jq -n \
   --arg f0 "${targets[0]}" --arg h0 "${deployed_hashes[0]}" \
   --arg f1 "${targets[1]}" --arg h1 "${deployed_hashes[1]}" \
   --arg f2 "${targets[2]}" --arg h2 "${deployed_hashes[2]}" \
-  '{deployed_at: $ts, source_commit: $commit, files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}' \
+  --arg ob_path "$om_binary_path_out" --arg ob_sha "$om_binary_hash_out" --arg ob_ver "$om_binary_version_out" \
+  --arg rb_sha "$rubric_hash_out" \
+  --arg notified_at "$notified_at" \
+  --arg forced "$did_force" \
+  '{deployed_at: $ts, source_commit: $commit, files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}
+   + (if $ob_sha != "" then {om_binary: {path: $ob_path, sha256: $ob_sha, version: $ob_ver}} else {} end)
+   + (if $rb_sha != "" then {rubric: {path: ".om.json", sha256: $rb_sha}} else {} end)
+   + (if $notified_at != "" then {notified_at: $notified_at} else {} end)
+   + (if $forced == "yes" then {forced: true} else {} end)' \
   > "$tmp_manifest" && mkdir -p "$rig_dir" && mv "$tmp_manifest" "$manifest"; then
   if [ "$status" -eq 0 ]; then
     log "manifest written: $manifest (source commit $source_commit)"
