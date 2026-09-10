@@ -114,18 +114,39 @@ type Overrides struct {
 
 // Default returns the built-in configuration: the DefaultRubric skeleton,
 // the verdict package's default threshold, the claude CLI backend run with
-// an explicit headless permission mode, standard depth.
+// a read-only tool allowlist, standard depth.
 //
-// bypassPermissions is required, not merely convenient: a claude CLI child
-// that isn't already running in that mode can be blocked indefinitely by
-// any PermissionRequest hook injected ahead of it on PATH (a headless
-// process has no UI to answer the prompt) — see internal/backend's
-// cmux-shim guard for the companion fix at the process-spawn level (om-xij).
+// The reviewed checkout is untrusted end to end, not just the diff text
+// (see the trust-boundary note the prompt package places ahead of it): an
+// instruction injected into the diff can steer the reviewer, and the
+// checkout's own .claude/settings.json can grant permissions or declare
+// hooks that run before the reviewer ever sees a prompt. bypassPermissions
+// used to be granted wholesale to keep a headless run from blocking
+// indefinitely on a PermissionRequest no UI can answer, but that grant
+// covered Bash, Write, Edit, and everything else too — exactly what an
+// injected instruction or a malicious settings file would want. This keeps
+// the no-hang property without the blast radius: --tools Read,Grep,Glob so
+// those are the only tools that exist for the session (an allowlist, not a
+// denylist that must enumerate every writing/executing tool), --restricted
+// so project- and local-level settings from the untrusted checkout never
+// load and bypassPermissions is refused even if something tries to request
+// it, --strict-mcp-config with no --mcp-config so no MCP server (and
+// therefore no MCP tool) ever loads, and --permission-prompts none so any
+// tool call the allowlist doesn't cover is denied outright rather than
+// left waiting on a prompt — see internal/backend's cmux-shim guard for
+// the companion fix at the process-spawn level (om-xij).
 func Default() *Config {
 	return &Config{
-		Rubric:         append([]Criterion(nil), DefaultRubric...),
-		Threshold:      verdict.DefaultThreshold,
-		Backend:        []string{"claude", "--permission-mode", "bypassPermissions"},
+		Rubric:    append([]Criterion(nil), DefaultRubric...),
+		Threshold: verdict.DefaultThreshold,
+		Backend: []string{
+			"claude",
+			"-p",
+			"--tools", "Read,Grep,Glob",
+			"--restricted",
+			"--strict-mcp-config",
+			"--permission-prompts", "none",
+		},
 		Depth:          DepthStandard,
 		TimeoutSeconds: DefaultTimeoutSeconds,
 	}

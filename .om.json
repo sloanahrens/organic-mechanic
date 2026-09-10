@@ -3,7 +3,13 @@
     "claude",
     "-p",
     "--model",
-    "opus"
+    "opus",
+    "--tools",
+    "Read,Grep,Glob",
+    "--restricted",
+    "--strict-mcp-config",
+    "--permission-prompts",
+    "none"
   ],
   "threshold": 0.6,
   "depth": "standard",
