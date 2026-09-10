@@ -270,6 +270,27 @@ route_comment() {
 command -v om >/dev/null 2>&1 || fail_infra "om binary not found on PATH"
 command -v jq >/dev/null 2>&1 || fail_infra "jq not found on PATH"
 
+# Guard against the cmux claude shim: when it sits first on PATH it merges
+# its own settings into every child claude process and injects a
+# synchronous PermissionRequest hook that blocks any invocation outside
+# bypassPermissions — a round trip to a cmux UI a headless gate run can
+# never reach (om-xij). `om` applies the same guard itself before spawning
+# its backend (see internal/backend/backend.go), but this belt-and-suspenders
+# copy keeps deployed gate-script installs safe even against an om binary
+# built before that fix landed.
+export CMUX_CLAUDE_HOOKS_DISABLED=1
+guarded_path=""
+saved_ifs="$IFS"
+IFS=':'
+for path_entry in $PATH; do
+  case "$path_entry" in
+    *cmux-cli-shims*) continue ;;
+  esac
+  guarded_path="${guarded_path:+$guarded_path:}$path_entry"
+done
+IFS="$saved_ifs"
+export PATH="$guarded_path"
+
 # Log this script's own hash on every run: the cheapest possible defense
 # against silently running a drifted copy (om-c05). Deploy.sh's manifest
 # records the same hash under deploy, so "which version actually executed"

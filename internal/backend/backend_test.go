@@ -145,6 +145,55 @@ func TestRunTimeout(t *testing.T) {
 	}
 }
 
+// TestRunTimeoutNoAPITraffic: a backend that hangs with zero output on
+// either stream is reported distinctly from an ordinary timeout, so a
+// human reading gate logs can tell "infra never even started" apart from
+// "the model is taking a while" (om-xij).
+func TestRunTimeoutNoAPITraffic(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	res, err := Run(ctx, []string{stubPath, "silent-hang"}, "prompt", nil)
+	if res != nil {
+		t.Errorf("got verdict %+v from timed-out backend, want none", res)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run error = %v, want deadline exceeded", err)
+	}
+	if !strings.Contains(err.Error(), "no API traffic") {
+		t.Errorf("Run error = %v, want it to report no API traffic", err)
+	}
+}
+
+// TestRunGuardsAgainstCmuxShim: the backend spawn must always disable cmux
+// hooks and strip the shim directory from PATH, regardless of what the
+// parent process's environment contains — see guardedEnv (om-xij).
+func TestRunGuardsAgainstCmuxShim(t *testing.T) {
+	oldPath := os.Getenv("PATH")
+	oldGuard, hadGuard := os.LookupEnv("CMUX_CLAUDE_HOOKS_DISABLED")
+	t.Cleanup(func() {
+		os.Setenv("PATH", oldPath)
+		if hadGuard {
+			os.Setenv("CMUX_CLAUDE_HOOKS_DISABLED", oldGuard)
+		} else {
+			os.Unsetenv("CMUX_CLAUDE_HOOKS_DISABLED")
+		}
+	})
+	os.Unsetenv("CMUX_CLAUDE_HOOKS_DISABLED")
+	shimDir := filepath.Join(string(filepath.Separator), "opt", "cmux-cli-shims", "bin")
+	os.Setenv("PATH", shimDir+string(os.PathListSeparator)+oldPath)
+
+	res, err := Run(context.Background(), []string{stubPath, "printenv"}, "prompt", nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(res.Summary, "hooks=1") {
+		t.Errorf("summary = %q, want CMUX_CLAUDE_HOOKS_DISABLED=1 forwarded to backend", res.Summary)
+	}
+	if strings.Contains(res.Summary, shimDir) {
+		t.Errorf("summary = %q, want %q stripped from backend PATH", res.Summary, shimDir)
+	}
+}
+
 func TestRunCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

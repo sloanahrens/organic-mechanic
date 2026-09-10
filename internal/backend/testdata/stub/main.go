@@ -66,6 +66,27 @@ func main() {
 		// diagnostic tail survives the deadline kill.
 		fmt.Fprintln(os.Stderr, "stub: still thinking")
 		time.Sleep(time.Minute)
+	case "silent-hang":
+		// Hangs with zero output on either stream, simulating a backend
+		// wedged before it ever reached the model (e.g. blocked on a
+		// permission round-trip) — the case Run must report distinctly
+		// from "sleep"'s merely-slow one.
+		time.Sleep(time.Minute)
+	case "printenv":
+		// Reports the env vars the cmux-shim guard cares about, so tests
+		// can verify the backend spawn always disables cmux hooks and
+		// strips the shim from PATH regardless of the parent environment.
+		out, err := json.Marshal(map[string]any{
+			"score":    0.9,
+			"verdict":  "approve",
+			"summary":  fmt.Sprintf("hooks=%s path=%s", os.Getenv("CMUX_CLAUDE_HOOKS_DISABLED"), os.Getenv("PATH")),
+			"findings": []any{},
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub: marshal:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(out))
 	case "fail":
 		fmt.Fprintln(os.Stderr, "stub: model backend exploded")
 		os.Exit(3)
