@@ -67,8 +67,9 @@ var DefaultRubric = []Criterion{
 
 // Config is the fully resolved configuration.
 type Config struct {
-	// Rubric lists review criteria and weights. Empty means no per-repo
-	// emphasis: the reviewer runs a generic editorial review.
+	// Rubric lists review criteria and weights. Starts as DefaultRubric; a
+	// repo or user file's own "rubric" key replaces it entirely rather than
+	// adding to it, per mergeFile.
 	Rubric []Criterion
 	// Threshold is the score at or above which a review approves.
 	Threshold float64
