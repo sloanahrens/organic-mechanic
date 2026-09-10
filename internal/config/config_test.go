@@ -24,6 +24,57 @@ func writeFile(t *testing.T, path, content string) {
 
 func ptr[T any](v T) *T { return &v }
 
+func TestDefaultRubricContainsFailOpenBranch(t *testing.T) {
+	cfg := Default()
+	var found *Criterion
+	for i, cr := range cfg.Rubric {
+		if cr.Name == "fail-open-branch" {
+			found = &cfg.Rubric[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("Default().Rubric = %+v, want it to contain \"fail-open-branch\"", cfg.Rubric)
+	}
+	if found.Weight <= 0 {
+		t.Errorf("fail-open-branch weight = %v, want positive", found.Weight)
+	}
+	if found.Guidance == "" {
+		t.Errorf("fail-open-branch guidance is empty, want it to explain the criterion")
+	}
+}
+
+func TestValidateWarnsWhenRubricOmitsFailOpenBranch(t *testing.T) {
+	repoRoot := t.TempDir()
+	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "correctness", "weight": 2}]}`)
+
+	got, err := Load(repoRoot, Overrides{})
+	if err != nil {
+		t.Fatalf("Load() error = %v, want success — a missing fail-open-branch criterion warns, it does not fail", err)
+	}
+	found := false
+	for _, w := range got.Warnings {
+		if strings.Contains(w, "fail-open-branch") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Load() Warnings = %v, want one mentioning \"fail-open-branch\"", got.Warnings)
+	}
+}
+
+func TestValidateNoWarningWhenRubricIncludesFailOpenBranch(t *testing.T) {
+	repoRoot := t.TempDir()
+	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "fail-open-branch", "weight": 3}]}`)
+
+	got, err := Load(repoRoot, Overrides{})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if len(got.Warnings) != 0 {
+		t.Errorf("Load() Warnings = %v, want none", got.Warnings)
+	}
+}
+
 func TestLoadPrecedence(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -37,6 +88,7 @@ func TestLoadPrecedence(t *testing.T) {
 		{
 			name: "no files no flags yields defaults",
 			want: Config{
+				Rubric:    DefaultRubric,
 				Threshold: verdict.DefaultThreshold,
 				Backend:   []string{"claude"},
 				Depth:     DepthStandard,
@@ -46,6 +98,7 @@ func TestLoadPrecedence(t *testing.T) {
 			name:     "user file overrides defaults",
 			userFile: `{"threshold": 0.8, "depth": "deep", "backend": ["mymodel", "--review"]}`,
 			want: Config{
+				Rubric:    DefaultRubric,
 				Threshold: 0.8,
 				Backend:   []string{"mymodel", "--review"},
 				Depth:     DepthDeep,
@@ -66,6 +119,7 @@ func TestLoadPrecedence(t *testing.T) {
 			userFile: `{"threshold": 0.8, "depth": "deep"}`,
 			repoFile: `{"threshold": 0.5, "depth": "quick"}`,
 			want: Config{
+				Rubric:    DefaultRubric,
 				Threshold: 0.5,
 				Backend:   []string{"claude"},
 				Depth:     DepthQuick,
@@ -81,6 +135,7 @@ func TestLoadPrecedence(t *testing.T) {
 				Backend:   []string{"flag-model", "-x"},
 			},
 			want: Config{
+				Rubric:    DefaultRubric,
 				Threshold: 0.9,
 				Backend:   []string{"flag-model", "-x"},
 				Depth:     DepthDeep,
@@ -91,6 +146,7 @@ func TestLoadPrecedence(t *testing.T) {
 			userFile: `{"threshold": 0.7}`,
 			repoFile: `{"depth": "deep"}`,
 			want: Config{
+				Rubric:    DefaultRubric,
 				Threshold: 0.7,
 				Backend:   []string{"claude"},
 				Depth:     DepthDeep,
@@ -101,6 +157,7 @@ func TestLoadPrecedence(t *testing.T) {
 			userFile: `{"threshold": 0.8}`,
 			repoFile: `{"threshold": 0.0}`,
 			want: Config{
+				Rubric:    DefaultRubric,
 				Threshold: 0,
 				Backend:   []string{"claude"},
 				Depth:     DepthStandard,
@@ -110,6 +167,7 @@ func TestLoadPrecedence(t *testing.T) {
 			name:      "flag threshold alone over defaults",
 			overrides: Overrides{Threshold: ptr(0.33)},
 			want: Config{
+				Rubric:    DefaultRubric,
 				Threshold: 0.33,
 				Backend:   []string{"claude"},
 				Depth:     DepthStandard,
@@ -129,6 +187,7 @@ func TestLoadPrecedence(t *testing.T) {
 			name:     "repo file timeout overrides default",
 			repoFile: `{"timeout": 30}`,
 			want: Config{
+				Rubric:         DefaultRubric,
 				Threshold:      verdict.DefaultThreshold,
 				Backend:        []string{"claude"},
 				Depth:          DepthStandard,
@@ -140,6 +199,7 @@ func TestLoadPrecedence(t *testing.T) {
 			repoFile:  `{"timeout": 30}`,
 			overrides: Overrides{Timeout: ptr(7)},
 			want: Config{
+				Rubric:         DefaultRubric,
 				Threshold:      verdict.DefaultThreshold,
 				Backend:        []string{"claude"},
 				Depth:          DepthStandard,
@@ -150,6 +210,7 @@ func TestLoadPrecedence(t *testing.T) {
 			name:     "repo file sets inline context",
 			repoFile: `{"context": "Watch for the legacy auth path."}`,
 			want: Config{
+				Rubric:    DefaultRubric,
 				Context:   "Watch for the legacy auth path.",
 				Threshold: verdict.DefaultThreshold,
 				Backend:   []string{"claude"},
@@ -161,6 +222,7 @@ func TestLoadPrecedence(t *testing.T) {
 			userFile: `{"context": "user context"}`,
 			repoFile: `{"context": "repo context"}`,
 			want: Config{
+				Rubric:    DefaultRubric,
 				Context:   "repo context",
 				Threshold: verdict.DefaultThreshold,
 				Backend:   []string{"claude"},
@@ -174,6 +236,7 @@ func TestLoadPrecedence(t *testing.T) {
 				"docs/REVIEW-CONTEXT.md": "Focus on backward compatibility.\n",
 			},
 			want: Config{
+				Rubric:    DefaultRubric,
 				Context:   "Focus on backward compatibility.\n",
 				Threshold: verdict.DefaultThreshold,
 				Backend:   []string{"claude"},
@@ -187,6 +250,7 @@ func TestLoadPrecedence(t *testing.T) {
 				"notes/context.md": "From user config, resolved against repo root.\n",
 			},
 			want: Config{
+				Rubric:    DefaultRubric,
 				Context:   "From user config, resolved against repo root.\n",
 				Threshold: verdict.DefaultThreshold,
 				Backend:   []string{"claude"},
@@ -201,6 +265,7 @@ func TestLoadPrecedence(t *testing.T) {
 				"docs/REVIEW-CONTEXT.md": "repo file context",
 			},
 			want: Config{
+				Rubric:    DefaultRubric,
 				Context:   "repo file context",
 				Threshold: verdict.DefaultThreshold,
 				Backend:   []string{"claude"},
@@ -217,6 +282,7 @@ func TestLoadPrecedence(t *testing.T) {
 			userFile: `{"context_file": "notes/does-not-exist-here.md"}`,
 			repoFile: `{"context": "repo context wins"}`,
 			want: Config{
+				Rubric:    DefaultRubric,
 				Context:   "repo context wins",
 				Threshold: verdict.DefaultThreshold,
 				Backend:   []string{"claude"},
@@ -231,6 +297,7 @@ func TestLoadPrecedence(t *testing.T) {
 				"docs/REVIEW-CONTEXT.md": "repo context_file wins",
 			},
 			want: Config{
+				Rubric:    DefaultRubric,
 				Context:   "repo context_file wins",
 				Threshold: verdict.DefaultThreshold,
 				Backend:   []string{"claude"},

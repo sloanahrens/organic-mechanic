@@ -48,6 +48,23 @@ type Criterion struct {
 	Guidance string  `json:"guidance,omitempty"`
 }
 
+// DefaultRubric is the built-in rubric skeleton every repo inherits when it
+// sets no rubric of its own. It exists to generalize the fail-open lesson
+// (om-cx0): a defect class stated only in prose has to be remembered by
+// every future reviewer, but as a rubric criterion it fires on every merge
+// automatically. A repo's own "rubric" key in .om.json replaces this slice
+// entirely rather than merging into it (see mergeFile) — validate warns,
+// but does not fail, when that replacement leaves the criterion out.
+var DefaultRubric = []Criterion{
+	{
+		Name:   "fail-open-branch",
+		Weight: 2,
+		Guidance: "Any check, gate, guard, or measurement whose failure path " +
+			"emits the same value as its success path is a finding, even " +
+			"when the local change is correct.",
+	},
+}
+
 // Config is the fully resolved configuration.
 type Config struct {
 	// Rubric lists review criteria and weights. Empty means no per-repo
@@ -78,6 +95,11 @@ type Config struct {
 	// user's path does not exist in this repo — see resolveContextFile.
 	contextFile    string
 	contextFileSrc string
+
+	// Warnings holds non-fatal issues found during validate(), such as a
+	// rubric that replaced DefaultRubric without keeping its criteria. They
+	// are advisory: Load still succeeds and returns the config as merged.
+	Warnings []string
 }
 
 // Overrides carries flag-level settings, the highest-precedence source.
@@ -89,10 +111,12 @@ type Overrides struct {
 	Timeout   *int
 }
 
-// Default returns the built-in configuration: no rubric, the verdict
-// package's default threshold, the claude CLI backend, standard depth.
+// Default returns the built-in configuration: the DefaultRubric skeleton,
+// the verdict package's default threshold, the claude CLI backend, standard
+// depth.
 func Default() *Config {
 	return &Config{
+		Rubric:         append([]Criterion(nil), DefaultRubric...),
 		Threshold:      verdict.DefaultThreshold,
 		Backend:        []string{"claude"},
 		Depth:          DepthStandard,
@@ -296,6 +320,7 @@ func (c *Config) validate(ov Overrides) error {
 		}
 		return err
 	}
+	hasFailOpenBranch := false
 	for i, cr := range c.Rubric {
 		if cr.Name == "" {
 			return &FileError{fmt.Errorf("config: rubric[%d]: name is required", i)}
@@ -303,6 +328,16 @@ func (c *Config) validate(ov Overrides) error {
 		if cr.Weight <= 0 {
 			return &FileError{fmt.Errorf("config: rubric[%d] (%s): weight %v must be positive", i, cr.Name, cr.Weight)}
 		}
+		if cr.Name == "fail-open-branch" {
+			hasFailOpenBranch = true
+		}
+	}
+	// A repo's own rubric replaces DefaultRubric wholesale (see mergeFile),
+	// so it is easy to lose the fail-open-branch criterion without noticing.
+	// That is a finding worth surfacing, not a reason to fail the load: an
+	// intentionally scoped or not-yet-updated rubric must still load.
+	if !hasFailOpenBranch {
+		c.Warnings = append(c.Warnings, `config: rubric omits "fail-open-branch" — merges in this repo are not gated on the fail-open defect class (see om-cx0)`)
 	}
 	return nil
 }

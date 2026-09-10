@@ -28,6 +28,11 @@
       "name": "clarity",
       "weight": 1,
       "guidance": "Code reads like the surrounding code; comments state constraints, not narration."
+    },
+    {
+      "name": "fail-open-branch",
+      "weight": 2,
+      "guidance": "Any check, gate, guard, or measurement whose failure path emits the same value as its success path is a finding, even when the local change is correct."
     }
   ]
 }
