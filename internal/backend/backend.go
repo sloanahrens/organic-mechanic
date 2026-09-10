@@ -10,10 +10,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
+)
+
+// cmuxHooksDisabledEnv and cmuxShimMarker guard every backend spawn against
+// the cmux claude shim: when it sits first on PATH, it merges its own
+// settings into every child claude process and injects a synchronous
+// PermissionRequest hook — a round trip to a cmux UI a headless child can
+// never reach — that blocks any invocation outside bypassPermissions for
+// up to the hook's own timeout (om-xij). Setting the env var makes the
+// wrapper exec the real binary with no hooks; stripping any PATH entry
+// naming the shim directory removes it from resolution entirely. Both
+// apply unconditionally, regardless of which backend command is
+// configured, since a plain "claude" in argv resolves via PATH.
+const (
+	cmuxHooksDisabledEnv = "CMUX_CLAUDE_HOOKS_DISABLED"
+	cmuxShimMarker       = "cmux-cli-shims"
 )
 
 // Run executes the backend argv, writes prompt to its stdin, and parses
@@ -29,16 +46,29 @@ func Run(ctx context.Context, argv []string, prompt string, priorFindingIDs []st
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Env = guardedEnv(os.Environ())
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
+	start := time.Now()
 	if err := cmd.Run(); err != nil {
 		// Context death is the caller's signal (timeout/cancel), more
 		// actionable than the SIGKILL exit it induces. The stderr tail
 		// still rides along: a backend that was failing when the deadline
 		// hit must not have its diagnostics masked as a bare timeout.
 		if ctx.Err() != nil {
+			// Zero bytes on both streams for the entire run is the
+			// signature of a backend wedged before it ever reached the
+			// model (e.g. blocked on a permission round-trip it cannot
+			// complete headless) rather than one that is merely slow —
+			// a slow model still typically leaves some stderr trail.
+			// Distinguishing the two in the error message is what lets a
+			// human reading gate logs tell "infra is stuck" apart from
+			// "the model is taking a while" (om-xij).
+			if stdout.Len() == 0 && stderr.Len() == 0 {
+				return nil, fmt.Errorf("backend: %s: produced no API traffic for %.0fs: %w", argv[0], time.Since(start).Seconds(), ctx.Err())
+			}
 			return nil, fmt.Errorf("backend: %s: %w%s", argv[0], ctx.Err(), stderrTail(stderr.String()))
 		}
 		return nil, fmt.Errorf("backend: %s: %w%s", argv[0], err, stderrTail(stderr.String()))
@@ -55,6 +85,53 @@ func Run(ctx context.Context, argv []string, prompt string, priorFindingIDs []st
 		return nil, fmt.Errorf("backend: %s: malformed output: %w", argv[0], err)
 	}
 	return res, nil
+}
+
+// guardedEnv returns env with cmuxHooksDisabledEnv forced to "1" and any
+// PATH entry naming the cmux shim directory removed — see the guard
+// comment above. Any existing value for the env var is overridden rather
+// than left alone: the guard must hold even if a caller's environment
+// explicitly (if mistakenly) turned it off.
+func guardedEnv(env []string) []string {
+	out := make([]string, 0, len(env)+1)
+	sawGuard := false
+	for _, kv := range env {
+		name, val, ok := strings.Cut(kv, "=")
+		if !ok {
+			out = append(out, kv)
+			continue
+		}
+		switch name {
+		case cmuxHooksDisabledEnv:
+			sawGuard = true
+			out = append(out, cmuxHooksDisabledEnv+"=1")
+		case "PATH":
+			out = append(out, "PATH="+stripShimFromPath(val))
+		default:
+			out = append(out, kv)
+		}
+	}
+	if !sawGuard {
+		out = append(out, cmuxHooksDisabledEnv+"=1")
+	}
+	return out
+}
+
+// stripShimFromPath removes any PATH entry naming the cmux shim directory,
+// so a bare "claude" in argv can never resolve to the wrapper.
+func stripShimFromPath(path string) string {
+	if path == "" {
+		return path
+	}
+	parts := strings.Split(path, string(os.PathListSeparator))
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if strings.Contains(p, cmuxShimMarker) {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
 }
 
 // stderrTail formats captured stderr for inclusion in an error message,

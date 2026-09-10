@@ -139,6 +139,10 @@ done
 if [ -n "${FAKE_OM_ARGS_LOG:-}" ]; then
   printf 'prior-findings=%s\n' "$prior" >> "$FAKE_OM_ARGS_LOG"
 fi
+if [ -n "${FAKE_OM_ENV_LOG:-}" ]; then
+  printf 'CMUX_CLAUDE_HOOKS_DISABLED=%s\n' "${CMUX_CLAUDE_HOOKS_DISABLED:-}" >> "$FAKE_OM_ENV_LOG"
+  printf 'PATH=%s\n' "$PATH" >> "$FAKE_OM_ENV_LOG"
+fi
 cat > "$out" <<'EOF'
 {"score": 0.9, "verdict": "approve", "summary": "ok", "findings": []}
 EOF
@@ -221,6 +225,45 @@ func (h *gateHarness) runWith(mrID string, extraArgs, extraEnv []string) (stdout
 	)
 	env = append(env, extraEnv...)
 	cmd.Env = env
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else {
+			h.t.Fatalf("run om-gate.sh: %v\nstdout:\n%s\nstderr:\n%s", err, outBuf.String(), errBuf.String())
+		}
+	}
+	return outBuf.String(), errBuf.String(), code
+}
+
+// runWithGuardEnv drives om-gate.sh with an explicit, deduplicated PATH (a
+// synthetic cmux shim directory ahead of the fake bin dir, then the real
+// PATH) so TestGateExportsCmuxGuard can assert exactly what environment
+// om-gate.sh hands to `om` — a hand-built env avoids the ambiguous
+// last-one-wins-or-not semantics of a PATH set twice in the same envp.
+func (h *gateHarness) runWithGuardEnv(mrID, shimDir, envLog string) (stdout, stderr string, exitCode int) {
+	h.t.Helper()
+	args := []string{
+		"--base", "HEAD~1",
+		"--head", "HEAD",
+		"--dir", h.dir,
+		"--mr", mrID,
+		"--worker", "amber",
+		"--rig", "testrig",
+	}
+	cmd := exec.Command("bash", append([]string{"om-gate.sh"}, args...)...)
+	cmd.Env = []string{
+		"HOME=" + os.Getenv("HOME"),
+		"PATH=" + shimDir + string(os.PathListSeparator) + h.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"FAKE_BD_STATE=" + h.stateFile,
+		"FAKE_BD_ADD_LOG=" + h.addLog,
+		"FAKE_GT_ESCALATE_LOG=" + h.escLog,
+		"FAKE_OM_ENV_LOG=" + envLog,
+	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -460,6 +503,41 @@ func TestGatePassesPriorFindingsFlagThroughToOM(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "prior-findings="+priorPath) {
 		t.Fatalf("--prior-findings not forwarded to om review; fake-om saw:\n%s", data)
+	}
+}
+
+// TestGateExportsCmuxGuard: om-gate.sh must export CMUX_CLAUDE_HOOKS_DISABLED=1
+// and strip any cmux shim directory from PATH before invoking `om`, so a
+// deployed gate-script copy stays safe against the cmux claude shim's
+// synchronous PermissionRequest hook even when running an om binary built
+// before the Go-side fix (internal/backend's own guard) landed (om-xij).
+func TestGateExportsCmuxGuard(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-guard": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+	shimDir := filepath.Join(h.dir, "cmux-cli-shims", "bin")
+	if err := os.MkdirAll(shimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envLog := filepath.Join(h.dir, "fake-om-env.log")
+
+	stdout, stderr, code := h.runWithGuardEnv("mr-guard", shimDir, envLog)
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	data, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatalf("fake om was not invoked, or didn't log its env: %v", err)
+	}
+	env := string(data)
+	if !strings.Contains(env, "CMUX_CLAUDE_HOOKS_DISABLED=1") {
+		t.Fatalf("om was not run with CMUX_CLAUDE_HOOKS_DISABLED=1; fake-om saw:\n%s", env)
+	}
+	if strings.Contains(env, shimDir) {
+		t.Fatalf("cmux shim directory %q was not stripped from om's PATH; fake-om saw:\n%s", shimDir, env)
 	}
 }
 

@@ -113,13 +113,19 @@ type Overrides struct {
 }
 
 // Default returns the built-in configuration: the DefaultRubric skeleton,
-// the verdict package's default threshold, the claude CLI backend, standard
-// depth.
+// the verdict package's default threshold, the claude CLI backend run with
+// an explicit headless permission mode, standard depth.
+//
+// bypassPermissions is required, not merely convenient: a claude CLI child
+// that isn't already running in that mode can be blocked indefinitely by
+// any PermissionRequest hook injected ahead of it on PATH (a headless
+// process has no UI to answer the prompt) — see internal/backend's
+// cmux-shim guard for the companion fix at the process-spawn level (om-xij).
 func Default() *Config {
 	return &Config{
 		Rubric:         append([]Criterion(nil), DefaultRubric...),
 		Threshold:      verdict.DefaultThreshold,
-		Backend:        []string{"claude"},
+		Backend:        []string{"claude", "--permission-mode", "bypassPermissions"},
 		Depth:          DepthStandard,
 		TimeoutSeconds: DefaultTimeoutSeconds,
 	}
