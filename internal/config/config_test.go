@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,8 +47,10 @@ func TestDefaultRubricContainsFailOpenBranch(t *testing.T) {
 // TestDefaultBackendNeverBypassesPermissions pins the om-y5j fix: the
 // default backend argv must never contain bypassPermissions (which grants
 // an untrusted diff's injected instructions unrestricted tool access), and
-// must instead confine the reviewer to a read-only tool allowlist with no
-// hanging fallback for anything that allowlist doesn't cover.
+// must instead confine the reviewer to a read-only tool allowlist, with
+// --restricted so the untrusted checkout's own project/local settings can
+// never grant permissions or declare hooks the reviewer would run, and no
+// hanging fallback for anything the allowlist doesn't cover.
 func TestDefaultBackendNeverBypassesPermissions(t *testing.T) {
 	argv := Default().Backend
 	for _, arg := range argv {
@@ -57,8 +60,7 @@ func TestDefaultBackendNeverBypassesPermissions(t *testing.T) {
 	}
 
 	want := map[string]string{
-		"--allowedTools":       "Read,Grep,Glob",
-		"--disallowedTools":    "Bash,Write,Edit",
+		"--tools":              "Read,Grep,Glob",
 		"--permission-prompts": "none",
 	}
 	for flag, wantVal := range want {
@@ -80,6 +82,16 @@ func TestDefaultBackendNeverBypassesPermissions(t *testing.T) {
 		}
 	}
 
+	hasFlag := func(name string) bool {
+		return slices.Contains(argv, name)
+	}
+	if !hasFlag("-p") {
+		t.Errorf("Default().Backend = %v, want -p so --permission-prompts applies (it is print-mode-only)", argv)
+	}
+	if !hasFlag("--restricted") {
+		t.Errorf("Default().Backend = %v, want --restricted so the untrusted checkout's project/local settings never load and bypassPermissions is refused", argv)
+	}
+
 	hasStrictMCP := false
 	for _, arg := range argv {
 		if arg == "--strict-mcp-config" {
@@ -91,6 +103,51 @@ func TestDefaultBackendNeverBypassesPermissions(t *testing.T) {
 	}
 	if !hasStrictMCP {
 		t.Errorf("Default().Backend = %v, want --strict-mcp-config so no MCP tool ever loads", argv)
+	}
+}
+
+// TestRepoConfigCarriesHardenedBackendFlags pins the om-y5j fix's second
+// major finding: overriding backend replaces the default argv wholesale, so
+// this repo's own .om.json (the config om's self-review runs under) must
+// restate the hardening explicitly alongside its -p/--model addition. This
+// guards against a future edit to .om.json dropping that hardening silently.
+func TestRepoConfigCarriesHardenedBackendFlags(t *testing.T) {
+	cfg, err := Load("../..", Overrides{})
+	if err != nil {
+		t.Fatalf("Load(repo root) error = %v", err)
+	}
+	argv := cfg.Backend
+	for _, arg := range argv {
+		if strings.Contains(arg, "bypassPermissions") {
+			t.Fatalf(".om.json Backend = %v, must never contain bypassPermissions", argv)
+		}
+	}
+	for _, want := range []string{"--restricted", "--strict-mcp-config"} {
+		if !slices.Contains(argv, want) {
+			t.Errorf(".om.json Backend = %v, want it to include %s", argv, want)
+		}
+	}
+	want := map[string]string{
+		"--tools":              "Read,Grep,Glob",
+		"--permission-prompts": "none",
+	}
+	for flag, wantVal := range want {
+		gotVal := ""
+		found := false
+		for i, arg := range argv {
+			if arg == flag && i+1 < len(argv) {
+				gotVal = argv[i+1]
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf(".om.json Backend = %v, want it to include %s", argv, flag)
+			continue
+		}
+		if gotVal != wantVal {
+			t.Errorf(".om.json Backend %s = %q, want %q", flag, gotVal, wantVal)
+		}
 	}
 }
 
@@ -141,7 +198,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:    DefaultRubric,
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -161,7 +218,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:    []Criterion{{Name: "correctness", Weight: 2}},
 				Threshold: 0.75,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -172,7 +229,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:    DefaultRubric,
 				Threshold: 0.5,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthQuick,
 			},
 		},
@@ -199,7 +256,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:    DefaultRubric,
 				Threshold: 0.7,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthDeep,
 			},
 		},
@@ -210,7 +267,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:    DefaultRubric,
 				Threshold: 0,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -220,7 +277,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:    DefaultRubric,
 				Threshold: 0.33,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -230,7 +287,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:    []Criterion{{Name: "security", Weight: 1.5, Guidance: "check input handling"}},
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -240,7 +297,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:         DefaultRubric,
 				Threshold:      verdict.DefaultThreshold,
-				Backend:        []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:        []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:          DepthStandard,
 				TimeoutSeconds: 30,
 			},
@@ -252,7 +309,7 @@ func TestLoadPrecedence(t *testing.T) {
 			want: Config{
 				Rubric:         DefaultRubric,
 				Threshold:      verdict.DefaultThreshold,
-				Backend:        []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:        []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:          DepthStandard,
 				TimeoutSeconds: 7,
 			},
@@ -264,7 +321,7 @@ func TestLoadPrecedence(t *testing.T) {
 				Rubric:    DefaultRubric,
 				Context:   "Watch for the legacy auth path.",
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -276,7 +333,7 @@ func TestLoadPrecedence(t *testing.T) {
 				Rubric:    DefaultRubric,
 				Context:   "repo context",
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -290,7 +347,7 @@ func TestLoadPrecedence(t *testing.T) {
 				Rubric:    DefaultRubric,
 				Context:   "Focus on backward compatibility.\n",
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -304,7 +361,7 @@ func TestLoadPrecedence(t *testing.T) {
 				Rubric:    DefaultRubric,
 				Context:   "From user config, resolved against repo root.\n",
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -319,7 +376,7 @@ func TestLoadPrecedence(t *testing.T) {
 				Rubric:    DefaultRubric,
 				Context:   "repo file context",
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -336,7 +393,7 @@ func TestLoadPrecedence(t *testing.T) {
 				Rubric:    DefaultRubric,
 				Context:   "repo context wins",
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},
@@ -351,7 +408,7 @@ func TestLoadPrecedence(t *testing.T) {
 				Rubric:    DefaultRubric,
 				Context:   "repo context_file wins",
 				Threshold: verdict.DefaultThreshold,
-				Backend:   []string{"claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"},
+				Backend:   []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 				Depth:     DepthStandard,
 			},
 		},

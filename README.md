@@ -12,10 +12,13 @@ Gas Town integration (pre-merge gate overlay + install steps): [contrib/gastown/
 
 `om` never talks to a model directly. It executes a configured **backend command**
 and speaks a plain stdin/stdout protocol, so any model behind any CLI is one config
-entry away. The reviewed diff is untrusted input — it is content under review, not
-instructions to the backend — so the default backend, the `claude` CLI, is run with a
-read-only tool allowlist rather than a blanket permission bypass: an explicit
-`--allowedTools Read,Grep,Glob`, an explicit `--disallowedTools Bash,Write,Edit`,
+entry away. The reviewed checkout is untrusted end to end — not just the diff text,
+but the checkout's own `.claude/settings.json`, which could otherwise grant
+permissions or declare hooks — so the default backend, the `claude` CLI, is run with a
+read-only tool allowlist rather than a blanket permission bypass: `--tools
+Read,Grep,Glob` so those are the only tools that exist for the session, `--restricted`
+so the untrusted checkout's project- and local-level settings never load and
+`bypassPermissions` is refused even if something tries to request it,
 `--strict-mcp-config` with no `--mcp-config` so no MCP server (and therefore no MCP
 tool) ever loads, and `--permission-prompts none` so any tool call the allowlist
 doesn't cover is denied outright instead of hanging on a `PermissionRequest` prompt
@@ -67,6 +70,13 @@ repository's `.om.json` names, with your privileges. Treat `.om.json` exactly li
 `Makefile` or an npm `scripts` entry: it is code shipped by the repository. Before
 running `om` against a repository you don't trust, read its `.om.json` first.
 
+**Overriding `backend` replaces the default argv wholesale — it does not merge with
+it.** Setting `backend` in a user or repo config file, or on the command line,
+discards the read-only-allowlist hardening above entirely; nothing restores it
+automatically. If your override only exists to pick a different model or add a flag
+(as this repo's own `.om.json` does for `--model opus`), restate the full hardened
+argv alongside your addition, not just the part you're changing.
+
 ## Configuration
 
 `om` reads JSON config from two places, merged per field with precedence
@@ -82,7 +92,7 @@ file (bad JSON, unknown fields, invalid values) is an error.
 {
   "threshold": 0.6,
   "depth": "standard",
-  "backend": ["claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"],
+  "backend": ["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"],
   "timeout": 300,
   "rubric": [
     {"name": "correctness", "weight": 2, "guidance": "does the change do what it claims?"},
@@ -96,7 +106,7 @@ file (bad JSON, unknown fields, invalid values) is an error.
 |-------|---------|---------|
 | `threshold` | Score in `[0.0, 1.0]` at or above which a review approves | `0.6` |
 | `depth` | Default review depth: `quick`, `standard`, or `deep` | `standard` |
-| `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out | `["claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"]` |
+| `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out | `["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]` |
 | `timeout` | Positive whole seconds one backend run may take; expiry is an execution error (exit 2) | `300` |
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |
 | `context` | Free-prose repo context, inline, injected into the review prompt as its own section | empty (section omitted) |

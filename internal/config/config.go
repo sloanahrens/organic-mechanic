@@ -116,29 +116,34 @@ type Overrides struct {
 // the verdict package's default threshold, the claude CLI backend run with
 // a read-only tool allowlist, standard depth.
 //
-// The reviewed diff is untrusted input (see the trust-boundary note the
-// prompt package places ahead of it): an instruction injected into that
-// diff can steer the reviewer, so the reviewer must never hold tools that
-// let such an instruction mutate the reviewed clone or reach an MCP
-// server. bypassPermissions used to be granted wholesale to keep a
-// headless run from blocking indefinitely on a PermissionRequest no UI
-// can answer, but that grant covered Bash, Write, Edit, and everything
-// else too — exactly the tools an injected instruction would want. This
-// keeps the no-hang property without the blast radius: an explicit
-// --allowedTools of Read/Grep/Glob, an explicit --disallowedTools of
-// Bash/Write/Edit, --strict-mcp-config with no --mcp-config so no MCP
-// server (and therefore no MCP tool) ever loads, and --permission-prompts
-// none so any tool call the allowlist doesn't cover is denied outright
-// rather than left waiting on a prompt — see internal/backend's cmux-shim
-// guard for the companion fix at the process-spawn level (om-xij).
+// The reviewed checkout is untrusted end to end, not just the diff text
+// (see the trust-boundary note the prompt package places ahead of it): an
+// instruction injected into the diff can steer the reviewer, and the
+// checkout's own .claude/settings.json can grant permissions or declare
+// hooks that run before the reviewer ever sees a prompt. bypassPermissions
+// used to be granted wholesale to keep a headless run from blocking
+// indefinitely on a PermissionRequest no UI can answer, but that grant
+// covered Bash, Write, Edit, and everything else too — exactly what an
+// injected instruction or a malicious settings file would want. This keeps
+// the no-hang property without the blast radius: --tools Read,Grep,Glob so
+// those are the only tools that exist for the session (an allowlist, not a
+// denylist that must enumerate every writing/executing tool), --restricted
+// so project- and local-level settings from the untrusted checkout never
+// load and bypassPermissions is refused even if something tries to request
+// it, --strict-mcp-config with no --mcp-config so no MCP server (and
+// therefore no MCP tool) ever loads, and --permission-prompts none so any
+// tool call the allowlist doesn't cover is denied outright rather than
+// left waiting on a prompt — see internal/backend's cmux-shim guard for
+// the companion fix at the process-spawn level (om-xij).
 func Default() *Config {
 	return &Config{
 		Rubric:    append([]Criterion(nil), DefaultRubric...),
 		Threshold: verdict.DefaultThreshold,
 		Backend: []string{
 			"claude",
-			"--allowedTools", "Read,Grep,Glob",
-			"--disallowedTools", "Bash,Write,Edit",
+			"-p",
+			"--tools", "Read,Grep,Glob",
+			"--restricted",
 			"--strict-mcp-config",
 			"--permission-prompts", "none",
 		},
