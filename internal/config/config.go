@@ -114,18 +114,34 @@ type Overrides struct {
 
 // Default returns the built-in configuration: the DefaultRubric skeleton,
 // the verdict package's default threshold, the claude CLI backend run with
-// an explicit headless permission mode, standard depth.
+// a read-only tool allowlist, standard depth.
 //
-// bypassPermissions is required, not merely convenient: a claude CLI child
-// that isn't already running in that mode can be blocked indefinitely by
-// any PermissionRequest hook injected ahead of it on PATH (a headless
-// process has no UI to answer the prompt) — see internal/backend's
-// cmux-shim guard for the companion fix at the process-spawn level (om-xij).
+// The reviewed diff is untrusted input (see the trust-boundary note the
+// prompt package places ahead of it): an instruction injected into that
+// diff can steer the reviewer, so the reviewer must never hold tools that
+// let such an instruction mutate the reviewed clone or reach an MCP
+// server. bypassPermissions used to be granted wholesale to keep a
+// headless run from blocking indefinitely on a PermissionRequest no UI
+// can answer, but that grant covered Bash, Write, Edit, and everything
+// else too — exactly the tools an injected instruction would want. This
+// keeps the no-hang property without the blast radius: an explicit
+// --allowedTools of Read/Grep/Glob, an explicit --disallowedTools of
+// Bash/Write/Edit, --strict-mcp-config with no --mcp-config so no MCP
+// server (and therefore no MCP tool) ever loads, and --permission-prompts
+// none so any tool call the allowlist doesn't cover is denied outright
+// rather than left waiting on a prompt — see internal/backend's cmux-shim
+// guard for the companion fix at the process-spawn level (om-xij).
 func Default() *Config {
 	return &Config{
-		Rubric:         append([]Criterion(nil), DefaultRubric...),
-		Threshold:      verdict.DefaultThreshold,
-		Backend:        []string{"claude", "--permission-mode", "bypassPermissions"},
+		Rubric:    append([]Criterion(nil), DefaultRubric...),
+		Threshold: verdict.DefaultThreshold,
+		Backend: []string{
+			"claude",
+			"--allowedTools", "Read,Grep,Glob",
+			"--disallowedTools", "Bash,Write,Edit",
+			"--strict-mcp-config",
+			"--permission-prompts", "none",
+		},
 		Depth:          DepthStandard,
 		TimeoutSeconds: DefaultTimeoutSeconds,
 	}

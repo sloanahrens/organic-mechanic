@@ -12,11 +12,17 @@ Gas Town integration (pre-merge gate overlay + install steps): [contrib/gastown/
 
 `om` never talks to a model directly. It executes a configured **backend command**
 and speaks a plain stdin/stdout protocol, so any model behind any CLI is one config
-entry away. The default backend is the `claude` CLI, run with an explicit headless
-permission mode (`--permission-mode bypassPermissions`) so a `PermissionRequest` prompt
-can never block a review that has no UI to answer it; a local model works the same way.
-Every backend spawn also disables cmux's claude hooks and strips any cmux shim
-directory from the child's `PATH`, regardless of which backend command is configured.
+entry away. The reviewed diff is untrusted input — it is content under review, not
+instructions to the backend — so the default backend, the `claude` CLI, is run with a
+read-only tool allowlist rather than a blanket permission bypass: an explicit
+`--allowedTools Read,Grep,Glob`, an explicit `--disallowedTools Bash,Write,Edit`,
+`--strict-mcp-config` with no `--mcp-config` so no MCP server (and therefore no MCP
+tool) ever loads, and `--permission-prompts none` so any tool call the allowlist
+doesn't cover is denied outright instead of hanging on a `PermissionRequest` prompt
+that has no UI to answer it; a local model works the same way. If a review needs to
+run tests, that's the refinery's job, not the reviewer's. Every backend spawn also
+disables cmux's claude hooks and strips any cmux shim directory from the child's
+`PATH`, regardless of which backend command is configured.
 
 The contract:
 
@@ -76,7 +82,7 @@ file (bad JSON, unknown fields, invalid values) is an error.
 {
   "threshold": 0.6,
   "depth": "standard",
-  "backend": ["claude", "--permission-mode", "bypassPermissions"],
+  "backend": ["claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"],
   "timeout": 300,
   "rubric": [
     {"name": "correctness", "weight": 2, "guidance": "does the change do what it claims?"},
@@ -90,7 +96,7 @@ file (bad JSON, unknown fields, invalid values) is an error.
 |-------|---------|---------|
 | `threshold` | Score in `[0.0, 1.0]` at or above which a review approves | `0.6` |
 | `depth` | Default review depth: `quick`, `standard`, or `deep` | `standard` |
-| `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out | `["claude", "--permission-mode", "bypassPermissions"]` |
+| `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out | `["claude", "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Write,Edit", "--strict-mcp-config", "--permission-prompts", "none"]` |
 | `timeout` | Positive whole seconds one backend run may take; expiry is an execution error (exit 2) | `300` |
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |
 | `context` | Free-prose repo context, inline, injected into the review prompt as its own section | empty (section omitted) |
