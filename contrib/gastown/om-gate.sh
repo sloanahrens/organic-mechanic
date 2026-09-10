@@ -176,30 +176,91 @@ record_wisp_failure() {
   fi
 }
 
-# source_issue_for <mr-bead> — extract the "source_issue: <id>" line that
-# `gt done`/mq_submit writes into every MR bead's description. Best-effort:
-# echoes nothing if bd/jq are missing, the bead can't be read, or the line
-# isn't present (e.g. a hand-crafted MR bead in a test).
+# Bead-id grammar (matches gastown's own issuePattern): lowercase prefix,
+# hyphen, alphanumeric suffix, optional numeric sub-id.
+bead_id_re='^[a-z]+-[a-z0-9]+(\.[0-9]+)?$'
+
+# source_issue_tracks_mr <candidate> <mr-bead> — true only if <candidate> is
+# independently corroborated as <mr-bead>'s real source issue, via either:
+#   - a `tracks` dependency from the MR bead onto it, or
+#   - the "MR created: <mr-bead>" back-link comment that mq_submit/`gt done`
+#     writes onto the SOURCE ISSUE (never the MR bead) at MR-creation time
+#     (gastown GH#2599).
+# Both signals are written at creation time by gt itself, not parsed from
+# the MR bead's own description — the thing the worker under review can
+# rewrite after the fact via `bd update`. Forging either one requires a
+# separate, separately-attributed write against the *candidate* bead, not
+# just editing the MR bead's own description.
+source_issue_tracks_mr() {
+  local candidate="$1" mr_id="$2"
+  if bd dep list --direction=down --type=tracks --json -- "$mr_id" 2>/dev/null \
+    | jq -e --arg id "$candidate" 'any(.[]?; .id == $id)' \
+      >/dev/null 2>&1
+  then
+    return 0
+  fi
+  bd comments --json -- "$candidate" 2>/dev/null \
+    | jq -e --arg mr "$mr_id" 'any(.[]?; .text == ("MR created: " + $mr))' \
+      >/dev/null 2>&1
+}
+
+# reject_source_issue <mr-bead> <candidate> <reason> — a candidate that
+# fails validation is not a routine "nothing to mirror" case, it is
+# security-relevant: log it loudly and escalate (record_failure_loud),
+# per this file's own "a rejected id should not be silent" principle.
+reject_source_issue() {
+  local mr_id="$1" candidate="$2" reason="$3"
+  log "REJECTED source_issue candidate '$candidate' on MR $mr_id: $reason (verdict unchanged, not mirrored)"
+  record_failure_loud "source_issue validation for MR $mr_id" "candidate=$candidate reason=$reason"
+}
+
+# source_issue_for <mr-bead> — resolve, validate, and corroborate the
+# source-issue mirror target. The MR bead's description is only ever a
+# CANDIDATE, never a verdict: it is written by `gt done` at submit time,
+# but nothing stops the polecat under review from rewriting it afterwards
+# via `bd update` before this gate runs (om-vmu). Echoes nothing (never a
+# bead id) unless the candidate passes all three checks: well-formed,
+# exists, and independently corroborated (source_issue_tracks_mr).
 source_issue_for() {
+  local mr_id="$1"
   command -v bd >/dev/null 2>&1 || return 0
   command -v jq >/dev/null 2>&1 || return 0
-  local desc
-  desc="$(bd show "$1" --json 2>/dev/null | jq -r '.[0].description // empty' 2>/dev/null)" || return 0
-  printf '%s\n' "$desc" | sed -n 's/^source_issue:[[:space:]]*//p' | head -n1
+  local desc candidate
+  desc="$(bd show --json -- "$mr_id" 2>/dev/null | jq -r '.[0].description // empty' 2>/dev/null)" || return 0
+  candidate="$(printf '%s\n' "$desc" | sed -n 's/^source_issue:[[:space:]]*//p' | head -n1)"
+  [ -n "$candidate" ] || return 0
+
+  if ! printf '%s' "$candidate" | grep -Eq "$bead_id_re"; then
+    reject_source_issue "$mr_id" "$candidate" "does not match bead-id shape"
+    return 0
+  fi
+  if ! bd show -- "$candidate" >/dev/null 2>&1; then
+    reject_source_issue "$mr_id" "$candidate" "bead does not exist"
+    return 0
+  fi
+  if ! source_issue_tracks_mr "$candidate" "$mr_id"; then
+    reject_source_issue "$mr_id" "$candidate" "no tracks dependency or MR-created back-link comment corroborating it"
+    return 0
+  fi
+
+  printf '%s\n' "$candidate"
 }
 
 # route_comment <text> <what> — record the verdict as a comment on the MR
 # bead via `bd comments add` (visible in `bd show <mr>`), and mirror it
-# onto the MR's source issue when one can be found. MR beads/wisps are
-# ephemeral and get purged after merge (om-5cu); the source issue is not,
-# so the source issue copy is the one that survives to be audited later.
-# Never changes the gate verdict; every failure is loud (record_failure_loud).
+# onto the MR's source issue when one can be found and verified. MR
+# beads/wisps are ephemeral and get purged after merge (om-5cu); the source
+# issue is not, so the source issue copy is the one that survives to be
+# audited later. Never changes the gate verdict; every failure is loud
+# (record_failure_loud). `--` precedes every bead-id positional so a
+# leading-dash id (validated out by source_issue_for, but defense in depth
+# for $mr too) is never read as a flag by `bd comments add`.
 route_comment() {
   [ -n "$mr" ] || { log "no --mr given; $2 not routed to a bead (verdict unchanged)"; return 0; }
   command -v bd >/dev/null 2>&1 \
     || { log "warning: bd not found; $2 not routed to MR bead (verdict unchanged)"; return 0; }
   local err
-  if err="$(bd comments add "$mr" "$1" 2>&1 >/dev/null)"; then
+  if err="$(bd comments add -- "$mr" "$1" 2>&1 >/dev/null)"; then
     log "$2 recorded as comment on MR bead $mr"
   else
     record_failure_loud "$2 comment on MR bead $mr" "$err"
@@ -208,13 +269,13 @@ route_comment() {
   local source_issue
   source_issue="$(source_issue_for "$mr")"
   if [ -n "$source_issue" ] && [ "$source_issue" != "$mr" ]; then
-    if err="$(bd comments add "$source_issue" "$1" 2>&1 >/dev/null)"; then
+    if err="$(bd comments add -- "$source_issue" "$1" 2>&1 >/dev/null)"; then
       log "$2 mirrored to source issue $source_issue (survives MR bead purge)"
     else
       record_failure_loud "$2 comment on source issue $source_issue" "$err"
     fi
   else
-    log "no source_issue found on MR bead $mr; $2 not mirrored beyond the MR bead"
+    log "no verified source_issue found on MR bead $mr; $2 not mirrored beyond the MR bead"
   fi
 }
 

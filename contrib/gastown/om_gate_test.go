@@ -1,0 +1,347 @@
+// om_gate_test.go exercises om-gate.sh's source-issue mirror validation
+// (om-vmu). The candidate id parsed from an MR bead's free-text description
+// is attacker-influenceable: the polecat under review can rewrite that
+// description via `bd update` before the gate ever runs. The gate must
+// therefore validate the candidate's shape and existence, and independently
+// corroborate it (a tracks dependency, or the GH#2599 "MR created: <mr>"
+// back-link comment written to the real source issue at MR-creation time)
+// before ever writing a verdict comment to it.
+//
+// These tests fake bd/gt/om on PATH and drive the real om-gate.sh through
+// its approve path, then inspect which bead ids actually received a
+// comment — the two attack shapes from om-vmu (a well-formed foreign bead
+// id, and a leading-dash id) must both result in the mirror being skipped,
+// with the rejection logged and escalated rather than silent.
+package gastown
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const fakeBDScript = `#!/usr/bin/env bash
+set -eu
+state="$FAKE_BD_STATE"
+add_log="$FAKE_BD_ADD_LOG"
+cmd="${1:-}"; shift || true
+
+case "$cmd" in
+  show)
+    json=0
+    id=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --json) json=1 ;;
+        --) ;;
+        *) id="$1" ;;
+      esac
+      shift
+    done
+    exists="$(jq -r --arg id "$id" 'has($id)' "$state")"
+    if [ "$exists" != "true" ]; then
+      echo "fake bd: not found: $id" >&2
+      exit 1
+    fi
+    if [ "$json" = "1" ]; then
+      jq --arg id "$id" '[{description: (.[$id].description // "")}]' "$state"
+    fi
+    exit 0
+    ;;
+  comments)
+    if [ "${1:-}" = "add" ]; then
+      shift
+      id=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --) ;;
+          *) if [ -z "$id" ]; then id="$1"; fi ;;
+        esac
+        shift
+      done
+      printf '%s\n' "$id" >> "$add_log"
+      exit 0
+    fi
+    json=0
+    id=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --json) json=1 ;;
+        --) ;;
+        *) id="$1" ;;
+      esac
+      shift
+    done
+    jq --arg id "$id" '.[$id].comments // []' "$state"
+    exit 0
+    ;;
+  dep)
+    # Always empty: these tests exercise the back-link-comment corroboration
+    # path, since no gastown code currently wires a tracks dependency
+    # between an MR bead and its source issue.
+    echo '[]'
+    exit 0
+    ;;
+  *)
+    echo "fake bd: unhandled command: $cmd $*" >&2
+    exit 1
+    ;;
+esac
+`
+
+const fakeGTScript = `#!/usr/bin/env bash
+set -eu
+log="${FAKE_GT_ESCALATE_LOG:-/dev/null}"
+case "${1:-}" in
+  escalate)
+    printf '%s\n' "$*" >> "$log"
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+
+const fakeOMScript = `#!/usr/bin/env bash
+set -eu
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--out" ]; then
+    out="$a"
+  fi
+  prev="$a"
+done
+cat > "$out" <<'EOF'
+{"score": 0.9, "verdict": "approve", "summary": "ok", "findings": []}
+EOF
+exit 0
+`
+
+type gateHarness struct {
+	t         *testing.T
+	dir       string
+	binDir    string
+	stateFile string
+	addLog    string
+	escLog    string
+}
+
+func writeExecutable(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newGateHarness(t *testing.T, state map[string]any) *gateHarness {
+	t.Helper()
+	dir := t.TempDir()
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stateFile := filepath.Join(dir, "state.json")
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stateFile, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeExecutable(t, filepath.Join(binDir, "bd"), fakeBDScript)
+	writeExecutable(t, filepath.Join(binDir, "gt"), fakeGTScript)
+	writeExecutable(t, filepath.Join(binDir, "om"), fakeOMScript)
+
+	return &gateHarness{
+		t:         t,
+		dir:       dir,
+		binDir:    binDir,
+		stateFile: stateFile,
+		addLog:    filepath.Join(dir, "add.log"),
+		escLog:    filepath.Join(dir, "escalate.log"),
+	}
+}
+
+// run invokes the real om-gate.sh (not a copy — there is nothing in this
+// repo that mutates it) against the fake bd/gt/om on PATH.
+func (h *gateHarness) run(mrID string) (stdout, stderr string, exitCode int) {
+	h.t.Helper()
+	cmd := exec.Command("bash", "om-gate.sh",
+		"--base", "HEAD~1",
+		"--head", "HEAD",
+		"--dir", h.dir,
+		"--mr", mrID,
+		"--worker", "amber",
+		"--rig", "testrig",
+	)
+	cmd.Env = append(os.Environ(),
+		"PATH="+h.binDir+":"+os.Getenv("PATH"),
+		"FAKE_BD_STATE="+h.stateFile,
+		"FAKE_BD_ADD_LOG="+h.addLog,
+		"FAKE_GT_ESCALATE_LOG="+h.escLog,
+	)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else {
+			h.t.Fatalf("run om-gate.sh: %v\nstdout:\n%s\nstderr:\n%s", err, outBuf.String(), errBuf.String())
+		}
+	}
+	return outBuf.String(), errBuf.String(), code
+}
+
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	s := strings.TrimSpace(string(data))
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// TestGateMirrorsToCorroboratedSourceIssue is the control case: a
+// source_issue candidate that exists AND carries the GH#2599 "MR created:
+// <mr>" back-link comment is mirrored to, same as before om-vmu. The fix
+// must not break the receipt/coverage goal from om-5cu.
+func TestGateMirrorsToCorroboratedSourceIssue(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-legit": map[string]any{
+			"description": "branch: b\ntarget: main\nsource_issue: om-real\nrig: testrig",
+		},
+		"om-real": map[string]any{
+			"comments": []map[string]any{
+				{"text": "MR created: mr-legit"},
+			},
+		},
+	})
+
+	stdout, stderr, code := h.run("mr-legit")
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	added := readLines(t, h.addLog)
+	if !slices.Contains(added, "mr-legit") {
+		t.Fatalf("verdict not recorded on MR bead; add.log:\n%v", added)
+	}
+	if !slices.Contains(added, "om-real") {
+		t.Fatalf("verdict not mirrored to corroborated source issue; add.log:\n%v\nstderr:\n%s", added, stderr)
+	}
+}
+
+// TestGateDoesNotMirrorToForeignBeadID is om-vmu finding 1: a well-formed,
+// existing, but uncorroborated bead id in the MR description (the "any
+// existing bead" redirect attack) must not receive the verdict comment.
+func TestGateDoesNotMirrorToForeignBeadID(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-attack": map[string]any{
+			"description": "branch: b\ntarget: main\nsource_issue: foreign-1\nrig: testrig",
+		},
+		// Exists, but has no "MR created: mr-attack" back-link and no
+		// tracks dependency — i.e. a real bead unrelated to this MR.
+		"foreign-1": map[string]any{
+			"comments": []map[string]any{},
+		},
+	})
+
+	stdout, stderr, code := h.run("mr-attack")
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0 (a rejected mirror must never change the verdict)\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	added := readLines(t, h.addLog)
+	if !slices.Contains(added, "mr-attack") {
+		t.Fatalf("verdict not recorded on MR bead; add.log:\n%v", added)
+	}
+	if slices.Contains(added, "foreign-1") {
+		t.Fatalf("SECURITY REGRESSION: verdict mirrored to uncorroborated foreign bead foreign-1; add.log:\n%v", added)
+	}
+	if !strings.Contains(stderr, "REJECTED source_issue candidate 'foreign-1'") {
+		t.Fatalf("rejection not logged loudly; stderr:\n%s", stderr)
+	}
+	escalated := readLines(t, h.escLog)
+	if len(escalated) == 0 {
+		t.Fatalf("rejected candidate was not escalated (silent failure)")
+	}
+}
+
+// TestGateDoesNotMirrorToLeadingDashID is om-vmu finding 2: a
+// source_issue value that looks like a flag must never reach bd as a
+// positional argument, and must be rejected before any bd call touches it.
+func TestGateDoesNotMirrorToLeadingDashID(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-dash": map[string]any{
+			"description": "branch: b\ntarget: main\nsource_issue: -f\nrig: testrig",
+		},
+	})
+
+	stdout, stderr, code := h.run("mr-dash")
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	added := readLines(t, h.addLog)
+	if !slices.Contains(added, "mr-dash") {
+		t.Fatalf("verdict not recorded on MR bead; add.log:\n%v", added)
+	}
+	if slices.Contains(added, "-f") {
+		t.Fatalf("SECURITY REGRESSION: leading-dash candidate reached bd comments add; add.log:\n%v", added)
+	}
+	if !strings.Contains(stderr, "does not match bead-id shape") {
+		t.Fatalf("shape rejection not logged; stderr:\n%s", stderr)
+	}
+	escalated := readLines(t, h.escLog)
+	if len(escalated) == 0 {
+		t.Fatalf("rejected candidate was not escalated (silent failure)")
+	}
+}
+
+// TestGateNoSourceIssueIsQuiet is the pre-existing benign case (a
+// hand-crafted MR bead with no source_issue line at all, per the script's
+// own docs): it must stay a quiet no-op, not an escalation. Only a
+// candidate that is present-but-invalid is security-relevant.
+func TestGateNoSourceIssueIsQuiet(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-none": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+
+	stdout, stderr, code := h.run("mr-none")
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	added := readLines(t, h.addLog)
+	if !slices.Contains(added, "mr-none") {
+		t.Fatalf("verdict not recorded on MR bead; add.log:\n%v", added)
+	}
+	if len(added) != 1 {
+		t.Fatalf("unexpected extra mirror with no source_issue present; add.log:\n%v", added)
+	}
+	escalated := readLines(t, h.escLog)
+	if len(escalated) != 0 {
+		t.Fatalf("benign missing-source_issue case must not escalate; escalate.log:\n%v", escalated)
+	}
+}
