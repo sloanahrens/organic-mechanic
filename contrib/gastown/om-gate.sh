@@ -66,6 +66,19 @@
 #                            after the gate exits
 #   --prior-findings <file>  forwarded straight to `om review
 #                            --prior-findings`, unexamined
+#   --timeout <seconds>      forwarded straight to `om review --timeout`,
+#                            unexamined: om owns the validation (a whole
+#                            number of seconds, and a positive one — see
+#                            internal/cli/cli.go) and exits 2 on anything
+#                            else, which this script already maps to
+#                            fail-closed. Absent means "use the rig's
+#                            .om.json backend timeout", exactly as before
+#                            this flag existed. `gt mq review --timeout N`
+#                            appends it as two argv elements, and only when
+#                            the user set the flag (gt-2s27) — a gate
+#                            script predating this flag would reject that
+#                            as an unknown argument and fail closed, so
+#                            the default path is unaffected either way.
 #   --fail-closed            accepted for backward compatibility; no-op
 #                            (fail-closed is the only behavior now — see
 #                            om-yed)
@@ -84,7 +97,7 @@ log() { printf 'om-gate: %s\n' "$*" >&2; }
 # 1) from a bad invocation would fake an approval or a rejection.
 usage_error() {
   log "usage error: $*"
-  log "usage: om-gate.sh --base <ref> --head <ref> [--dir <path>] [--mr <bead-id>] [--worker <name>] [--rig <name>] [--out <file>] [--prior-findings <file>] [--fail-closed]"
+  log "usage: om-gate.sh --base <ref> --head <ref> [--dir <path>] [--mr <bead-id>] [--worker <name>] [--rig <name>] [--out <file>] [--prior-findings <file>] [--timeout <seconds>] [--fail-closed]"
   exit 2
 }
 
@@ -96,6 +109,7 @@ worker="unknown"
 rig="unknown"
 out_arg=""
 prior_findings=""
+timeout_secs=""
 
 # Flag values are checked explicitly: `${2:?}` would abort with exit 1,
 # which the refinery reads as an editorial rejection.
@@ -110,6 +124,12 @@ while [ $# -gt 0 ]; do
     --rig) need_value "$@"; rig="$2"; shift 2 ;;
     --out) need_value "$@"; out_arg="$2"; shift 2 ;;
     --prior-findings) need_value "$@"; prior_findings="$2"; shift 2 ;;
+    # Held, not validated: `om review --timeout` owns the whole-seconds and
+    # positivity checks and exits 2 on a bad value (including 0, which
+    # Atoi happily parses), which the case below already maps to
+    # fail-closed. Validating here too would add a second place for the two
+    # to disagree (om-zv8).
+    --timeout) need_value "$@"; timeout_secs="$2"; shift 2 ;;
     # No-op: fail-closed is the only behavior now (om-yed). Accepted so
     # any caller already passing it keeps working unchanged.
     --fail-closed) shift ;;
@@ -319,6 +339,14 @@ trap 'rm -f "$stderr_file"; [ -n "$out_arg" ] || rm -f "$verdict_file"' EXIT
 log "reviewing $base..$head in $dir"
 om_review_args=(-C "$dir" --base "$base" --head "$head" --out "$verdict_file")
 [ -z "$prior_findings" ] || om_review_args+=(--prior-findings "$prior_findings")
+# Logged when set: an override changes how long a review may run, and the
+# gate's own log is where "which timeout actually executed" is answerable
+# (same reasoning as the self-hash line above). Silent when unset so the
+# default path's log stays byte-identical to a pre-om-zv8 gate.
+if [ -n "$timeout_secs" ]; then
+  log "backend timeout override: ${timeout_secs}s (forwarded to om review)"
+  om_review_args+=(--timeout "$timeout_secs")
+fi
 # Captured (not streamed) so the gate can inspect the full text below to
 # tell a config error (routes a dedicated bead comment) apart from any
 # other execution error before it decides anything; both fail closed.
