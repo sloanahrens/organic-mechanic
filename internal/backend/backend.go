@@ -74,12 +74,13 @@ func Run(ctx context.Context, argv []string, prompt string, priorFindingIDs []st
 		return nil, fmt.Errorf("backend: %s: %w%s", argv[0], err, stderrTail(stderr.String()))
 	}
 
+	out := unfence(stdout.String())
 	var res *verdict.Result
 	var err error
 	if len(priorFindingIDs) > 0 {
-		res, err = verdict.ParseWithPriorFindings([]byte(stdout.String()), priorFindingIDs)
+		res, err = verdict.ParseWithPriorFindings([]byte(out), priorFindingIDs)
 	} else {
-		res, err = verdict.Parse([]byte(stdout.String()))
+		res, err = verdict.Parse([]byte(out))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("backend: %s: malformed output: %w", argv[0], err)
@@ -147,4 +148,56 @@ func stderrTail(s string) string {
 		lines = lines[len(lines)-keep:]
 	}
 	return "; stderr: " + strings.Join(lines, "\n")
+}
+
+// unfence strips a single markdown code fence that encloses the whole
+// backend output. Chat-tuned backends (seen with deepseek-v4-pro, om-5rh)
+// sometimes answer a "reply with JSON only" prompt as
+//
+//	```json
+//	{ ... }
+//	```
+//
+// which is the requested document wearing a wrapper, not a different
+// document. Only that exact shape is unwrapped: the first line must be a
+// fence with at most a language tag, and the last non-blank line must be a
+// bare closing fence. Prose before the fence, text after it, or an
+// unterminated fence leaves the output untouched so Parse still rejects it
+// as malformed — the "trailing-junk" contract is deliberately preserved,
+// because a backend that talks around its verdict is not one whose
+// verdict should be trusted by default.
+func unfence(out string) string {
+	trimmed := strings.TrimSpace(out)
+	if !strings.HasPrefix(trimmed, "```") {
+		return out
+	}
+	first, rest, ok := strings.Cut(trimmed, "\n")
+	if !ok {
+		return out
+	}
+	tag := strings.TrimPrefix(first, "```")
+	for _, r := range tag {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return out
+		}
+	}
+	body, closing, ok := cutLast(rest, "\n")
+	if !ok {
+		// Single-line remainder: it must be the closing fence alone,
+		// which would make the document empty — leave it for Parse.
+		return out
+	}
+	if strings.TrimSpace(closing) != "```" {
+		return out
+	}
+	return body
+}
+
+// cutLast is strings.Cut anchored on the last occurrence of sep.
+func cutLast(s, sep string) (before, after string, found bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
 }

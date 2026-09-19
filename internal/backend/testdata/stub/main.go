@@ -50,6 +50,34 @@ func main() {
 		// resolved/unresolved pair so tests can assert the field arrives
 		// non-null without needing real classification logic here.
 		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"prior findings classified","findings":[],"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":["bbbbbbbbbbbb"],"regressed":[]}}`)
+	case "fenced":
+		// A chat-tuned backend wrapping the verdict in a ```json fence
+		// (deepseek-v4-pro did this live, om-5rh). Must parse.
+		fmt.Println("```json")
+		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"fenced","findings":[{"severity":"minor","path":"greet.go","line":3,"title":"naming","detail":"consider a clearer name"}]}`)
+		fmt.Println("```")
+	case "fenced-bare":
+		// Same, without a language tag and with stray blank lines.
+		fmt.Println()
+		fmt.Println("```")
+		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"fenced-bare","findings":[]}`)
+		fmt.Println("```")
+		fmt.Println()
+	case "fenced-preamble":
+		// Prose before the fence: not the requested document, stays malformed.
+		fmt.Println("Here is my verdict:")
+		fmt.Println("```json")
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
+		fmt.Println("```")
+	case "fenced-junk":
+		// Fence followed by chatter: same contract as trailing-junk.
+		fmt.Println("```json")
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
+		fmt.Println("```")
+		fmt.Println("P.S. hope that helps")
+	case "fenced-unterminated":
+		fmt.Println("```json")
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 	case "malformed":
 		fmt.Println("I reviewed the change and it looks pretty good overall!")
 	case "trailing-junk":

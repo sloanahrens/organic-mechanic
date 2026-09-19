@@ -57,6 +57,47 @@ func TestRunGood(t *testing.T) {
 	}
 }
 
+// TestRunFenced covers om-5rh: a backend that wraps the verdict document in
+// a markdown code fence is answering the question, just with a wrapper;
+// Run must unwrap exactly that shape and nothing looser (the loose shapes
+// are in TestRunMalformed's table).
+func TestRunFenced(t *testing.T) {
+	for _, mode := range []string{"fenced", "fenced-bare"} {
+		t.Run(mode, func(t *testing.T) {
+			res, err := Run(context.Background(), []string{stubPath, mode}, "prompt", nil)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if res.Score != 0.85 || res.Verdict != verdict.Approve || res.Summary != mode {
+				t.Errorf("got score=%v verdict=%q summary=%q, want 0.85 approve %q", res.Score, res.Verdict, res.Summary, mode)
+			}
+		})
+	}
+}
+
+func TestUnfence(t *testing.T) {
+	doc := `{"score":1}`
+	cases := []struct{ name, in, want string }{
+		{"bare json untouched", doc, doc},
+		{"json fence", "```json\n" + doc + "\n```", doc},
+		{"bare fence", "```\n" + doc + "\n```\n", doc},
+		{"surrounding whitespace", "\n\n```json\n" + doc + "\n```\n\n", doc},
+		{"fence with space in tag untouched", "``` json\n" + doc + "\n```", "``` json\n" + doc + "\n```"},
+		{"preamble untouched", "verdict:\n```json\n" + doc + "\n```", "verdict:\n```json\n" + doc + "\n```"},
+		{"trailing text untouched", "```json\n" + doc + "\n```\nbye", "```json\n" + doc + "\n```\nbye"},
+		{"unterminated untouched", "```json\n" + doc, "```json\n" + doc},
+		{"fence only untouched", "```json\n```", "```json\n```"},
+		{"empty untouched", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := unfence(tc.in); got != tc.want {
+				t.Errorf("unfence(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestRunRequiresPriorFindings covers the requirePriorFindings contract: a
 // response that omits prior_findings is malformed output once the caller
 // asked for classification, but the same response is fine when it didn't.
@@ -87,6 +128,9 @@ func TestRunBadOutput(t *testing.T) {
 	}{
 		{"malformed", "malformed output"},
 		{"trailing-junk", "malformed output"},
+		{"fenced-preamble", "malformed output"},
+		{"fenced-junk", "malformed output"},
+		{"fenced-unterminated", "malformed output"},
 		{"missing-score", "score is required"},
 		{"bad-enum", `verdict "maybe"`},
 		{"empty", "malformed output"},
