@@ -122,22 +122,28 @@ esac
 
 // fakeOMScript writes the verdict to whatever --out path it's given (om-
 // gate.sh must pass its own --out value straight through, om-v3b) and, when
-// FAKE_OM_ARGS_LOG is set, records whether --prior-findings was forwarded.
+// FAKE_OM_ARGS_LOG is set, records what was forwarded for --prior-findings
+// and --timeout. The value is logged even when the flag was never passed
+// (empty), so a test can assert omission as well as forwarding.
 const fakeOMScript = `#!/usr/bin/env bash
 set -eu
 out=""
 prior=""
+timeout=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--out" ]; then
     out="$a"
   elif [ "$prev" = "--prior-findings" ]; then
     prior="$a"
+  elif [ "$prev" = "--timeout" ]; then
+    timeout="$a"
   fi
   prev="$a"
 done
 if [ -n "${FAKE_OM_ARGS_LOG:-}" ]; then
   printf 'prior-findings=%s\n' "$prior" >> "$FAKE_OM_ARGS_LOG"
+  printf 'timeout=%s\n' "$timeout" >> "$FAKE_OM_ARGS_LOG"
 fi
 if [ -n "${FAKE_OM_ENV_LOG:-}" ]; then
   printf 'CMUX_CLAUDE_HOOKS_DISABLED=%s\n' "${CMUX_CLAUDE_HOOKS_DISABLED:-}" >> "$FAKE_OM_ENV_LOG"
@@ -503,6 +509,109 @@ func TestGatePassesPriorFindingsFlagThroughToOM(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "prior-findings="+priorPath) {
 		t.Fatalf("--prior-findings not forwarded to om review; fake-om saw:\n%s", data)
+	}
+}
+
+// fakeOMArgValue returns the value the fake om logged for a pass-through
+// flag of om-gate.sh's. An empty result means om-gate.sh never forwarded
+// that flag at all (or forwarded it with an empty value, which om-gate.sh
+// cannot produce: every value is preceded by an explicit need_value check).
+func fakeOMArgValue(t *testing.T, logPath, key string) string {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("fake om was not invoked, or didn't log its args: %v", err)
+	}
+	prefix := key + "="
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimPrefix(line, prefix)
+		}
+	}
+	t.Fatalf("fake om logged no %q line; log:\n%s", key, data)
+	return ""
+}
+
+// om-zv8: om-gate.sh must forward a caller-supplied --timeout through to
+// `om review --timeout` unchanged, so `gt mq review --timeout N` can raise
+// the bound for a review whose diff alone exceeds the rig's default (the
+// evidence: MR gt-wisp-dm5v took 622s against a 300s bound). Without this
+// the flag dies on the gate's strict case block as an unknown argument,
+// which exits 2 and fails the merge closed.
+func TestGatePassesTimeoutFlagThroughToOM(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-timeout": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+	argsLog := filepath.Join(h.dir, "fake-om-args.log")
+
+	stdout, stderr, code := h.runWith(
+		"mr-timeout",
+		[]string{"--timeout", "900"},
+		[]string{"FAKE_OM_ARGS_LOG=" + argsLog},
+	)
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	if got := fakeOMArgValue(t, argsLog, "timeout"); got != "900" {
+		t.Fatalf("om review saw timeout=%q, want %q", got, "900")
+	}
+}
+
+// The other half of om-zv8, and the one that protects the default path:
+// with no --timeout given, om review must see no --timeout at all. gt only
+// appends the flag when the user sets it, but the gate is the thing that
+// decides what om actually receives — if it started synthesizing a default
+// here, every review would silently stop honoring the rig's .om.json
+// backend timeout.
+func TestGateOmitsTimeoutFlagWhenNotGiven(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-no-timeout": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+	argsLog := filepath.Join(h.dir, "fake-om-args.log")
+
+	stdout, stderr, code := h.runWith(
+		"mr-no-timeout",
+		nil,
+		[]string{"FAKE_OM_ARGS_LOG=" + argsLog},
+	)
+	if code != 0 {
+		t.Fatalf("gate exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	if got := fakeOMArgValue(t, argsLog, "timeout"); got != "" {
+		t.Fatalf("om review saw timeout=%q with no --timeout given, want it omitted", got)
+	}
+}
+
+// A --timeout with no value is a misinvocation, not a verdict: it must be
+// rejected at parse time (exit 2) rather than reaching om, where a
+// swallowed following flag could turn a review into something else.
+func TestGateTimeoutWithoutValueIsUsageError(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-bad-timeout": map[string]any{
+			"description": "branch: b\ntarget: main\nrig: testrig",
+		},
+	})
+	argsLog := filepath.Join(h.dir, "fake-om-args.log")
+
+	stdout, stderr, code := h.runWith(
+		"mr-bad-timeout",
+		[]string{"--timeout"},
+		[]string{"FAKE_OM_ARGS_LOG=" + argsLog},
+	)
+	if code != 2 {
+		t.Fatalf("gate exit = %d, want 2 (usage error)\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "usage error") {
+		t.Fatalf("stderr does not name a usage error:\n%s", stderr)
+	}
+	if _, err := os.Stat(argsLog); err == nil {
+		t.Fatalf("om review was invoked despite the usage error; log:\n%s", argsLog)
 	}
 }
 
