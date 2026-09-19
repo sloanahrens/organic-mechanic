@@ -171,6 +171,29 @@ func TestRunExecErrors(t *testing.T) {
 	}
 }
 
+// TestRunRefusesUnconfinedClaudeBackend pins the om-4ne runtime assertion:
+// a claude CLI or wrapper with no --tools allowlist reviews the untrusted
+// checkout with its CLI's default tool set, which is how a hand-run review
+// came to make Bash calls and write to /tmp. config.Load hardens that away,
+// so an argv like this one can only have bypassed config — refusing beats
+// reviewing with an unrestricted agent. The program path does not exist, so
+// the assertion is also what keeps this from reaching exec: an attempted
+// spawn would report "no such file" instead.
+func TestRunRefusesUnconfinedClaudeBackend(t *testing.T) {
+	for _, argv := range [][]string{
+		{"/nonexistent/claude-deepseek-pro", "-p"},
+		{"claude", "-p"},
+	} {
+		res, err := Run(context.Background(), argv, "prompt", nil)
+		if res != nil {
+			t.Errorf("Run(%v) = %+v, want no verdict", argv, res)
+		}
+		if err == nil || !strings.Contains(err.Error(), "--tools") {
+			t.Errorf("Run(%v) error = %v, want a refusal naming --tools", argv, err)
+		}
+	}
+}
+
 // TestRunTimeout: a backend that outlives its deadline is killed and
 // reported as a deadline error — with whatever it said on stderr before
 // dying preserved, so a backend that was failing at expiry is not masked

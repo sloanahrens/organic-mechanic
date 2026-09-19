@@ -171,6 +171,10 @@ func TestValidateWarnsWhenRubricOmitsFailOpenBranch(t *testing.T) {
 }
 
 func TestValidateNoWarningWhenRubricIncludesFailOpenBranch(t *testing.T) {
+	// Isolate the user config: without this the test reads the developer's
+	// own ~/.config/om/config.json, whose backend (and so any warning about
+	// it) is no part of what this test is asserting.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	repoRoot := t.TempDir()
 	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "fail-open-branch", "weight": 3}]}`)
 
@@ -180,6 +184,152 @@ func TestValidateNoWarningWhenRubricIncludesFailOpenBranch(t *testing.T) {
 	}
 	if len(got.Warnings) != 0 {
 		t.Errorf("Load() Warnings = %v, want none", got.Warnings)
+	}
+}
+
+// TestLoadHardensClaudeBackendOverrides pins om-4ne: `backend` replaces the
+// default argv wholesale, so an override that exists to pick a different
+// model or add a flag — every rig routing the reviewer through a wrapper,
+// e.g. gastown's ["/path/claude-deepseek-pro", "-p"] — also discarded the
+// read-only confinement, leaving the reviewer its CLI's default tool set
+// over the untrusted checkout. The pre-existing entries keep their order and
+// values; the confinement is what gets appended.
+func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
+	confinement := []string{"--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"}
+	tests := []struct {
+		name        string
+		repoFile    string
+		overrides   Overrides
+		wantBackend []string
+		wantWarn    bool
+	}{
+		{
+			name:        "wrapper backend keeps -p and gains the confinement",
+			repoFile:    `{"backend": ["/Users/sloan/.local/bin/claude-deepseek-pro", "-p"]}`,
+			wantBackend: append([]string{"/Users/sloan/.local/bin/claude-deepseek-pro", "-p"}, confinement...),
+			wantWarn:    true,
+		},
+		{
+			name:        "bare claude backend gains the confinement",
+			repoFile:    `{"backend": ["claude"]}`,
+			wantBackend: append([]string{"claude"}, confinement...),
+			wantWarn:    true,
+		},
+		{
+			name:        "flag override is hardened too",
+			overrides:   Overrides{Backend: []string{"claude", "-p"}},
+			wantBackend: append([]string{"claude", "-p"}, confinement...),
+			wantWarn:    true,
+		},
+		{
+			name:        "an explicit allowlist keeps its own value",
+			repoFile:    `{"backend": ["claude", "-p", "--tools", "Bash"]}`,
+			wantBackend: []string{"claude", "-p", "--tools", "Bash", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
+			wantWarn:    true,
+		},
+		{
+			name:        "the --flag=value form counts as carrying the flag",
+			repoFile:    `{"backend": ["claude", "-p", "--tools=Read"]}`,
+			wantBackend: []string{"claude", "-p", "--tools=Read", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
+			wantWarn:    true,
+		},
+		{
+			name:        "an already confined backend is left alone",
+			repoFile:    `{"backend": ["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]}`,
+			wantBackend: []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
+		},
+		{
+			name:        "a non-claude backend is left alone",
+			repoFile:    `{"backend": ["ollama", "run", "llama3"]}`,
+			wantBackend: []string{"ollama", "run", "llama3"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			userDir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", userDir)
+			repoRoot := t.TempDir()
+			if tt.repoFile != "" {
+				writeFile(t, filepath.Join(repoRoot, RepoFileName), tt.repoFile)
+			}
+
+			got, err := Load(repoRoot, tt.overrides)
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if !slices.Equal(got.Backend, tt.wantBackend) {
+				t.Fatalf("Load() Backend = %v, want %v", got.Backend, tt.wantBackend)
+			}
+			warned := slices.ContainsFunc(got.Warnings, func(w string) bool { return strings.Contains(w, "confinement") })
+			if warned != tt.wantWarn {
+				t.Errorf("Load() Warnings = %v, want a confinement warning: %v", got.Warnings, tt.wantWarn)
+			}
+		})
+	}
+}
+
+// TestHardenBackendLeavesNonClaudeBackendsAlone guards the agent-agnostic
+// contract (docs/spec.md): any model behind any CLI is one config entry, so
+// the claude CLI's confinement flags must never be appended to a backend
+// that does not speak them.
+func TestHardenBackendLeavesNonClaudeBackendsAlone(t *testing.T) {
+	for _, argv := range [][]string{
+		nil,
+		{"ollama", "run", "llama3"},
+		{"/usr/local/bin/deepseek-review", "-p"},
+	} {
+		if got := HardenBackend(argv); !slices.Equal(got, argv) {
+			t.Errorf("HardenBackend(%v) = %v, want it unchanged", argv, got)
+		}
+		if ClaudeBackendUnconfined(argv) {
+			t.Errorf("ClaudeBackendUnconfined(%v) = true, want false for a non-claude backend", argv)
+		}
+	}
+}
+
+// TestHardenBackendIsIdempotent: Load hardens, and the executor's guard
+// re-checks the result, so applying it twice must not append the flags
+// twice.
+func TestHardenBackendIsIdempotent(t *testing.T) {
+	argv := []string{"/Users/sloan/.local/bin/claude-deepseek-pro", "-p"}
+	once := HardenBackend(argv)
+	twice := HardenBackend(once)
+	if !slices.Equal(twice, once) {
+		t.Errorf("HardenBackend(HardenBackend(argv)) = %v, want %v", twice, once)
+	}
+	if ClaudeBackendUnconfined(once) {
+		t.Errorf("ClaudeBackendUnconfined(%v) = true, want false after hardening", once)
+	}
+	// The caller's slice must not be written through: Load assigns the
+	// result back, but a caller comparing before/after would otherwise see
+	// the original change under it.
+	if len(argv) != 2 {
+		t.Errorf("HardenBackend mutated its argument: %v", argv)
+	}
+}
+
+func TestClaudeBackendUnconfined(t *testing.T) {
+	tests := []struct {
+		name string
+		argv []string
+		want bool
+	}{
+		{"empty argv", nil, false},
+		{"bare claude with no allowlist", []string{"claude", "-p"}, true},
+		{"wrapper with no allowlist", []string{"/x/claude-deepseek-pro", "-p"}, true},
+		{"claude-like directory name is judged by the base name", []string{"/opt/claude/bin/other"}, false},
+		{"uppercase program name", []string{"/x/Claude"}, true},
+		{"allowlist present", []string{"claude", "-p", "--tools", "Read,Grep,Glob"}, false},
+		{"allowlist present in --flag=value form", []string{"claude", "-p", "--tools=Read"}, false},
+		{"non-claude backend", []string{"ollama", "run", "llama3"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ClaudeBackendUnconfined(tt.argv); got != tt.want {
+				t.Errorf("ClaudeBackendUnconfined(%v) = %v, want %v", tt.argv, got, tt.want)
+			}
+		})
 	}
 }
 

@@ -3,7 +3,10 @@
 // document. Any deviation — failed exec, nonzero exit, output that does not
 // parse or validate — is an execution error; a verdict is never invented on
 // the backend's behalf. The command is executed directly (argv, no shell),
-// so backend identity is pure configuration.
+// so backend identity is pure configuration, with the one exception of the
+// read-only confinement check Run applies to a claude-CLI argv (om-4ne): an
+// argv that names the claude CLI without a tool allowlist is refused rather
+// than spawned.
 package backend
 
 import (
@@ -15,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sloanahrens/organic-mechanic/internal/config"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
@@ -43,6 +47,19 @@ const (
 func Run(ctx context.Context, argv []string, prompt string, priorFindingIDs []string) (*verdict.Result, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return nil, errors.New("backend: command must name a program")
+	}
+	// A claude-CLI backend with no tool allowlist reviews the untrusted
+	// checkout with whatever tools its CLI grants by default — the state
+	// om-4ne found in the wild, where a wrapper backend ran Bash and wrote
+	// to /tmp during a review. config.Load hardens that away, so reaching
+	// this line with it still true means the argv came from somewhere
+	// other than the configured path; refuse rather than review with an
+	// unrestricted agent, the same fail-closed posture as the cmux guard
+	// below.
+	if config.ClaudeBackendUnconfined(argv) {
+		return nil, fmt.Errorf(
+			"backend: %s: refusing to run without --tools: a claude backend carrying no tool allowlist gets its CLI's default tool set over the untrusted checkout (om-4ne)",
+			argv[0])
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Stdin = strings.NewReader(prompt)

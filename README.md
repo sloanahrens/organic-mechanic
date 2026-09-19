@@ -23,9 +23,15 @@ so the untrusted checkout's project- and local-level settings never load and
 tool) ever loads, and `--permission-prompts none` so any tool call the allowlist
 doesn't cover is denied outright instead of hanging on a `PermissionRequest` prompt
 that has no UI to answer it; a local model works the same way. If a review needs to
-run tests, that's the refinery's job, not the reviewer's. Every backend spawn also
-disables cmux's claude hooks and strips any cmux shim directory from the child's
-`PATH`, regardless of which backend command is configured.
+run tests, that's the refinery's job, not the reviewer's. Those flags are applied to
+**any** backend whose command names the `claude` CLI or a wrapper around it, whether
+it came from the default, a config file, or a flag override — an override that only
+exists to pick a different model still gets them, and one that spells out its own
+allowlist keeps it. A backend that isn't a claude CLI is left untouched (om has no
+way to know another CLI's flags), and `om` refuses to spawn a claude backend that
+reaches it without an allowlist. Every backend spawn also disables cmux's claude
+hooks and strips any cmux shim directory from the child's `PATH`, regardless of which
+backend command is configured.
 
 The contract:
 
@@ -72,10 +78,13 @@ running `om` against a repository you don't trust, read its `.om.json` first.
 
 **Overriding `backend` replaces the default argv wholesale — it does not merge with
 it.** Setting `backend` in a user or repo config file, or on the command line,
-discards the read-only-allowlist hardening above entirely; nothing restores it
-automatically. If your override only exists to pick a different model or add a flag
-(as this repo's own `.om.json` does for `--model opus`), restate the full hardened
-argv alongside your addition, not just the part you're changing.
+discards the rest of the default argv, so state everything your override needs.
+The read-only confinement above is the exception: om re-applies it to any claude CLI
+or wrapper backend, so an override that only picks a different model (as this repo's
+own `.om.json` does) keeps it without restating it. Restate the flags yourself only
+to change them — e.g. `--tools Read,Grep,Glob,Bash` for a reviewer you want able to
+run something — and note that an override leaving them out is what left a rig's
+reviewer unrestricted in the first place (om-4ne).
 
 ## Configuration
 
@@ -106,7 +115,7 @@ file (bad JSON, unknown fields, invalid values) is an error.
 |-------|---------|---------|
 | `threshold` | Score in `[0.0, 1.0]` at or above which a review approves | `0.6` |
 | `depth` | Default review depth: `quick`, `standard`, or `deep` | `standard` |
-| `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out | `["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]` |
+| `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out. A claude CLI or wrapper gets any of the default's read-only confinement flags it omits appended; any other backend is used exactly as written | `["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]` |
 | `timeout` | Positive whole seconds one backend run may take; expiry is an execution error (exit 2) | `300` |
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |
 | `context` | Free-prose repo context, inline, injected into the review prompt as its own section | empty (section omitted) |

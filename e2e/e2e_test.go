@@ -207,6 +207,34 @@ func TestExitPathsAcrossInputForms(t *testing.T) {
 	}
 }
 
+// TestBackendOverrideStillConfined pins om-4ne end to end: `backend`
+// replaces the default argv wholesale, so an override that exists to pick a
+// different model or add a flag also dropped the reviewer's read-only
+// confinement — the state that had a rig's refinery gate reviewing with an
+// unrestricted claude (Bash calls and a /tmp write in a hand-run review).
+// The stub is reached through a claude-shaped symlink, so om sees a wrapper,
+// and it reports the argv it was executed with: the confinement has to be
+// there, and the wrapper's own -p has to still be.
+func TestBackendOverrideStillConfined(t *testing.T) {
+	dir := initRepo(t, "argv", nil)
+	wrapper := filepath.Join(t.TempDir(), "claude-wrapper")
+	if err := os.Symlink(stubPath, wrapper); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ".om.json", fmt.Sprintf(`{"backend": [%q, "argv", "-p"]}`, wrapper))
+
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	sum := parseVerdict(t, res.stdout).Summary
+	for _, want := range []string{"-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"} {
+		if !strings.Contains(sum, want) {
+			t.Errorf("backend argv = %q, want it to carry %q", sum, want)
+		}
+	}
+}
+
 // TestMalformedBackendOutput: a backend that answers with prose instead of
 // a verdict document is an execution error, never a verdict.
 func TestMalformedBackendOutput(t *testing.T) {

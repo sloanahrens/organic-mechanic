@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
@@ -135,6 +136,10 @@ type Overrides struct {
 // tool call the allowlist doesn't cover is denied outright rather than
 // left waiting on a prompt — see internal/backend's cmux-shim guard for
 // the companion fix at the process-spawn level (om-xij).
+//
+// These flags are not a floor: Backend is replaced wholesale by a file or
+// flag override, so Load re-applies them to any claude-CLI backend through
+// HardenBackend (om-4ne).
 func Default() *Config {
 	return &Config{
 		Rubric:    append([]Criterion(nil), DefaultRubric...),
@@ -150,6 +155,108 @@ func Default() *Config {
 		Depth:          DepthStandard,
 		TimeoutSeconds: DefaultTimeoutSeconds,
 	}
+}
+
+// confinementFlags is Default()'s read-only confinement, as flag/value
+// pairs in the order Default() lists them (value empty when the flag takes
+// none). HardenBackend re-applies whichever of these a configured backend
+// is missing.
+var confinementFlags = []struct{ name, value string }{
+	{"--tools", "Read,Grep,Glob"},
+	{"--restricted", ""},
+	{"--strict-mcp-config", ""},
+	{"--permission-prompts", "none"},
+}
+
+// HardenBackend returns argv with the reviewer's read-only confinement
+// applied: when argv names the claude CLI or a wrapper around it, every
+// confinementFlag it does not already carry is appended. A flag argv does
+// carry keeps its own value — a repo that spells out a wider allowlist
+// (--tools Read,Grep,Glob,Bash, say) has made a deliberate choice, and the
+// escape hatch from the default is to state the flags, which is exactly
+// what an override is for. A non-claude backend is returned unchanged, as
+// is an empty argv.
+//
+// This exists because Default()'s hardening is not a floor, it is part of
+// the default argv that mergeFile and Load replace wholesale: an override
+// that exists only to pick a different model or add a flag — every rig
+// routing the reviewer through a wrapper, e.g. gastown's
+// ["/path/claude-deepseek-pro", "-p"] — silently discarded the allowlist
+// and ran the reviewer over the untrusted checkout with its CLI's default
+// tool set (om-4ne; observed as Bash calls and a /tmp write in a hand-run
+// review). Load applies this after every source has merged, including flag
+// overrides, so no path through config can drop the confinement.
+//
+// Only the claude CLI's flags are known here, so only a claude CLI is
+// recognized; appending them to a backend that does not speak them would
+// break the "any model behind any CLI is one config entry" contract
+// (docs/spec.md). A wrapper whose own name does not say claude — a shell
+// script named "reviewer", say — is not recognized either, and nothing in
+// the argv distinguishes it from a non-claude backend.
+func HardenBackend(argv []string) []string {
+	if !isClaudeBackend(argv) {
+		return argv
+	}
+	out := append([]string(nil), argv...)
+	for _, f := range confinementFlags {
+		if hasArg(out, f.name) {
+			continue
+		}
+		out = append(out, f.name)
+		if f.value != "" {
+			out = append(out, f.value)
+		}
+	}
+	return out
+}
+
+// ClaudeBackendUnconfined reports whether argv names the claude CLI or a
+// wrapper around it while carrying no --tools allowlist — the unhardened
+// state om-4ne found in the wild, in which the reviewer gets its CLI's
+// default tool set over an untrusted checkout. HardenBackend repairs
+// exactly this predicate, and backend.Run refuses to spawn when it still
+// holds, so a caller that reaches the executor without going through Load
+// cannot silently review with an unrestricted agent.
+func ClaudeBackendUnconfined(argv []string) bool {
+	return isClaudeBackend(argv) && !hasArg(argv, "--tools")
+}
+
+// isClaudeBackend reports whether argv[0] names the claude CLI or a wrapper
+// around it, judged by the program's base name: "claude", "/path/to/claude",
+// and "/path/to/claude-deepseek-pro" all match.
+func isClaudeBackend(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	return strings.Contains(strings.ToLower(filepath.Base(argv[0])), "claude")
+}
+
+// hasArg reports whether argv carries flag in either form the claude CLI
+// accepts: a separate element ("--tools", "Read,Grep,Glob") or a single
+// "--tools=Read,Grep,Glob".
+func hasArg(argv []string, flag string) bool {
+	for _, a := range argv {
+		if a == flag || strings.HasPrefix(a, flag+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// hardenBackend applies HardenBackend to the merged backend, recording a
+// warning when it changed anything: the flags are added rather than asked
+// for, so a rig that wrote its own argv should be able to see why the
+// resolved one differs.
+func (c *Config) hardenBackend() {
+	original := c.Backend
+	hardened := HardenBackend(original)
+	if len(hardened) == len(original) {
+		return
+	}
+	c.Backend = hardened
+	c.Warnings = append(c.Warnings, fmt.Sprintf(
+		"config: backend %q is a claude CLI or wrapper without the reviewer's read-only confinement; appended %q (om-4ne)",
+		original[0], strings.Join(hardened[len(original):], " ")))
 }
 
 // fileConfig is the on-disk schema. Pointers distinguish "absent" from
@@ -194,6 +301,11 @@ func Load(repoRoot string, ov Overrides) (*Config, error) {
 	if ov.Timeout != nil {
 		cfg.TimeoutSeconds = *ov.Timeout
 	}
+
+	// Confinement is re-applied after every source has merged, including
+	// the flag override above, since each of them replaces Backend
+	// wholesale rather than merging into it — see HardenBackend.
+	cfg.hardenBackend()
 
 	if err := cfg.validate(ov); err != nil {
 		return nil, err
