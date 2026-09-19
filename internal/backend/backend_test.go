@@ -82,6 +82,7 @@ func TestUnfence(t *testing.T) {
 		{"json fence", "```json\n" + doc + "\n```", doc},
 		{"bare fence", "```\n" + doc + "\n```\n", doc},
 		{"surrounding whitespace", "\n\n```json\n" + doc + "\n```\n\n", doc},
+		{"crlf fence", "```json\r\n" + doc + "\r\n```\r\n", doc},
 		{"fence with space in tag untouched", "``` json\n" + doc + "\n```", "``` json\n" + doc + "\n```"},
 		{"preamble untouched", "verdict:\n```json\n" + doc + "\n```", "verdict:\n```json\n" + doc + "\n```"},
 		{"trailing text untouched", "```json\n" + doc + "\n```\nbye", "```json\n" + doc + "\n```\nbye"},

@@ -167,7 +167,7 @@ func stderrTail(s string) string {
 // because a backend that talks around its verdict is not one whose
 // verdict should be trusted by default.
 func unfence(out string) string {
-	trimmed := strings.TrimSpace(out)
+	trimmed := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
 	if !strings.HasPrefix(trimmed, "```") {
 		return out
 	}
