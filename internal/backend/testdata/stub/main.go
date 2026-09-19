@@ -115,6 +115,22 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(string(out))
+	case "argv":
+		// Reports the argv it was actually executed with, so a test can pin
+		// what om handed the process — the confinement flags appended to an
+		// override that omitted them (om-4ne) reach the child here or not
+		// at all.
+		out, err := json.Marshal(map[string]any{
+			"score":    0.9,
+			"verdict":  "approve",
+			"summary":  fmt.Sprintf("%v", os.Args[1:]),
+			"findings": []any{},
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub: marshal:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(out))
 	case "fail":
 		fmt.Fprintln(os.Stderr, "stub: model backend exploded")
 		os.Exit(3)
