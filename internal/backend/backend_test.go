@@ -1,9 +1,12 @@
 package backend
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,6 +102,295 @@ func TestUnfence(t *testing.T) {
 	}
 }
 
+// TestExtractSingleJSONObject pins the scanner's edges directly, so a
+// loosening that would let it invent a document shows up here rather than
+// only as a surprising verdict downstream.
+func TestExtractSingleJSONObject(t *testing.T) {
+	obj := `{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`
+	nested := `{"score":0.9,"summary":"the formatter writes \"{\" and [1,2] here","findings":[{"detail":"tighten this"}]}`
+	preamble, chatter := "Here is my verdict:\n", "Sure:\n"
+	// Two-object rejection is the one the operator cares about most, so it
+	// is spelled out rather than assembled from a loop.
+	twoUp := obj + "\n\n" + obj
+	object := func(start int) [2]int { return [2]int{start, start + len(obj)} }
+	cases := []struct {
+		name    string
+		in      string
+		want    string // extracted object; "" means ok is false
+		offsets [2]int
+	}{
+		{"bare object", obj, obj, object(0)},
+		{"surrounding whitespace", "\n\n" + obj + "\n", obj, object(2)},
+		{"preamble", preamble + obj, obj, object(len(preamble))},
+		{"trailing chatter", obj + "\nLet me know!", obj, object(0)},
+		{"preamble and chatter", chatter + obj + "\nHope that helps.", obj, object(len(chatter))},
+		{"braces in strings", nested, nested, [2]int{0, len(nested)}},
+		{"prose brackets after object", obj + "\nSee [1 and [2", obj, object(0)},
+		{"prose bracket before object", "Checked lines [1-5:\n" + obj, obj, object(len("Checked lines [1-5:\n"))},
+		{"array-wrapped object", "[" + obj + "]", obj, object(1)},
+		{"two objects", twoUp, "", [2]int{}},
+		{"two objects with prose between", "First " + obj + " or " + obj, "", [2]int{}},
+		{"two objects, one array-wrapped", obj + "\n[" + obj + "]", "", [2]int{}},
+		{"unterminated object", "Here:\n" + obj[:len(obj)-1], "", [2]int{}},
+		{"stray closing brace", obj + "\n}", "", [2]int{}},
+		{"object closed around other output", "{[}{]}", "", [2]int{}},
+		{"no object at all", "I reviewed the change and it looks good!", "", [2]int{}},
+		{"empty", "", "", [2]int{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, offsets, ok := extractSingleJSONObject([]byte(tc.in))
+			if tc.want == "" {
+				if ok {
+					t.Fatalf("extract(%q) = %q, want no extraction", tc.in, got)
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("extract(%q) found nothing, want %q", tc.in, tc.want)
+			}
+			if string(got) != tc.want {
+				t.Errorf("extract(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if offsets != tc.offsets {
+				t.Errorf("extract(%q) offsets = %v, want %v", tc.in, offsets, tc.offsets)
+			}
+			if got := tc.in[offsets[0]:offsets[1]]; got != tc.want {
+				t.Errorf("in[%v] = %q, want the extracted object %q", offsets, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRunExtractsVerdictFromProse covers om-was end to end: a backend that
+// answers the "JSON only" prompt with the document wrapped in prose is
+// read, not failed — but read loudly, with the offsets on stderr and the
+// backend's own bytes left on disk. trailing-junk, fenced-preamble,
+// fenced-junk and fenced-unterminated moved here from TestRunBadOutput:
+// every one of them carries exactly one object, which is what the contract
+// now accepts. The fenced cases that were already parsing (TestRunFenced)
+// are untouched — unfence still handles the shape it can without guessing.
+//
+// bracketed-prose and array-wrapped are here because brackets are not
+// structure to the scanner: an unmatched "[" in the prose must not hide
+// the verdict after it, and one document wearing an array wrapper is one
+// document. What brackets cannot do is hide a second one — bracketed-second
+// is in TestRunBadOutput for exactly that reason.
+func TestRunExtractsVerdictFromProse(t *testing.T) {
+	cases := []struct {
+		mode string
+		want string // summary of the document that should come back
+	}{
+		{"preamble", "preamble"},
+		{"trailing", "trailing"},
+		{"nested-braces", "nested-braces"},
+		{"bracketed-prose", "bracketed-prose"},
+		{"array-wrapped", "ok"},
+		{"trailing-junk", "ok"},
+		{"fenced-preamble", "ok"},
+		{"fenced-junk", "ok"},
+		{"fenced-unterminated", "ok"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			oldDir := rawStdoutDir
+			rawStdoutDir = dir
+			t.Cleanup(func() { rawStdoutDir = oldDir })
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, "prompt", nil)
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if res.Score != 0.9 || res.Verdict != verdict.Approve || res.Summary != tc.want {
+				t.Errorf("got score=%v verdict=%q summary=%q, want 0.9 approve %q", res.Score, res.Verdict, res.Summary, tc.want)
+			}
+
+			// The offsets are the operator's index into the saved file, so
+			// they are read back out of the warning and used on the file.
+			first, last, ok := parseExtractionWarning(t, stderr)
+			if !ok {
+				t.Fatalf("stderr = %q, want an extraction warning", stderr)
+			}
+			saved, err := os.ReadFile(filepath.Join(dir, rawStdoutFile))
+			if err != nil {
+				t.Fatalf("raw stdout not persisted: %v", err)
+			}
+			if !strings.Contains(stderr, filepath.Join(dir, rawStdoutFile)) {
+				t.Errorf("stderr = %q, want it to name the saved file", stderr)
+			}
+			if last > len(saved) {
+				t.Fatalf("offsets [%d,%d) fall outside the %d saved bytes", first, last, len(saved))
+			}
+			if obj := saved[first:last]; !json.Valid(obj) || !bytes.HasPrefix(obj, []byte("{")) {
+				t.Errorf("saved[%d:%d] = %q, want the extracted JSON object", first, last, obj)
+			}
+		})
+	}
+}
+
+// TestRunReportsWhyTheExtractedObjectFailed: when the output does carry
+// exactly one object and that object is what does not validate, the error
+// has to name the object's own problem. The parse error from the outer
+// output — "invalid character 'S' looking for beginning of value" — is the
+// message om-was cost the operator hours of retries, and it points at the
+// wrapper instead of at the verdict.
+func TestRunReportsWhyTheExtractedObjectFailed(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	var err error
+	stderr := captureStderr(t, func() {
+		_, err = Run(context.Background(), []string{stubPath, "preamble-bad-object"}, "prompt", nil)
+	})
+	if err == nil {
+		t.Fatal("Run: want the invalid object reported, got nil")
+	}
+	for _, want := range []string{"score 99 out of range", "object at bytes ["} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Run error = %v, want it to contain %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "looking for beginning of value") {
+		t.Errorf("Run error = %v, want the object's problem, not the wrapper's parse error", err)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing: nothing was extracted successfully", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, rawStdoutFile)); !os.IsNotExist(err) {
+		t.Errorf("raw stdout persisted for an object om rejected (stat err = %v), want it left alone", err)
+	}
+}
+
+// TestRunBareVerdictIsNotWarned pins the other half of om-was: a backend
+// that answers with bare JSON keeps its silent, unremarkable path. The
+// warning and the saved file exist to make a loosening visible, so neither
+// may appear when nothing was loosened.
+func TestRunBareVerdictIsNotWarned(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	var err error
+	stderr := captureStderr(t, func() {
+		_, err = Run(context.Background(), []string{stubPath, "good"}, "prompt", nil)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing for a bare verdict", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, rawStdoutFile)); !os.IsNotExist(err) {
+		t.Errorf("raw stdout persisted for a bare verdict (stat err = %v), want it left alone", err)
+	}
+}
+
+// TestRunMalformedOutputIsNotPersisted: the raw-output file exists to
+// explain a verdict om had to dig for. An output om could not read at all
+// is already reported in the error, and writing it would overwrite the
+// saved copy of whichever run actually needed it.
+func TestRunMalformedOutputIsNotPersisted(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	stderr := captureStderr(t, func() {
+		if _, err := Run(context.Background(), []string{stubPath, "malformed"}, "prompt", nil); err == nil {
+			t.Error("Run: want a malformed-output error, got nil")
+		}
+	})
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing for output with no verdict in it", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, rawStdoutFile)); !os.IsNotExist(err) {
+		t.Errorf("raw stdout persisted for unreadable output (stat err = %v), want it left alone", err)
+	}
+}
+
+// TestRunPersistedRawStdoutDoesNotFollowSymlinks drives the guard on the
+// saved diagnostic: the name is fixed and the directory is shared, so
+// another user on the machine can plant it as a symlink to a file of the
+// operator's. The review still succeeds — the file is a diagnostic — but
+// nothing outside the temp directory is written.
+func TestRunPersistedRawStdoutDoesNotFollowSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	outside := filepath.Join(t.TempDir(), "attacker-chosen")
+	if err := os.WriteFile(outside, []byte("before"), 0o600); err != nil {
+		t.Fatalf("write file outside the temp dir: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, rawStdoutFile)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "preamble"}, "prompt", nil)
+	})
+	if err != nil || res == nil {
+		t.Fatalf("Run = %+v, %v; want the verdict extracted from prose", res, err)
+	}
+	if !strings.Contains(stderr, "om: saving backend output to") {
+		t.Errorf("stderr = %q, want the failed save reported", stderr)
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatalf("read file outside the temp dir: %v", err)
+	}
+	if string(got) != "before" {
+		t.Errorf("file outside the temp dir = %q, want it untouched", got)
+	}
+}
+
+// captureStderr runs fn with os.Stderr pointed at a temp file and returns
+// what fn wrote there, since the extraction warning is a side channel Run
+// has no writer for.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatalf("create stderr file: %v", err)
+	}
+	defer f.Close()
+	old := os.Stderr
+	os.Stderr = f
+	defer func() { os.Stderr = old }()
+	fn()
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatalf("seek stderr file: %v", err)
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatalf("read stderr file: %v", err)
+	}
+	return string(b)
+}
+
+// parseExtractionWarning pulls the byte offsets back out of the warning
+// Run prints, so the test asserts the operator's actual index rather than
+// a number that happens to line up.
+func parseExtractionWarning(t *testing.T, stderr string) (first, last int, ok bool) {
+	t.Helper()
+	found, err := fmt.Sscanf(stderr, "om: extracted verdict object at bytes [%d,%d) from prose output", &first, &last)
+	if err != nil || found != 2 {
+		return 0, 0, false
+	}
+	return first, last, true
+}
+
 // TestRunRequiresPriorFindings covers the requirePriorFindings contract: a
 // response that omits prior_findings is malformed output once the caller
 // asked for classification, but the same response is fine when it didn't.
@@ -121,17 +413,20 @@ func TestRunRequiresPriorFindings(t *testing.T) {
 
 // TestRunBadOutput covers the malformed-output contract: whatever the
 // backend writes, if it is not a single valid verdict document the run is
-// an execution error and no verdict is returned.
+// an execution error and no verdict is returned. These are the shapes that
+// survive om-was's prose tolerance — no document at all, more than one,
+// or a document om cannot finish reading — so a looser extraction would
+// have to be inventing a verdict to change any of them.
 func TestRunBadOutput(t *testing.T) {
 	cases := []struct {
 		mode string
 		want string
 	}{
 		{"malformed", "malformed output"},
-		{"trailing-junk", "malformed output"},
-		{"fenced-preamble", "malformed output"},
-		{"fenced-junk", "malformed output"},
-		{"fenced-unterminated", "malformed output"},
+		{"two-objects", "malformed output"},
+		{"bracketed-second", "malformed output"},
+		{"unterminated", "malformed output"},
+		{"stray-close", "malformed output"},
 		{"missing-score", "score is required"},
 		{"bad-enum", `verdict "maybe"`},
 		{"empty", "malformed output"},

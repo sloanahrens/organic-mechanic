@@ -166,6 +166,31 @@ func TestAssembleNoPriorFindings(t *testing.T) {
 	}
 }
 
+// TestAssembleEndsWithJSONOnlyInstruction pins the prompt's final line
+// (om-was). The goldens carry it too, but they also churn whenever any
+// other section changes — and this is the instruction that has to be the
+// last thing the backend reads, since the prose it wraps its verdict in
+// comes from everything the prompt said before it.
+func TestAssembleEndsWithJSONOnlyInstruction(t *testing.T) {
+	got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	const want = "Output only the JSON object. No prose before or after it."
+	if !strings.HasSuffix(got, want+"\n") {
+		t.Errorf("prompt does not end with %q; tail:\n%s", want, tail(got, 200))
+	}
+}
+
+// tail returns the last n bytes of s, for failure messages that do not
+// dump a whole prompt.
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
+}
+
 func TestAssembleErrors(t *testing.T) {
 	cases := []struct {
 		name string

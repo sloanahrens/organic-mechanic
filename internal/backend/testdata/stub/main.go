@@ -80,6 +80,64 @@ func main() {
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 	case "malformed":
 		fmt.Println("I reviewed the change and it looks pretty good overall!")
+	case "preamble":
+		// The om-was shape: a chat-tuned backend introduces the document
+		// it was asked to emit alone. Must parse.
+		fmt.Println("Sure! Here is my review:")
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"preamble","findings":[]}`)
+	case "trailing":
+		// The mirror case: the document, then the backend talking past it.
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"trailing","findings":[]}`)
+		fmt.Println()
+		fmt.Println("Let me know if you'd like me to look at anything else.")
+	case "two-objects":
+		// Two candidate documents: om has no basis for preferring either,
+		// so the output stays malformed rather than one being picked.
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"first","findings":[]}`)
+		fmt.Println()
+		fmt.Println(`{"score":0.2,"verdict":"request_changes","summary":"second","findings":[]}`)
+	case "preamble-bad-object":
+		// Prose around exactly one object, and the object does not
+		// validate: the failure to report is the object's, not the
+		// wrapper's.
+		fmt.Println("Sure! Here is my review:")
+		fmt.Println(`{"score":99,"verdict":"approve","summary":"out of range","findings":[]}`)
+	case "unterminated":
+		// An object that never closes, in prose: the document was begun
+		// and abandoned, which is not a document.
+		fmt.Println("Here is my verdict:")
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"unterminated","findings":[]`)
+	case "nested-braces":
+		// Braces and brackets inside a string literal, with an escaped
+		// quote in front of them: structure the scanner must not read as
+		// structure. Must parse, and must find the object's real edges.
+		fmt.Println("My review follows.")
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"nested-braces","findings":[{"severity":"info","path":"greet.go","line":3,"title":"lint","detail":"the formatter writes \"{\" and [1,2] here"}]}`)
+		fmt.Println("That's all.")
+	case "stray-close":
+		// A closing brace with nothing open: the object structure cannot
+		// be trusted, so nothing is extracted.
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
+		fmt.Println("}")
+	case "array-wrapped":
+		// One document wearing an array wrapper. Brackets are not
+		// structure to the scanner, so this reads like any other prose:
+		// exactly one object, and om says so when it takes it.
+		fmt.Println("```json")
+		fmt.Println(`[{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}]`)
+		fmt.Println("```")
+	case "bracketed-second":
+		// Two documents, the second array-wrapped. A bracket cannot hide
+		// one from the count, so this stays malformed rather than the
+		// first being taken on the assumption there was only one.
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"first","findings":[]}`)
+		fmt.Println()
+		fmt.Println(`[{"score":0.2,"verdict":"request_changes","summary":"second","findings":[]}]`)
+	case "bracketed-prose":
+		// An unmatched bracket in the prose — the shape om-was took for a
+		// malformed verdict. The document after it still has to be read.
+		fmt.Println("I checked lines [1-5 of the diff and here is my verdict:")
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"bracketed-prose","findings":[]}`)
 	case "trailing-junk":
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 		fmt.Println("P.S. hope that helps")
