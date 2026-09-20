@@ -92,7 +92,11 @@ changes. `--check` never runs these guards: it is read-only, and stays
 safe to run from anywhere — including the worktree a deploy would refuse.
 git stays optional for stamping, as documented in the script header: a
 source tree that is not a checkout deploys as before (`source_commit`
-`"unknown"`), with the skipped guards logged rather than silent. What is
+`"unknown"`), with the skipped guards logged rather than silent. A worktree
+with no `origin/main` ref at all — a fresh clone before its first fetch —
+skips only the ancestry guard: the uncommitted/untracked check reads the
+worktree rather than a ref, so a dirty checkout is refused either way
+(om-648). What is
 *not* optional is a git that is broken — missing from PATH while the
 source tree does look like a checkout, or a git command that fails — which
 refuses, so an unevaluable guard never prints the same result as a passed

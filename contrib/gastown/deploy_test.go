@@ -884,6 +884,54 @@ func TestDeployGuardSkipsWithoutOriginMainLogged(t *testing.T) {
 	}
 }
 
+// The dirty guard is INDEPENDENT of origin/main, and that independence is the
+// load-bearing part: an earlier revision nested it under the ancestry check, so
+// the one case where ancestry cannot run at all — no origin/main ref — also
+// passed a worktree full of uncommitted work straight through (om-648). A
+// missing ref skips the ancestry guard and only that one.
+func TestDeployGuardRefusesDirtyWorktreeWithoutOriginMain(t *testing.T) {
+	cases := []struct {
+		name  string
+		dirty func(t *testing.T, h *harness)
+	}{
+		{"tracked modification", func(t *testing.T, h *harness) {
+			appendLine(t, h.source(relOverlay), "# uncommitted edit")
+		}},
+		{"untracked file", func(t *testing.T, h *harness) {
+			if err := os.WriteFile(filepath.Join(h.srcRoot, "scratch.txt"), []byte("wip\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			gitRun(t, h.srcRoot, "init", "-q", "-b", "main")
+			h.commitAll(t, "harness source")
+			// No update-ref: there is no origin/main for the ancestry guard to
+			// read, which is exactly the state that used to buy a free pass.
+			tc.dirty(t, h)
+
+			out, code := h.run()
+			if code != 2 {
+				t.Fatalf("deploy from a dirty worktree with no origin/main: exit %d, want 2 (fail-open)\n%s", code, out)
+			}
+			if !strings.Contains(out, "no origin/main") {
+				t.Fatalf("the ancestry skip was silent:\n%s", out)
+			}
+			if !strings.Contains(out, "uncommitted or untracked") {
+				t.Fatalf("refusal does not name the dirty guard:\n%s", out)
+			}
+			if _, err := os.Stat(h.manifest()); !os.IsNotExist(err) {
+				t.Fatalf("dirty refusal wrote a manifest: err=%v", err)
+			}
+			if _, err := os.Stat(h.target(relOMGate)); !os.IsNotExist(err) {
+				t.Fatalf("dirty refusal still deployed an artifact: err=%v", err)
+			}
+		})
+	}
+}
+
 // The dirty check must not count this script's own output as dirt. Here the
 // guarded worktree contains the rig dir it deploys into, so a second run over
 // files this script wrote one run earlier would otherwise refuse itself.
