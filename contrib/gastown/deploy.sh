@@ -29,17 +29,42 @@
 #                      No-op (and no mail) when nothing changed. Requires gt.
 #   --om-binary <path> om binary to stamp in the manifest (default: the
 #                      first `om` found on PATH)
-#   --rubric <path>    rubric (.om.json) to stamp in the manifest (default:
-#                      <rig_dir>/mayor/rig/.om.json)
+#   --rubric <path>    rubric (.om.json) to stamp in the manifest. Default:
+#                      origin/main's copy in <rig_dir>/mayor/rig (the target
+#                      repo's clone), falling back — logged — to that clone's
+#                      working-tree file when the ref or git isn't available
 #
 # Exit codes:
 #   0   in sync (--check) or deploy completed with nothing blocked
 #   1   drift detected (--check), or a hand-edited/unmanaged file blocked
 #       deploy, or a copy failed, or --notify was requested but failed
-#   2   usage error, missing dependency (jq), or a source artifact is missing
+#   2   usage error, missing dependency (jq), a source artifact is missing,
+#       or a pre-deploy guard refused (see "Guards" below)
 #
-# Requires: jq. git is used to stamp the source commit when available and
-# is skipped (source_commit "unknown") when absent.
+# Guards — on the stamp/write path only, never under --check:
+#   source_commit is what a consumer (`gt mq review`) asserts against, so it
+#   has to name content that is actually on mainline. deploy.sh therefore
+#   refuses to stamp (exit 2, before anything is written) when any of:
+#
+#     1. the resolved script dir matches */polecats/* — always, git or not.
+#        A polecat worktree exists to hold unmerged work; it is never a valid
+#        harness source. (2026-09-19T16:44Z: a polecat re-stamped all five
+#        rigs with its own unmerged WIP commit exactly that way.)
+#     2. the worktree's HEAD is not an ancestor of origin/main.
+#     3. the worktree has uncommitted or untracked changes, so the bytes
+#        being deployed are not the ones source_commit names.
+#
+#   "The worktree" is the git worktree containing this script — the one both
+#   the deployed content and the stamped commit come from. It is not $town/$rig:
+#   a rig root is typically not a checkout at all, and its content is output.
+#
+# Requires: jq. git is used to stamp the source commit when available and is
+# skipped (source_commit "unknown") when absent — a source tree that is not a
+# checkout still deploys, with the guards skipped and LOGGED, never silently.
+# The guards fail CLOSED when git is the broken part instead: git missing from
+# PATH while the source tree does look like a checkout (.git present), or a git
+# subcommand that errors, is a refusal, so "could not evaluate the guard" never
+# prints the same result as "guard passed".
 #
 # Version discipline: the manifest also stamps two artifacts this script
 # does not copy anywhere — the om binary and the target repo's rubric
@@ -88,14 +113,19 @@ command -v jq >/dev/null 2>&1 || { log "jq is required"; exit 2; }
 
 if command -v sha256sum >/dev/null 2>&1; then
   sha256_of() { sha256sum "$1" | awk '{print $1}'; }
+  sha256_of_stdin() { sha256sum | awk '{print $1}'; }
 elif command -v shasum >/dev/null 2>&1; then
   sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+  sha256_of_stdin() { shasum -a 256 | awk '{print $1}'; }
 else
   log "no sha256 tool found (need sha256sum or shasum)"
   exit 2
 fi
 
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolved (physical) path, not whatever form the invocation used: the guards
+# below match on this string, so a symlinked or relative invocation must not be
+# able to describe itself as something other than where it really is.
+script_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 source_commit="unknown"
 if command -v git >/dev/null 2>&1; then
@@ -106,6 +136,153 @@ rig_dir="$town/$rig"
 manifest="$rig_dir/.gastown-harness-manifest.json"
 manifest_json="{}"
 [ -f "$manifest" ] && manifest_json="$(cat "$manifest")"
+
+# --- guards (stamp/write path only — --check never reaches this) ----------
+# The three refusals and the skip/fail-closed rules are in the header. These
+# run before anything else is probed or written, so a refused run has no
+# partial effects to undo.
+
+guard_refuse() {
+  log "guard: $*"
+  exit 2
+}
+
+# is_under <path> <dir> — true when <path> is <dir> or lives under it
+is_under() {
+  case "$1" in
+    "$2"|"$2"/*) return 0 ;;
+  esac
+  return 1
+}
+
+# physical_path <dir> — the directory's real path, symlinks resolved. git
+# reports physical paths; --town may be reached through a symlink (macOS
+# /var -> /private/var, a symlinked town root), and the two have to be
+# comparable before anything is compared against anything.
+physical_path() {
+  if [ -d "$1" ]; then
+    (cd -P "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# has_git_ancestor <dir> — does <dir> or any ancestor hold a .git entry?
+# git's own discovery rule, reimplemented here because the one case that
+# needs it is git itself missing from PATH.
+has_git_ancestor() {
+  local d="$1" parent
+  while :; do
+    [ -e "$d/.git" ] && return 0
+    [ "$d" = "/" ] && return 1
+    parent="$(dirname "$d")"
+    [ "$parent" = "$d" ] && return 1
+    d="$parent"
+  done
+}
+
+# git_worktree_root <dir> — print the worktree root containing <dir>.
+# Exit 0 with the root on stdout; 10 when <dir> is simply not in a git
+# worktree (the supported "deploy from a non-checkout source tree" case); 20
+# on any other git failure, with git's message on stderr. The caller refuses
+# on 20: a probe that failed for an unknown reason must not be read as "no
+# repo here", or a broken checkout would look exactly like a clean one.
+git_worktree_root() {
+  local out
+  out="$(git -C "$1" rev-parse --show-toplevel 2>&1)" || {
+    case "$out" in
+      *"not a git repository"*) return 10 ;;
+      *) printf '%s' "$out" >&2; return 20 ;;
+    esac
+  }
+  printf '%s' "$out"
+}
+
+if [ "$check_only" = "no" ]; then
+  case "$script_dir" in
+    */polecats/*)
+      guard_refuse "refusing to deploy from a polecat worktree: resolved script dir $script_dir matches */polecats/*. A polecat worktree holds unmerged work by design and is never a valid harness source — deploy from a mainline checkout. (--check is read-only and unaffected.)"
+      ;;
+  esac
+
+  if ! command -v git >/dev/null 2>&1; then
+    if has_git_ancestor "$script_dir"; then
+      guard_refuse "git is not on PATH, but $script_dir is inside a checkout (.git present) — cannot check that HEAD is an ancestor of origin/main, so refusing to stamp. Install git, or deploy from a source tree that is not a checkout."
+    fi
+    log "guards: git is not on PATH and $script_dir is not a checkout — HEAD-ancestry and uncommitted-change guards skipped"
+  else
+    guard_root="$(git_worktree_root "$script_dir")"
+    guard_rc=$?
+    case "$guard_rc" in
+      10)
+        log "guards: $script_dir is not a git worktree — HEAD-ancestry and uncommitted-change guards skipped"
+        ;;
+      20)
+        guard_refuse "git failed while probing $script_dir (exit $guard_rc) — refusing to stamp an unverified source"
+        ;;
+      0)
+        if ! git -C "$guard_root" rev-parse --verify --quiet "origin/main^{commit}" >/dev/null 2>&1; then
+          log "guards: $guard_root has no origin/main — HEAD-ancestry and uncommitted-change guards skipped"
+        else
+          guard_head="$(git -C "$guard_root" rev-parse HEAD 2>/dev/null)"
+          git -C "$guard_root" merge-base --is-ancestor HEAD origin/main
+          guard_anc_rc=$?
+          if [ "$guard_anc_rc" -eq 1 ]; then
+            guard_refuse "refusing to stamp: $guard_root HEAD (${guard_head:-unknown}) is not an ancestor of origin/main ($(git -C "$guard_root" rev-parse --short origin/main 2>/dev/null)) — that commit is unmerged, so the stamp would name harness content mainline does not have. Deploy from a mainline checkout (fetch or merge first)."
+          elif [ "$guard_anc_rc" -ne 0 ]; then
+            guard_refuse "git merge-base --is-ancestor failed in $guard_root (exit $guard_anc_rc) — refusing to stamp an unverified source"
+          fi
+
+          # Dirty check. Scope: the whole guarded worktree, minus the rig
+          # directory this run deploys INTO when that lies inside it (the
+          # three artifacts and the manifest are written under $town/$rig).
+          # Both halves of that exclusion are findings from the first attempt
+          # at this guard: counting our own output as dirt would refuse the
+          # very next no-op run, and a checkout rooted above the rig dir (a
+          # town root that is itself a repo) carries unrelated runtime state
+          # that has nothing to do with this deploy. Excluding it cannot hide
+          # unmerged SOURCE content — the deployed files come from $script_dir
+          # — so the exclusion is skipped outright in the one layout where
+          # that would stop being true (a script dir living inside the rig dir
+          # it deploys to), leaving the guard at its strictest rather than
+          # resting on the argument.
+          guard_skip=""
+          guard_rig="$(physical_path "$rig_dir")"
+          if [ "$guard_rig" != "$guard_root" ] && is_under "$guard_rig" "$guard_root" && ! is_under "$script_dir" "$guard_rig"; then
+            guard_skip="${guard_rig#"$guard_root"/}/"
+          fi
+          guard_status="$(git -C "$guard_root" status --porcelain --untracked-files=all 2>&1)"
+          guard_status_rc=$?
+          if [ "$guard_status_rc" -ne 0 ]; then
+            guard_refuse "git status failed in $guard_root (exit $guard_status_rc): $guard_status"
+          fi
+          guard_dirty=0
+          guard_shown=0
+          while IFS= read -r guard_line; do
+            [ -n "$guard_line" ] || continue
+            guard_path="${guard_line#???}"
+            case "$guard_path" in
+              *" -> "*) guard_path="${guard_path##* -> }" ;;
+            esac
+            if [ -n "$guard_skip" ]; then
+              case "$guard_path" in "$guard_skip"*) continue ;; esac
+            fi
+            guard_dirty=$((guard_dirty + 1))
+            if [ "$guard_shown" -lt 10 ]; then
+              log "  $guard_line"
+              guard_shown=$((guard_shown + 1))
+            fi
+          done <<GUARD_STATUS
+$guard_status
+GUARD_STATUS
+          if [ "$guard_dirty" -gt 0 ]; then
+            guard_refuse "refusing to stamp: $guard_root has $guard_dirty uncommitted or untracked change(s) — source_commit would not describe the bytes being deployed. Commit or stash them first."
+          fi
+        fi
+        ;;
+    esac
+  fi
+fi
 
 # om_version_of <binary> — parse "om version <semver>" down to just the
 # version token. Empty on any failure (binary not runnable, unexpected
@@ -138,13 +315,38 @@ else
 fi
 
 rubric_path="$rubric_arg"
-[ -n "$rubric_path" ] || rubric_path="$rig_dir/mayor/rig/.om.json"
 rubric_hash=""
-if [ -f "$rubric_path" ]; then
-  rubric_hash="$(sha256_of "$rubric_path")"
+if [ -n "$rubric_path" ]; then
+  if [ -f "$rubric_path" ]; then
+    rubric_hash="$(sha256_of "$rubric_path")"
+  else
+    log "rubric not found at $rubric_arg"
+    rubric_path=""
+  fi
 else
-  [ -z "$rubric_arg" ] || log "rubric not found at $rubric_arg"
-  rubric_path=""
+  # Default: the target repo's own rubric, resolved from origin/main CONTENT
+  # rather than from the mayor/rig clone's working tree. That clone is a dev
+  # checkout — it can sit on a branch, carry hand edits, or only be staged
+  # partway toward the ref it fetched — and a rubric stamped from that state
+  # pins a baseline every later `gt mq review` asserts against. Reading
+  # origin/main:<path> out of the same clone gives the last fetched mainline
+  # content (the hm/mango/beads clones were behind main when this was
+  # written). The working-tree copy is the fallback when the ref or git itself
+  # isn't there, and it says so, so the weaker stamp is visible rather than
+  # silent.
+  rubric_path="$rig_dir/mayor/rig/.om.json"
+  rubric_clone="$rig_dir/mayor/rig"
+  if command -v git >/dev/null 2>&1 && git -C "$rubric_clone" cat-file -e "origin/main:.om.json" 2>/dev/null; then
+    rubric_hash="$(git -C "$rubric_clone" show "origin/main:.om.json" | sha256_of_stdin)"
+    if [ -f "$rubric_path" ] && [ "$(sha256_of "$rubric_path")" != "$rubric_hash" ]; then
+      log "rubric: $rubric_clone working tree differs from origin/main — stamping origin/main:.om.json"
+    fi
+  elif [ -f "$rubric_path" ]; then
+    rubric_hash="$(sha256_of "$rubric_path")"
+    log "rubric: no origin/main:.om.json in $rubric_clone — stamping the working-tree copy ($rubric_path)"
+  else
+    rubric_path=""
+  fi
 fi
 
 prior_om_binary_hash="$(printf '%s' "$manifest_json" | jq -r '.om_binary.sha256 // empty')"
