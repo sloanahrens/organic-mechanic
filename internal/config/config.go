@@ -230,6 +230,14 @@ func isClaudeBackend(argv []string) bool {
 		return false
 	}
 	base := strings.ToLower(filepath.Base(argv[0]))
+
+	// Reject "non-claude" and "pre-claude" patterns where "claude" is
+	// not a meaningful part of the name but rather an object of a prefix.
+	// These should NOT be treated as claude backends.
+	if regexp.MustCompile(`^(non|pre)-claude`).MatchString(base) {
+		return false
+	}
+
 	// Match "claude" as a word at word boundaries to avoid false positives
 	// like "non-claude-thing" while still matching "claude-deepseek-pro".
 	// The pattern requires "claude" to be preceded by start of string or
