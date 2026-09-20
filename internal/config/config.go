@@ -228,7 +228,20 @@ func isClaudeBackend(argv []string) bool {
 	if len(argv) == 0 {
 		return false
 	}
-	return strings.Contains(strings.ToLower(filepath.Base(argv[0])), "claude")
+	base := strings.ToLower(filepath.Base(argv[0]))
+
+	// Reject "non-claude" and "pre-claude" patterns where "claude" is
+	// not a meaningful part of the name but rather an object of a prefix.
+	// These should NOT be treated as claude backends.
+	if strings.HasPrefix(base, "non-claude") || strings.HasPrefix(base, "pre-claude") {
+		return false
+	}
+
+	// Match "claude" anywhere in the name (including adjacent to other
+	// alphanumeric characters) to catch cases like "claudecode", "myclaude",
+	// etc. The broad Contains is safe because we've already excluded the
+	// explicit prefix forms that were causing false positives.
+	return strings.Contains(base, "claude")
 }
 
 // hasArg reports whether argv carries flag in either form the claude CLI

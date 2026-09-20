@@ -288,6 +288,52 @@ func TestHardenBackendLeavesNonClaudeBackendsAlone(t *testing.T) {
 	}
 }
 
+// TestHardenBackendClaudeLikeBackends guards the om-i0p fix: backends with
+// "claude" as part of their name (without a delimiter) must still be
+// recognized as claude backends and hardened, not left unconfined.
+func TestHardenBackendClaudeLikeBackends(t *testing.T) {
+	// These should all be recognized as claude backends (and hardened)
+	for _, argv := range [][]string{
+		{"claude"},
+		{"/path/to/claude"},
+		{"/path/to/claude-deepseek-pro"},
+		{"claude-code"},
+		{"my-claude-wrapper"},
+		{"deepseek-claude"},
+		{"myclaude"},      // undelimited: regression case
+		{"claudecode"},    // undelimited: regression case
+		{"claudewrapper"}, // undelimited: regression case
+		{"claudex"},       // undelimited: regression case
+	} {
+		if !isClaudeBackend(argv) {
+			t.Errorf("isClaudeBackend(%v) = false, want true", argv)
+		}
+		if !ClaudeBackendUnconfined(argv) {
+			t.Errorf("ClaudeBackendUnconfined(%v) = false, want true (unhardened)", argv)
+		}
+		hardened := HardenBackend(argv)
+		if !slices.Contains(hardened, "--tools") {
+			t.Errorf("HardenBackend(%v) = %v, want --tools in result", argv, hardened)
+		}
+	}
+
+	// These should NOT be recognized as claude backends
+	for _, argv := range [][]string{
+		{"non-claude-thing"},
+		{"pre-claude"},
+	} {
+		if isClaudeBackend(argv) {
+			t.Errorf("isClaudeBackend(%v) = true, want false", argv)
+		}
+		if ClaudeBackendUnconfined(argv) {
+			t.Errorf("ClaudeBackendUnconfined(%v) = true, want false", argv)
+		}
+		if got := HardenBackend(argv); !slices.Equal(got, argv) {
+			t.Errorf("HardenBackend(%v) = %v, want it unchanged", argv, got)
+		}
+	}
+}
+
 // TestHardenBackendIsIdempotent: Load hardens, and the executor's guard
 // re-checks the result, so applying it twice must not append the flags
 // twice.
