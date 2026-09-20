@@ -1,10 +1,14 @@
 // Package gastown tests deploy.sh — the om harness install/update/check
 // script in this directory — against the five-state classification
-// (MISSING/IN_SYNC/DRIFTED/HAND_EDITED/UNMANAGED) and exit-code contract
-// documented in its own header (om-24o #4). Each test shells out to a
-// throwaway copy of deploy.sh plus the shipped artifacts under a temp
-// "source" tree, deployed into a temp --town root, so mutating "source" or
-// "installed" content never touches the real repo or a real rig.
+// (MISSING/IN_SYNC/DRIFTED/HAND_EDITED/UNMANAGED), its exit-code contract,
+// and the pre-deploy guards, all documented in its own header (om-24o #4,
+// om-io1). Each test shells out to a throwaway copy of deploy.sh plus the
+// shipped artifacts under a temp "source" tree, deployed into a temp --town
+// root, so mutating "source" or "installed" content never touches the real
+// repo or a real rig. Guard tests point that source tree at a real,
+// hermetic git checkout (see initSourceRepo) — the guards refuse a deploy
+// whose source worktree is not visibly mainline, and the only way to tell a
+// working guard from a deleted one is to build the state it refuses.
 package gastown
 
 import (
@@ -30,7 +34,11 @@ func sha256File(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	sum := sha256.Sum256(data)
+	return sha256Bytes(data)
+}
+
+func sha256Bytes(b []byte) string {
+	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
@@ -71,11 +79,94 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	srcRoot := t.TempDir()
+	return newHarnessAt(t, t.TempDir(), t.TempDir())
+}
+
+// newHarnessAt is newHarness with both roots chosen by the caller: the guard
+// tests need a source tree at a specific path shape (e.g. under */polecats/*,
+// or a checkout that also contains the town root).
+func newHarnessAt(t *testing.T, srcRoot, town string) *harness {
+	t.Helper()
 	for _, rel := range []string{"deploy.sh", "om-gate.sh", relOverlay, relDirective} {
 		copyFile(t, rel, filepath.Join(srcRoot, rel))
 	}
-	return &harness{t: t, srcRoot: srcRoot, town: t.TempDir(), rig: "testrig"}
+	return &harness{t: t, srcRoot: srcRoot, town: town, rig: "testrig"}
+}
+
+// gitRun runs git in dir with a hermetic identity: no system or global config
+// is read (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL), and the identity every
+// commit needs is passed per invocation — so the guard tests neither depend
+// on a developer's ~/.gitconfig nor write to it.
+func gitRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	full := append([]string{
+		"-c", "user.name=deploy-test",
+		"-c", "user.email=deploy-test@example.invalid",
+		"-c", "commit.gpgsign=false",
+		"-C", dir,
+	}, args...)
+	cmd := exec.Command("git", full...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+	}
+	return string(out)
+}
+
+// initSourceRepo turns the harness's (normally non-git) source tree into a
+// real checkout whose HEAD is committed and whose origin/main ref points at
+// that same commit — the clean, mainline case every guard must allow. The
+// remote-tracking ref is written with update-ref: no remote, no network, and
+// exactly the ref a fetch would have left behind.
+func (h *harness) initSourceRepo(t *testing.T) {
+	t.Helper()
+	gitRun(t, h.srcRoot, "init", "-q", "-b", "main")
+	gitRun(t, h.srcRoot, "add", "-A")
+	gitRun(t, h.srcRoot, "commit", "-q", "-m", "harness source")
+	gitRun(t, h.srcRoot, "update-ref", "refs/remotes/origin/main", "HEAD")
+}
+
+// commitAll stages and commits everything in the source tree.
+func (h *harness) commitAll(t *testing.T, msg string) {
+	t.Helper()
+	gitRun(t, h.srcRoot, "add", "-A")
+	gitRun(t, h.srcRoot, "commit", "-q", "-m", msg)
+}
+
+// shellTools are the external commands deploy.sh needs to complete a run.
+// binDirWithout links all of them into a fresh directory except the ones
+// named, so a test can run deploy.sh with a tool genuinely absent from PATH
+// — the difference between "the guard was skipped" and "the guard could not
+// run" is the whole point of the fail-closed cases.
+var shellTools = []string{
+	"jq", "awk", "shasum", "sha256sum", "dirname", "basename", "cat", "cp",
+	"mv", "mkdir", "rm", "date", "mktemp", "chmod", "diff", "ls",
+}
+
+func binDirWithout(t *testing.T, exclude ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	skip := map[string]bool{}
+	for _, e := range exclude {
+		skip[e] = true
+	}
+	for _, tool := range shellTools {
+		if skip[tool] {
+			continue
+		}
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			if tool == "jq" || tool == "awk" {
+				t.Fatalf("deploy.sh needs %s and this test environment has none: %v", tool, err)
+			}
+			continue
+		}
+		if err := os.Symlink(path, filepath.Join(dir, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 // run invokes the copied deploy.sh via bash (not the exec bit directly —
@@ -652,5 +743,334 @@ func TestDeployForceWithNothingToForceDoesNotClaimForced(t *testing.T) {
 	m := readManifestField(t, h.manifest())
 	if m.Forced {
 		t.Fatalf("forced:true recorded despite nothing needing to be forced:\n%s", out)
+	}
+}
+
+// --- guards (om-io1) -------------------------------------------------------
+//
+// source_commit is what `gt mq review` asserts the harness against, so a
+// stamp taken from a worktree that is not visibly mainline describes content
+// mainline does not have. Each test below builds one of the three states the
+// guards refuse (and the two they must skip), so that deleting a guard turns
+// its test red rather than leaving it passing.
+
+// A polecat worktree is refused on sight, whatever its git state: it exists
+// to hold unmerged work. The refusal is path-shaped and git-INDEPENDENT — this
+// source tree is not a checkout at all — because the path alone is the
+// signal (2026-09-19T16:44Z: a polecat re-stamped all five rigs with its own
+// unmerged WIP commit from exactly such a worktree).
+func TestDeployGuardRefusesPolecatPath(t *testing.T) {
+	h := newHarnessAt(t, filepath.Join(t.TempDir(), "polecats", "quartz", "om"), t.TempDir())
+	out, code := h.run()
+	if code != 2 {
+		t.Fatalf("deploy from a polecat worktree: exit %d, want 2\n%s", code, out)
+	}
+	if !strings.Contains(out, "/polecats/") {
+		t.Fatalf("refusal does not name the polecat path it matched:\n%s", out)
+	}
+	if _, err := os.Stat(h.target(relOMGate)); !os.IsNotExist(err) {
+		t.Fatalf("polecat-path refusal still deployed an artifact: err=%v", err)
+	}
+	if _, err := os.Stat(h.manifest()); !os.IsNotExist(err) {
+		t.Fatalf("polecat-path refusal wrote a manifest: err=%v", err)
+	}
+}
+
+// A clean checkout sitting on an unmerged commit — a polecat branch, or any
+// unpushed work — is refused. The tree is clean, so ancestry is the only
+// thing that can catch it.
+func TestDeployGuardRefusesNonAncestorHead(t *testing.T) {
+	h := newHarness(t)
+	h.initSourceRepo(t)
+	appendLine(t, h.source("om-gate.sh"), "# unmerged wip")
+	h.commitAll(t, "wip")
+
+	out, code := h.run()
+	if code != 2 {
+		t.Fatalf("deploy from an unmerged HEAD: exit %d, want 2\n%s", code, out)
+	}
+	if !strings.Contains(out, "not an ancestor of origin/main") {
+		t.Fatalf("refusal does not name the ancestry guard:\n%s", out)
+	}
+	if _, err := os.Stat(h.target(relOMGate)); !os.IsNotExist(err) {
+		t.Fatalf("ancestry refusal still deployed an artifact: err=%v", err)
+	}
+}
+
+// A dirty worktree is refused in both shapes that matter: a modification to a
+// tracked source file (the bytes deployed would not be the committed ones) and
+// a stray untracked file (work the stamp would silently cover).
+func TestDeployGuardRefusesDirtyWorktree(t *testing.T) {
+	cases := []struct {
+		name  string
+		dirty func(t *testing.T, h *harness)
+	}{
+		{"tracked modification", func(t *testing.T, h *harness) {
+			appendLine(t, h.source(relOverlay), "# uncommitted edit")
+		}},
+		{"untracked file", func(t *testing.T, h *harness) {
+			if err := os.WriteFile(filepath.Join(h.srcRoot, "scratch.txt"), []byte("wip\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.initSourceRepo(t)
+			tc.dirty(t, h)
+
+			out, code := h.run()
+			if code != 2 {
+				t.Fatalf("deploy from a dirty worktree: exit %d, want 2\n%s", code, out)
+			}
+			if !strings.Contains(out, "uncommitted or untracked") {
+				t.Fatalf("refusal does not name the dirty guard:\n%s", out)
+			}
+			if _, err := os.Stat(h.manifest()); !os.IsNotExist(err) {
+				t.Fatalf("dirty refusal wrote a manifest: err=%v", err)
+			}
+		})
+	}
+}
+
+// The guards must let the ordinary case through: a clean checkout whose HEAD
+// is mainline deploys exactly as before, and stamps that commit.
+func TestDeployGuardAllowsCleanMainlineSource(t *testing.T) {
+	h := newHarness(t)
+	h.initSourceRepo(t)
+
+	out, code := h.run()
+	if code != 0 {
+		t.Fatalf("deploy from a clean mainline checkout: exit %d, want 0\n%s", code, out)
+	}
+	if got, want := sha256File(t, h.target(relOMGate)), sha256File(t, h.source("om-gate.sh")); got != want {
+		t.Fatalf("target hash = %s, want %s", got, want)
+	}
+}
+
+// git stays OPTIONAL for stamping: a source tree that is not a checkout still
+// deploys (source_commit "unknown"), with the skip logged rather than silent.
+// The log assertion is what makes a deleted guard fail this test.
+func TestDeployGuardSkipsNonGitSourceLogged(t *testing.T) {
+	h := newHarness(t)
+	out, code := h.run()
+	if code != 0 {
+		t.Fatalf("deploy from a non-git source tree: exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "not a git worktree") {
+		t.Fatalf("guard skip was silent — no log line explaining it:\n%s", out)
+	}
+	if _, err := os.Stat(h.target(relOMGate)); err != nil {
+		t.Fatalf("non-git source tree must still deploy: %v", err)
+	}
+}
+
+// A checkout with no origin/main yet (a fresh clone before its first fetch, or
+// a repo whose remote is named otherwise) is a logged skip, not a refusal —
+// and a dirty one proves the point: were the guards armed, this run would be
+// refused for its uncommitted change.
+func TestDeployGuardSkipsWithoutOriginMainLogged(t *testing.T) {
+	h := newHarness(t)
+	gitRun(t, h.srcRoot, "init", "-q", "-b", "main")
+	h.commitAll(t, "harness source")
+	appendLine(t, h.source(relOverlay), "# dirty, and no origin/main to judge it against")
+
+	out, code := h.run()
+	if code != 0 {
+		t.Fatalf("deploy with no origin/main: exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "no origin/main") {
+		t.Fatalf("missing origin/main skip was silent:\n%s", out)
+	}
+}
+
+// The dirty check must not count this script's own output as dirt. Here the
+// guarded worktree contains the rig dir it deploys into, so a second run over
+// files this script wrote one run earlier would otherwise refuse itself.
+func TestDeployGuardIgnoresOwnArtifactsInGuardedWorktree(t *testing.T) {
+	root := t.TempDir()
+	h := newHarnessAt(t, filepath.Join(root, "checkout"), filepath.Join(root, "checkout", "town"))
+	h.initSourceRepo(t)
+
+	if out, code := h.run(); code != 0 {
+		t.Fatalf("first deploy into a rig dir inside the worktree: exit %d, want 0\n%s", code, out)
+	}
+	out, code := h.run()
+	if code != 0 {
+		t.Fatalf("second run refused on deploy.sh's own output: exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, relOMGate+": already in sync") {
+		t.Fatalf("second run was not the expected no-op:\n%s", out)
+	}
+}
+
+// --check is read-only and stays that way: it reports drift (0/1) from a
+// dirty, divergent worktree that a deploy run would refuse outright.
+func TestDeployCheckStaysReadOnlyOnDirtyDivergentWorktree(t *testing.T) {
+	h := newHarness(t)
+	h.initSourceRepo(t)
+	if out, code := h.run(); code != 0 {
+		t.Fatalf("baseline deploy: exit %d, want 0\n%s", code, out)
+	}
+
+	appendLine(t, h.source("om-gate.sh"), "# wip")
+	h.commitAll(t, "wip")                                           // HEAD now diverges from origin/main
+	appendLine(t, h.source(relOverlay), "# and uncommitted on top") // ... and the tree is dirty
+	before := sha256File(t, h.manifest())
+
+	out, code := h.run("--check")
+	if code != 1 {
+		t.Fatalf("--check on a dirty/divergent worktree: exit %d, want 1 (guards must not run under --check)\n%s", code, out)
+	}
+	if strings.Contains(out, "guard:") {
+		t.Fatalf("--check hit a deploy guard:\n%s", out)
+	}
+	if got := sha256File(t, h.manifest()); got != before {
+		t.Fatalf("--check modified the manifest: %s -> %s", before, got)
+	}
+
+	out, code = h.run()
+	if code != 2 {
+		t.Fatalf("the write path must still refuse that worktree: exit %d, want 2\n%s", code, out)
+	}
+}
+
+// A git subcommand that fails is a refusal, not a pass: an unevaluable guard
+// must never print the same result as a satisfied one.
+func TestDeployGuardFailsClosedWhenGitSubcommandErrors(t *testing.T) {
+	h := newHarness(t)
+	binDir := t.TempDir()
+	writeExecutable(t, filepath.Join(binDir, "git"), "#!/usr/bin/env bash\necho 'fatal: simulated git failure' >&2\nexit 128\n")
+
+	out, code := h.runEnv([]string{"PATH=" + binDir + ":" + os.Getenv("PATH")})
+	if code != 2 {
+		t.Fatalf("deploy with a failing git: exit %d, want 2\n%s", code, out)
+	}
+	if !strings.Contains(out, "git failed while probing") {
+		t.Fatalf("refusal does not name the git failure:\n%s", out)
+	}
+	if _, err := os.Stat(h.target(relOMGate)); !os.IsNotExist(err) {
+		t.Fatalf("deployed despite an unevaluable guard: err=%v", err)
+	}
+}
+
+// git missing from PATH while the source tree IS a checkout: the guard cannot
+// be evaluated and the intent to guard is visible (.git present), so this
+// refuses. Same missing git without a checkout is the supported non-git case
+// and must still deploy — the two cases are one character apart on disk, so
+// they are asserted together.
+func TestDeployGuardFailsClosedWhenGitMissing(t *testing.T) {
+	t.Run("checkout", func(t *testing.T) {
+		h := newHarness(t)
+		h.initSourceRepo(t)
+
+		out, code := h.runEnv([]string{"PATH=" + binDirWithout(t, "git")})
+		if code != 2 {
+			t.Fatalf("deploy with git missing from PATH in a checkout: exit %d, want 2\n%s", code, out)
+		}
+		if !strings.Contains(out, "git is not on PATH") {
+			t.Fatalf("refusal does not name the missing tool:\n%s", out)
+		}
+	})
+	t.Run("no checkout", func(t *testing.T) {
+		h := newHarness(t)
+
+		out, code := h.runEnv([]string{"PATH=" + binDirWithout(t, "git")})
+		if code != 0 {
+			t.Fatalf("deploy with git missing from PATH and no checkout: exit %d, want 0\n%s", code, out)
+		}
+		if !strings.Contains(out, "git is not on PATH") {
+			t.Fatalf("skip was silent:\n%s", out)
+		}
+	})
+}
+
+// The deployed gate must be executable: the README's smoke test runs
+// $rig_dir/scripts/om-gate.sh directly, and the exec bit lives in the source
+// checkout's mode — which a copy out of a tarball or a 0644 fixture does not
+// carry. deploy.sh re-asserts it.
+func TestDeployDeployedGateIsExecutable(t *testing.T) {
+	h := newHarness(t)
+	if err := os.Chmod(h.source("om-gate.sh"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := h.run()
+	if code != 0 {
+		t.Fatalf("deploy: exit %d, want 0\n%s", code, out)
+	}
+	info, err := os.Stat(h.target(relOMGate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("deployed gate mode = %v, want an executable bit\n%s", info.Mode(), out)
+	}
+}
+
+// The default rubric must be stamped from origin/main's content, not from the
+// mayor/rig clone's working tree: that clone is a dev checkout, and the hash
+// recorded here is the baseline `gt mq review` asserts against afterwards, so
+// a stale or hand-edited working copy would pin the wrong contract.
+func TestDeployRubricDefaultResolvesFromOriginMain(t *testing.T) {
+	h := newHarness(t)
+	clone := filepath.Join(h.town, h.rig, "mayor", "rig")
+	if err := os.MkdirAll(clone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mainRubric := []byte(`{"rubric":["mainline"]}`)
+	if err := os.WriteFile(filepath.Join(clone, ".om.json"), mainRubric, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, clone, "init", "-q", "-b", "main")
+	gitRun(t, clone, "add", "-A")
+	gitRun(t, clone, "commit", "-q", "-m", "rubric at mainline")
+	gitRun(t, clone, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+	stale := filepath.Join(clone, ".om.json")
+	if err := os.WriteFile(stale, []byte(`{"rubric":["stale","working tree"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := h.run()
+	if code != 0 {
+		t.Fatalf("deploy: exit %d, want 0\n%s", code, out)
+	}
+	m := readManifestField(t, h.manifest())
+	if want := sha256Bytes(mainRubric); m.Rubric.SHA256 != want {
+		t.Fatalf("rubric.sha256 = %s, want the origin/main content %s (working-tree read gives %s)",
+			m.Rubric.SHA256, want, sha256File(t, stale))
+	}
+	if !strings.Contains(out, "stamping origin/main:.om.json") {
+		t.Fatalf("divergence from origin/main was not logged:\n%s", out)
+	}
+}
+
+// ... and the working-tree copy remains the fallback when there is nothing to
+// resolve from origin/main, with the weaker stamp said out loud.
+func TestDeployRubricFallsBackToWorkingTreeLogged(t *testing.T) {
+	h := newHarness(t)
+	clone := filepath.Join(h.town, h.rig, "mayor", "rig")
+	if err := os.MkdirAll(clone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rubric := filepath.Join(clone, ".om.json")
+	content := []byte(`{"rubric":["local"]}`)
+	if err := os.WriteFile(rubric, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, clone, "init", "-q", "-b", "main") // a checkout, but nothing fetched yet
+
+	out, code := h.run()
+	if code != 0 {
+		t.Fatalf("deploy: exit %d, want 0\n%s", code, out)
+	}
+	m := readManifestField(t, h.manifest())
+	if want := sha256Bytes(content); m.Rubric.SHA256 != want {
+		t.Fatalf("rubric.sha256 = %s, want the working-tree content %s", m.Rubric.SHA256, want)
+	}
+	if !strings.Contains(out, "stamping the working-tree copy") {
+		t.Fatalf("working-tree fallback was not logged:\n%s", out)
 	}
 }

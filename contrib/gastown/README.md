@@ -79,6 +79,25 @@ writing anything (exit 1 if anything is out of sync) — this is the
 "belongs in the tooling" version of the installed-vs-repo check the
 refinery used to run by hand each cycle (om-c05).
 
+**A deploy refuses to stamp a harness that isn't visibly mainline.** The
+manifest's `source_commit` is what a consumer asserts the deployed content
+against, so a stamp taken from unmerged work misdescribes which harness a
+rig is running — and that is not hypothetical: a polecat once re-stamped
+all five rigs with its own WIP commit exactly that way (2026-09-19T16:44Z,
+om-io1). A deploy run therefore exits 2 without writing anything when the
+worktree it is run *from* is a polecat worktree (any path matching
+`*/polecats/*`, git or no git), when that worktree's HEAD is not an
+ancestor of `origin/main`, or when it has uncommitted or untracked
+changes. `--check` never runs these guards: it is read-only, and stays
+safe to run from anywhere — including the worktree a deploy would refuse.
+git stays optional for stamping, as documented in the script header: a
+source tree that is not a checkout deploys as before (`source_commit`
+`"unknown"`), with the skipped guards logged rather than silent. What is
+*not* optional is a git that is broken — missing from PATH while the
+source tree does look like a checkout, or a git command that fails — which
+refuses, so an unevaluable guard never prints the same result as a passed
+one.
+
 If your rig already has a refinery directive or a `mol-refinery-patrol`
 overlay with content beyond this harness, merge this content into the
 existing files by hand instead of running `deploy.sh` over them — a rig
@@ -102,7 +121,14 @@ nudge/mail) before trusting its behavior reflects the deploy.
 Per-repo review behavior (rubric, threshold, backend, depth) lives in the
 target repo's `.om.json` — see the top-level README. This repo's own
 `.om.json` (claude backend, threshold 0.6, standard depth) is the
-dogfood configuration om is gated with.
+dogfood configuration om is gated with. `deploy.sh` stamps that file's
+sha256 into the manifest, and it reads the copy on `origin/main` in the
+rig's `mayor/rig` clone rather than the clone's working tree — the clone
+is a dev checkout, and the hash recorded here becomes the baseline a later
+review asserts against, so a stale or hand-edited working copy would pin
+the wrong contract. When there is no `origin/main` to read (fresh clone,
+git absent, a remote named otherwise) it falls back to the working-tree
+file and says so in its output.
 
 ## Verify it's active
 
