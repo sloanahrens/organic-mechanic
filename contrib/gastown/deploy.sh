@@ -16,9 +16,11 @@
 # Usage:
 #   deploy.sh --rig <name> [--town <path>] [--check] [--force] [--notify]
 #             [--om-binary <path>] [--rubric <path>]
+#   deploy.sh --all-rigs [--town <path>] [--check] [--force] [--notify]
+#             [--om-binary <path>] [--rubric <path>]
 #
 # Options:
-#   --rig <name>       rig to deploy to (required)
+#   --rig <name>       rig to deploy to (required, not compatible with --all-rigs)
 #   --town <path>      town root (default: $HOME/gt)
 #   --check            report drift only; never write anything
 #   --force            overwrite a file even if it was hand-edited since the
@@ -33,6 +35,8 @@
 #                      origin/main's copy in <rig_dir>/mayor/rig (the target
 #                      repo's clone), falling back — logged — to that clone's
 #                      working-tree file when the ref or git isn't available
+#   --all-rigs         iterate over all rigs in <town>/rigs.json; --rig is not
+#                      required when this is used
 #
 # Exit codes:
 #   0   in sync (--check) or deploy completed with nothing blocked
@@ -83,6 +87,7 @@ log() { printf 'deploy: %s\n' "$*" >&2; }
 usage_error() {
   log "usage error: $*"
   log "usage: deploy.sh --rig <name> [--town <path>] [--check] [--force] [--notify] [--om-binary <path>] [--rubric <path>]"
+  log "       deploy.sh --all-rigs [--town <path>] [--check] [--force] [--notify] [--om-binary <path>] [--rubric <path>]"
   exit 2
 }
 
@@ -93,6 +98,7 @@ force="no"
 notify="no"
 om_binary_arg=""
 rubric_arg=""
+all_rigs="no"
 
 need_value() { [ $# -ge 2 ] || usage_error "$1 needs a value"; }
 while [ $# -gt 0 ]; do
@@ -104,10 +110,20 @@ while [ $# -gt 0 ]; do
     --notify) notify="yes"; shift ;;
     --om-binary) need_value "$@"; om_binary_arg="$2"; shift 2 ;;
     --rubric) need_value "$@"; rubric_arg="$2"; shift 2 ;;
+    --all-rigs) all_rigs="yes"; shift ;;
     *) usage_error "unknown argument: $1" ;;
   esac
 done
-[ -n "$rig" ] || usage_error "--rig is required"
+
+# --all-rigs and --rig are mutually exclusive
+if [ "$all_rigs" = "yes" ] && [ -n "$rig" ]; then
+  usage_error "--rig is not compatible with --all-rigs"
+fi
+
+# When --all-rigs is not set, --rig is required
+if [ "$all_rigs" != "yes" ] && [ -z "$rig" ]; then
+  usage_error "--rig is required (or use --all-rigs)"
+fi
 
 command -v jq >/dev/null 2>&1 || { log "jq is required"; exit 2; }
 
@@ -132,11 +148,6 @@ if command -v git >/dev/null 2>&1; then
   source_commit="$(git -C "$script_dir" rev-parse HEAD 2>/dev/null || echo unknown)"
 fi
 
-rig_dir="$town/$rig"
-manifest="$rig_dir/.gastown-harness-manifest.json"
-manifest_json="{}"
-[ -f "$manifest" ] && manifest_json="$(cat "$manifest")"
-
 # --- guards (stamp/write path only — --check never reaches this) ----------
 # The three refusals and the skip/fail-closed rules are in the header. These
 # run before anything else is probed or written, so a refused run has no
@@ -149,8 +160,11 @@ guard_refuse() {
 
 # is_under <path> <dir> — true when <path> is <dir> or lives under it
 is_under() {
-  case "$1" in
-    "$2"|"$2"/*) return 0 ;;
+  local path="$1" dir="$2"
+  # Empty dir means "under nothing", so return false
+  [ -z "$dir" ] && return 1
+  case "$path" in
+    "$dir"|"$dir"/*) return 0 ;;
   esac
   return 1
 }
@@ -198,13 +212,140 @@ git_worktree_root() {
   printf '%s' "$out"
 }
 
+# check_rig_dirty <rig_dir> <guard_root> <guard_skip> — check if a rig's
+# target directory has uncommitted changes. The guard_skip is the portion
+# of the worktree to exclude from the dirty check (the rig dir being
+# deployed into, since its output shouldn't count as dirt).
+# Returns 0 if clean, 1 if dirty (or on git failure).
+#
+# When guard_root is non-empty (source IS a git worktree):
+#   - Check the worktree for uncommitted changes (the entire worktree)
+# When guard_root is empty (source is NOT a git worktree):
+#   - Check the target rig directory directly for untracked content
+check_rig_dirty() {
+  local rig_dir="$1" guard_root="$2" guard_skip="$3"
+  local guard_status guard_status_rc guard_dirty=0 guard_shown=0 guard_path
+
+  # If guard_root is empty (not a git worktree), check the target directory directly
+  if [ -z "$guard_root" ]; then
+    # Target is not inside a git worktree; check for untracked files directly
+    if [ -d "$rig_dir" ]; then
+      # Expected deployment files/dirs (skip these - they're output, not input)
+      # Also skip .git directories (git repos inside the rig may be created by tests)
+      # and mayor/ (rubric config directory)
+      local expected_files="scripts formula-overlays directives .git mayor"
+      # Also skip .om.json (rubric config file) and .gastown-harness-manifest.json (deploy output)
+      # Count non-empty directories and files (excluding manifest and expected files)
+      local count=0
+      while IFS= read -r -d '' item; do
+        # Skip the manifest file itself (it's expected output)
+        case "$item" in
+          */.gastown-harness-manifest.json) continue ;;
+          */.om.json) continue ;;
+        esac
+        # Skip .git directories and their contents (any level of nesting)
+        case "$item" in
+          */.git|*/.git/*) continue ;;
+        esac
+        # Skip expected deployment directories and their contents
+        local skip=0
+        for exp in $expected_files; do
+          case "$item" in
+            "$rig_dir/$exp"|"$rig_dir/$exp"/*) skip=1; break ;;
+          esac
+        done
+        [ "$skip" -eq 1 ] && continue
+
+        # Check if it's a directory with content or a file
+        if [ -d "$item" ]; then
+          # Only count non-empty directories
+          [ -n "$(ls -A "$item" 2>/dev/null)" ] && count=$((count + 1))
+        elif [ -f "$item" ]; then
+          count=$((count + 1))
+        fi
+      done < <(find "$rig_dir" -mindepth 1 \( -type f -o -type d \) -print0 2>/dev/null)
+      if [ "$count" -gt 0 ]; then
+        log "guard: $rig_dir has untracked content ($count items)"
+        return 1  # Dirty
+      fi
+    fi
+    return 0  # Clean (no target directory, or empty)
+  fi
+
+  # Guard root is non-empty: source IS a git worktree.
+  # Check the entire worktree for uncommitted changes.
+  # The guard_skip is the portion to exclude (the rig dir, if it's inside the worktree).
+  if [ -n "$guard_skip" ]; then
+    # Only check files NOT under guard_skip
+    guard_status="$(cd "$guard_root" && git status --porcelain --untracked-files=all 2>&1)"
+    guard_status_rc=$?
+    if [ "$guard_status_rc" -ne 0 ]; then
+      log "guards: git status failed in $guard_root (exit $guard_status_rc)"
+      return 1
+    fi
+
+    while IFS= read -r guard_line; do
+      [ -n "$guard_line" ] || continue
+      guard_path="${guard_line#???}"
+      case "$guard_path" in
+        *" -> "*) guard_path="${guard_path##* -> }" ;;
+      esac
+      case "$guard_path" in "$guard_skip"*) continue ;; esac
+      guard_dirty=$((guard_dirty + 1))
+      if [ "$guard_shown" -lt 10 ]; then
+        log "  $guard_line"
+        guard_shown=$((guard_shown + 1))
+      fi
+    done <<GUARD_STATUS
+$guard_status
+GUARD_STATUS
+  else
+    # No skip needed, check the entire worktree
+    guard_status="$(git -C "$guard_root" status --porcelain --untracked-files=all 2>&1)"
+    guard_status_rc=$?
+    if [ "$guard_status_rc" -ne 0 ]; then
+      log "guards: git status failed in $guard_root (exit $guard_status_rc)"
+      return 1
+    fi
+
+    while IFS= read -r guard_line; do
+      [ -n "$guard_line" ] || continue
+      guard_path="${guard_line#???}"
+      case "$guard_path" in
+        *" -> "*) guard_path="${guard_path##* -> }" ;;
+      esac
+      guard_dirty=$((guard_dirty + 1))
+      if [ "$guard_shown" -lt 10 ]; then
+        log "  $guard_line"
+        guard_shown=$((guard_shown + 1))
+      fi
+    done <<GUARD_STATUS
+$guard_status
+GUARD_STATUS
+  fi
+
+  if [ "$guard_dirty" -gt 0 ]; then
+    return 1  # Dirty
+  fi
+  return 0  # Clean
+}
+
+# Phase 1: Pre-flight guard checks (before any writes)
+# For --all-rigs: check all rigs; if ANY fail, refuse the whole run.
+# For single-rig: check that one rig.
+# For --check: skip guards entirely (read-only mode)
 if [ "$check_only" = "no" ]; then
+  # Guard 1: polecat worktree check (rig-independent)
   case "$script_dir" in
     */polecats/*)
       guard_refuse "refusing to deploy from a polecat worktree: resolved script dir $script_dir matches */polecats/*. A polecat worktree holds unmerged work by design and is never a valid harness source — deploy from a mainline checkout. (--check is read-only and unaffected.)"
       ;;
   esac
 
+  # Guard 2 & 3: git-based guards (rig-independent)
+  # guard_root is set when git is available and source is a checkout;
+  # otherwise it remains empty and the dirty check skips the git worktree check
+  guard_root=""
   if ! command -v git >/dev/null 2>&1; then
     if has_git_ancestor "$script_dir"; then
       guard_refuse "git is not on PATH, but $script_dir is inside a checkout (.git present) — cannot check that HEAD is an ancestor of origin/main, so refusing to stamp. Install git, or deploy from a source tree that is not a checkout."
@@ -222,7 +363,7 @@ if [ "$check_only" = "no" ]; then
         ;;
       0)
         if ! git -C "$guard_root" rev-parse --verify --quiet "origin/main^{commit}" >/dev/null 2>&1; then
-          log "guards: $guard_root has no origin/main — HEAD-ancestry and uncommitted-change guards skipped"
+          log "guards: $guard_root has no origin/main — HEAD-ancestry guard skipped"
         else
           guard_head="$(git -C "$guard_root" rev-parse HEAD 2>/dev/null)"
           git -C "$guard_root" merge-base --is-ancestor HEAD origin/main
@@ -232,55 +373,51 @@ if [ "$check_only" = "no" ]; then
           elif [ "$guard_anc_rc" -ne 0 ]; then
             guard_refuse "git merge-base --is-ancestor failed in $guard_root (exit $guard_anc_rc) — refusing to stamp an unverified source"
           fi
-
-          # Dirty check. Scope: the whole guarded worktree, minus the rig
-          # directory this run deploys INTO when that lies inside it (the
-          # three artifacts and the manifest are written under $town/$rig).
-          # Both halves of that exclusion are findings from the first attempt
-          # at this guard: counting our own output as dirt would refuse the
-          # very next no-op run, and a checkout rooted above the rig dir (a
-          # town root that is itself a repo) carries unrelated runtime state
-          # that has nothing to do with this deploy. Excluding it cannot hide
-          # unmerged SOURCE content — the deployed files come from $script_dir
-          # — so the exclusion is skipped outright in the one layout where
-          # that would stop being true (a script dir living inside the rig dir
-          # it deploys to), leaving the guard at its strictest rather than
-          # resting on the argument.
-          guard_skip=""
-          guard_rig="$(physical_path "$rig_dir")"
-          if [ "$guard_rig" != "$guard_root" ] && is_under "$guard_rig" "$guard_root" && ! is_under "$script_dir" "$guard_rig"; then
-            guard_skip="${guard_rig#"$guard_root"/}/"
-          fi
-          guard_status="$(git -C "$guard_root" status --porcelain --untracked-files=all 2>&1)"
-          guard_status_rc=$?
-          if [ "$guard_status_rc" -ne 0 ]; then
-            guard_refuse "git status failed in $guard_root (exit $guard_status_rc): $guard_status"
-          fi
-          guard_dirty=0
-          guard_shown=0
-          while IFS= read -r guard_line; do
-            [ -n "$guard_line" ] || continue
-            guard_path="${guard_line#???}"
-            case "$guard_path" in
-              *" -> "*) guard_path="${guard_path##* -> }" ;;
-            esac
-            if [ -n "$guard_skip" ]; then
-              case "$guard_path" in "$guard_skip"*) continue ;; esac
-            fi
-            guard_dirty=$((guard_dirty + 1))
-            if [ "$guard_shown" -lt 10 ]; then
-              log "  $guard_line"
-              guard_shown=$((guard_shown + 1))
-            fi
-          done <<GUARD_STATUS
-$guard_status
-GUARD_STATUS
-          if [ "$guard_dirty" -gt 0 ]; then
-            guard_refuse "refusing to stamp: $guard_root has $guard_dirty uncommitted or untracked change(s) — source_commit would not describe the bytes being deployed. Commit or stash them first."
-          fi
         fi
         ;;
     esac
+  fi
+
+  # Phase 1: Rig-dependent dirty checks
+  if [ "$all_rigs" = "yes" ]; then
+    # Read rig names from rigs.json
+    if [ ! -f "$town/rigs.json" ]; then
+      log "ERROR: --all-rigs requires $town/rigs.json"
+      exit 2
+    fi
+    rig_names=$(jq -r '.rigs[]' "$town/rigs.json" 2>/dev/null)
+    if [ -z "$rig_names" ]; then
+      log "ERROR: no rigs found in $town/rigs.json"
+      exit 2
+    fi
+
+    # Pre-flight check for each rig
+    for current_rig in $rig_names; do
+      rig_dir="$(physical_path "$town")/$current_rig"
+      # Compute guard_skip for this specific rig
+      guard_skip=""
+      if [ "$guard_root" != "$rig_dir" ] && is_under "$rig_dir" "$guard_root" && ! is_under "$script_dir" "$rig_dir"; then
+        guard_skip="${rig_dir#"$guard_root"/}/"
+      fi
+
+      if ! check_rig_dirty "$rig_dir" "$guard_root" "$guard_skip"; then
+        log "guard: $rig_dir has uncommitted or untracked changes — refusing to deploy to this rig"
+        guard_refuse "one or more rigs are dirty; aborting to preserve atomicity (no partial writes)"
+      fi
+    done
+    log "guards: all rigs passed pre-flight checks"
+  else
+    # Single rig mode
+    rig_dir="$(physical_path "$town")/$rig"
+    guard_skip=""
+    if [ "$guard_root" != "$rig_dir" ] && is_under "$rig_dir" "$guard_root" && ! is_under "$script_dir" "$rig_dir"; then
+      guard_skip="${rig_dir#"$guard_root"/}/"
+    fi
+
+    if ! check_rig_dirty "$rig_dir" "$guard_root" "$guard_skip"; then
+      log "guard: $rig_dir has uncommitted or untracked changes"
+      guard_refuse "refusing to stamp: $rig_dir has uncommitted or untracked change(s) — source_commit would not describe the bytes being deployed. Commit or stash them first."
+    fi
   fi
 fi
 
@@ -314,327 +451,282 @@ else
   om_binary_path=""
 fi
 
-rubric_path="$rubric_arg"
-rubric_hash=""
-if [ -n "$rubric_path" ]; then
-  if [ -f "$rubric_path" ]; then
-    rubric_hash="$(sha256_of "$rubric_path")"
-  else
-    log "rubric not found at $rubric_arg"
-    rubric_path=""
-  fi
-else
-  # Default: the target repo's own rubric, resolved from origin/main CONTENT
-  # rather than from the mayor/rig clone's working tree. That clone is a dev
-  # checkout — it can sit on a branch, carry hand edits, or only be staged
-  # partway toward the ref it fetched — and a rubric stamped from that state
-  # pins a baseline every later `gt mq review` asserts against. Reading
-  # origin/main:<path> out of the same clone gives the last fetched mainline
-  # content (the hm/mango/beads clones were behind main when this was
-  # written). The working-tree copy is the fallback when the ref or git itself
-  # isn't there, and it says so, so the weaker stamp is visible rather than
-  # silent.
-  rubric_path="$rig_dir/mayor/rig/.om.json"
-  rubric_clone="$rig_dir/mayor/rig"
-  if command -v git >/dev/null 2>&1 && git -C "$rubric_clone" cat-file -e "origin/main:.om.json" 2>/dev/null; then
-    rubric_hash="$(git -C "$rubric_clone" show "origin/main:.om.json" | sha256_of_stdin)"
-    if [ -f "$rubric_path" ] && [ "$(sha256_of "$rubric_path")" != "$rubric_hash" ]; then
-      log "rubric: $rubric_clone working tree differs from origin/main — stamping origin/main:.om.json"
-    fi
-  elif [ -f "$rubric_path" ]; then
-    rubric_hash="$(sha256_of "$rubric_path")"
-    log "rubric: no origin/main:.om.json in $rubric_clone — stamping the working-tree copy ($rubric_path)"
-  else
-    rubric_path=""
-  fi
-fi
-
-prior_om_binary_hash="$(printf '%s' "$manifest_json" | jq -r '.om_binary.sha256 // empty')"
-prior_rubric_hash="$(printf '%s' "$manifest_json" | jq -r '.rubric.sha256 // empty')"
-
 # Parallel indexed arrays (not associative — this script targets bash 3.2,
 # the macOS default, which has no `declare -A`).
 sources=("om-gate.sh" "formula-overlays/mol-refinery-patrol.toml" "directives/refinery.md")
 targets=("scripts/om-gate.sh" "formula-overlays/mol-refinery-patrol.toml" "directives/refinery.md")
 
-status=0
-did_force="no"
-deployed_hashes=("" "" "")
-# Tracks which targets this run actually wrote new content to (as opposed
-# to finding them already IN_SYNC, or leaving a blocked HAND_EDITED/
-# UNMANAGED file untouched). Used below to warn about the om-sn6 hazard:
-# a hash match proves the FILE on disk is current, but proves nothing
-# about what a long-running consumer has loaded into its own context.
-written=("no" "no" "no")
-# Human-readable description of who/what consumes each target as prose
-# rather than as an executable — empty string means "not applicable"
-# (om-gate.sh is invoked fresh per run, so it has no staleness window).
-consumer_descriptions=("" "prose formula overlay loaded by om/refinery at prime time" "prose directive loaded by om/refinery at prime time")
-
-# Copy src_path to target_path via write-to-temp + same-filesystem rename,
-# error-checking the mkdir, the target's writability, and the cp/mv (none of
-# these are checked by `set -u -o pipefail` alone — a read-only rig dir,
-# full disk, or immutable target must not be reported as a successful
-# deploy). A plain `cp` opens the target O_TRUNC before writing: a write
-# that fails partway (ENOSPC, EIO) or is interrupted mid-copy leaves the
-# target truncated while the manifest still holds the previous hash, so the
-# next run misclassifies it as HAND_EDITED and refuses to repair it without
-# --force (om-1r1). Writing to a temp file in the same directory and
-# renaming into place means a failed write never touches target_path — the
-# rename is the only step that can change it, and it's atomic. But rename
-# permission is governed by the containing directory, not the target's own
-# mode, so an existing-but-unwritable target must be checked explicitly
-# (om-24o #3) — otherwise a chmod-0444 target would be silently replaced by
-# a successful rename instead of surfacing the permission failure. Returns
-# non-zero on failure.
-deploy_file() {
-  local src_path="$1" target_path="$2"
-  local tmp_path="$target_path.tmp.$$"
-  mkdir -p "$(dirname "$target_path")" || return 1
-  if [ -e "$target_path" ] && [ ! -w "$target_path" ]; then
-    return 1
-  fi
-  if cp "$src_path" "$tmp_path" && mv "$tmp_path" "$target_path"; then
-    return 0
-  else
-    rm -f "$tmp_path"
-    return 1
-  fi
-}
-
-# Pre-flight: every source artifact must exist before any target is
-# touched. Checking this inside the deploy loop below let exit 2 fire
-# after earlier iterations had already copied their targets, skipping the
-# manifest write entirely and leaving those targets' manifest entries
-# stale (misclassified HAND_EDITED next time upstream changes them again —
-# the same wedge om-24o #2 exists to eliminate).
-i=0
-while [ "$i" -lt "${#sources[@]}" ]; do
-  src_path="$script_dir/${sources[$i]}"
-  if [ ! -f "$src_path" ]; then
-    log "FATAL: source artifact missing: $src_path"
+# When --all-rigs is used, iterate over all rigs from rigs.json
+# Otherwise, process the single specified rig
+if [ "$all_rigs" = "yes" ]; then
+  # Read rig names from rigs.json
+  if [ ! -f "$town/rigs.json" ]; then
+    log "ERROR: --all-rigs requires $town/rigs.json"
     exit 2
   fi
-  i=$((i + 1))
-done
+  rig_names=$(jq -r '.rigs[]' "$town/rigs.json" 2>/dev/null)
+  if [ -z "$rig_names" ]; then
+    log "ERROR: no rigs found in $town/rigs.json"
+    exit 2
+  fi
+else
+  rig_names="$rig"
+fi
 
-i=0
-while [ "$i" -lt "${#sources[@]}" ]; do
-  src="${sources[$i]}"
-  target_rel="${targets[$i]}"
-  src_path="$script_dir/$src"
-  target_path="$rig_dir/$target_rel"
+# Phase 2: Write loop - only runs if Phase 1 passed (or for --check)
+# Overall status for --all-rigs mode (max of all rig statuses)
+overall_status=0
 
-  src_hash="$(sha256_of "$src_path")"
-  manifest_hash="$(printf '%s' "$manifest_json" | jq -r --arg f "$target_rel" '.files[$f] // empty')"
-  # Default: carry the existing manifest entry forward unchanged. Only a
-  # branch below that actually writes new content to disk overrides this.
-  # A file that is blocked or fails to copy must NOT have its current
-  # on-disk hash recorded — if it's a blocked hand-edit, recording its own
-  # hash makes installed_hash == manifest_hash on the next run, so the
-  # classifier below falls through to DRIFTED and silently overwrites it
-  # (om-24o gate finding, deploy.sh:165).
-  deployed_hashes[i]="$manifest_hash"
+for current_rig in $rig_names; do
+  rig="$current_rig"
+  rig_dir="$town/$rig"
+  manifest="$rig_dir/.gastown-harness-manifest.json"
+  manifest_json="{}"
+  [ -f "$manifest" ] && manifest_json="$(cat "$manifest")"
 
-  if [ ! -f "$target_path" ]; then
-    state="MISSING"
-  else
-    installed_hash="$(sha256_of "$target_path")"
-    if [ "$installed_hash" = "$src_hash" ]; then
-      state="IN_SYNC"
-    elif [ -z "$manifest_hash" ]; then
-      # No manifest entry: we cannot tell "stale copy from the old bare-cp
-      # install steps" from "hand-merged content" apart — treat it as
-      # unmanaged and require --force rather than silently overwriting
-      # (om-24o #1).
-      state="UNMANAGED"
-    elif [ "$manifest_hash" != "$installed_hash" ]; then
-      state="HAND_EDITED"
+  # Resolve rubric path for this rig (default: the target repo's own rubric)
+  rubric_path="$rubric_arg"
+  if [ -z "$rubric_path" ]; then
+    # Default: the target repo's own rubric, resolved from origin/main CONTENT
+    # rather than from the mayor/rig clone's working tree.
+    rubric_path="$rig_dir/mayor/rig/.om.json"
+    rubric_clone="$rig_dir/mayor/rig"
+    if command -v git >/dev/null 2>&1 && git -C "$rubric_clone" cat-file -e "origin/main:.om.json" 2>/dev/null; then
+      rubric_hash="$(git -C "$rubric_clone" show "origin/main:.om.json" | sha256_of_stdin)"
+      if [ -f "$rubric_path" ] && [ "$(sha256_of "$rubric_path")" != "$rubric_hash" ]; then
+        log "rubric: $rubric_clone working tree differs from origin/main — stamping origin/main:.om.json"
+      fi
+    elif [ -f "$rubric_path" ]; then
+      rubric_hash="$(sha256_of "$rubric_path")"
+      log "rubric: no origin/main:.om.json in $rubric_clone — stamping the working-tree copy ($rubric_path)"
     else
-      state="DRIFTED"
+      rubric_path=""
+      rubric_hash=""
+    fi
+  else
+    if [ -f "$rubric_path" ]; then
+      rubric_hash="$(sha256_of "$rubric_path")"
+    else
+      log "rubric not found at $rubric_arg"
+      rubric_path=""
     fi
   fi
 
-  if [ "$check_only" = "yes" ]; then
-    log "$target_rel: $state"
-    [ "$state" = "IN_SYNC" ] || status=1
+  prior_om_binary_hash="$(printf '%s' "$manifest_json" | jq -r '.om_binary.sha256 // empty')"
+  prior_rubric_hash="$(printf '%s' "$manifest_json" | jq -r '.rubric.sha256 // empty')"
+
+  status=0
+  did_force="no"
+  deployed_hashes=("" "" "")
+  written=("no" "no" "no")
+  consumer_descriptions=("" "prose formula overlay loaded by om/refinery at prime time" "prose directive loaded by om/refinery at prime time")
+
+  # Copy src_path to target_path via write-to-temp + same-filesystem rename
+  deploy_file() {
+    local src_path="$1" target_path="$2"
+    local tmp_path="$target_path.tmp.$$"
+    mkdir -p "$(dirname "$target_path")" || return 1
+    if [ -e "$target_path" ] && [ ! -w "$target_path" ]; then
+      return 1
+    fi
+    if cp "$src_path" "$tmp_path" && mv "$tmp_path" "$target_path"; then
+      return 0
+    else
+      rm -f "$tmp_path"
+      return 1
+    fi
+  }
+
+  # Pre-flight: every source artifact must exist before any target is touched
+  i=0
+  while [ "$i" -lt "${#sources[@]}" ]; do
+    src_path="$script_dir/${sources[$i]}"
+    if [ ! -f "$src_path" ]; then
+      log "FATAL: source artifact missing: $src_path"
+      exit 2
+    fi
     i=$((i + 1))
+  done
+
+  i=0
+  while [ "$i" -lt "${#sources[@]}" ]; do
+    src="${sources[$i]}"
+    target_rel="${targets[$i]}"
+    src_path="$script_dir/$src"
+    target_path="$rig_dir/$target_rel"
+
+    src_hash="$(sha256_of "$src_path")"
+    manifest_hash="$(printf '%s' "$manifest_json" | jq -r --arg f "$target_rel" '.files[$f] // empty')"
+    deployed_hashes[i]="$manifest_hash"
+
+    if [ ! -f "$target_path" ]; then
+      state="MISSING"
+    else
+      installed_hash="$(sha256_of "$target_path")"
+      if [ "$installed_hash" = "$src_hash" ]; then
+        state="IN_SYNC"
+      elif [ -z "$manifest_hash" ]; then
+        state="UNMANAGED"
+      elif [ "$manifest_hash" != "$installed_hash" ]; then
+        state="HAND_EDITED"
+      else
+        state="DRIFTED"
+      fi
+    fi
+
+    if [ "$check_only" = "yes" ]; then
+      log "$target_rel: $state"
+      [ "$state" = "IN_SYNC" ] || status=1
+      i=$((i + 1))
+      continue
+    fi
+
+    case "$state" in
+      IN_SYNC)
+        log "$target_rel: already in sync"
+        deployed_hashes[i]="$src_hash"
+        ;;
+      HAND_EDITED|UNMANAGED)
+        if [ "$force" = "yes" ]; then
+          log "$target_rel: $state since last deploy — overwriting (--force); diff below is what gets discarded"
+          diff -u -L "a/$target_rel" -L "b/$target_rel" "$target_path" "$src_path"
+          if deploy_file "$src_path" "$target_path"; then
+            deployed_hashes[i]="$src_hash"
+            written[i]="yes"
+            did_force="yes"
+          else
+            log "$target_rel: ERROR — failed to write $target_path"
+            status=1
+          fi
+        else
+          if [ "$state" = "UNMANAGED" ]; then
+            log "$target_rel: differs from source with no deploy record — NOT overwriting (rerun with --force if this is stale content you want replaced, or hand-merge your changes into $src and rerun to record it)"
+          else
+            log "$target_rel: hand-edited since last deploy — NOT overwriting (rerun with --force to replace, or merge your edits back into $src)"
+          fi
+          status=1
+        fi
+        ;;
+      MISSING|DRIFTED)
+        if deploy_file "$src_path" "$target_path"; then
+          log "$target_rel: deployed ($state -> IN_SYNC)"
+          deployed_hashes[i]="$src_hash"
+          written[i]="yes"
+        else
+          log "$target_rel: ERROR — failed to deploy $target_path"
+          status=1
+        fi
+        ;;
+    esac
+    i=$((i + 1))
+  done
+
+  if [ "$check_only" = "yes" ]; then
+    if [ -n "$om_binary_hash$prior_om_binary_hash" ] && [ "$om_binary_hash" != "$prior_om_binary_hash" ]; then
+      log "om binary: CHANGED since last deploy${om_binary_path:+ ($om_binary_path)}"
+      status=1
+    fi
+    if [ -n "$rubric_hash$prior_rubric_hash" ] && [ "$rubric_hash" != "$prior_rubric_hash" ]; then
+      log ".om.json (rubric): CHANGED since last deploy${rubric_path:+ ($rubric_path)}"
+      status=1
+    fi
+
+    if [ "$status" -eq 0 ]; then
+      log "$rig: all artifacts in sync"
+    else
+      log "$rig: drift detected"
+    fi
+    [ "$status" -gt "$overall_status" ] && overall_status=$status
     continue
   fi
 
-  case "$state" in
-    IN_SYNC)
-      log "$target_rel: already in sync"
-      deployed_hashes[i]="$src_hash"
-      ;;
-    HAND_EDITED|UNMANAGED)
-      if [ "$force" = "yes" ]; then
-        log "$target_rel: $state since last deploy — overwriting (--force); diff below is what gets discarded"
-        diff -u -L "a/$target_rel" -L "b/$target_rel" "$target_path" "$src_path"
-        if deploy_file "$src_path" "$target_path"; then
-          deployed_hashes[i]="$src_hash"
-          written[i]="yes"
-          did_force="yes"
-        else
-          log "$target_rel: ERROR — failed to write $target_path"
-          status=1
-          # deployed_hashes[i] stays the prior manifest entry set above —
-          # the copy failed, so the file's actual on-disk content wasn't
-          # necessarily replaced; don't assert a hash for content we didn't
-          # successfully write.
-        fi
-      else
-        if [ "$state" = "UNMANAGED" ]; then
-          log "$target_rel: differs from source with no deploy record — NOT overwriting (rerun with --force if this is stale content you want replaced, or hand-merge your changes into $src and rerun to record it)"
-        else
-          log "$target_rel: hand-edited since last deploy — NOT overwriting (rerun with --force to replace, or merge your edits back into $src)"
-        fi
-        status=1
-        # deployed_hashes[i] stays the prior manifest entry set above — the
-        # file was never touched, so its manifest state (HAND_EDITED's old
-        # hash, or UNMANAGED's empty entry) must be preserved across runs.
-      fi
-      ;;
-    MISSING|DRIFTED)
-      if deploy_file "$src_path" "$target_path"; then
-        log "$target_rel: deployed ($state -> IN_SYNC)"
-        deployed_hashes[i]="$src_hash"
-        written[i]="yes"
-      else
-        log "$target_rel: ERROR — failed to deploy $target_path"
-        status=1
-        # deployed_hashes[i] stays the prior manifest entry set above — the
-        # copy failed, so don't assert a hash for content we didn't write.
-      fi
-      ;;
-  esac
-  i=$((i + 1))
-done
+  [ -f "$rig_dir/scripts/om-gate.sh" ] && chmod +x "$rig_dir/scripts/om-gate.sh"
 
-if [ "$check_only" = "yes" ]; then
-  # om_binary and rubric are stamped, never deployed — --check compares the
-  # freshly-probed current state against the last-recorded manifest entry
-  # (the "check on a clean rig with neither installed yet" case is a
-  # no-op: both sides empty, no drift to report). A normal deploy always
-  # re-stamps both to their current state, so this comparison only makes
-  # sense under --check, which never writes anything.
-  if [ -n "$om_binary_hash$prior_om_binary_hash" ] && [ "$om_binary_hash" != "$prior_om_binary_hash" ]; then
-    log "om binary: CHANGED since last deploy${om_binary_path:+ ($om_binary_path)}"
-    status=1
+  # om-sn6: notify consumers about stale content
+  i=0
+  while [ "$i" -lt "${#targets[@]}" ]; do
+    if [ "${written[$i]}" = "yes" ] && [ -n "${consumer_descriptions[$i]}" ]; then
+      log "POST-DEPLOY: ${targets[$i]} changed — this is a ${consumer_descriptions[$i]}, and it will NOT notice the change on its own. Re-read is required before its behavior reflects this deploy (a green --check afterwards only confirms the file, not the consumer)."
+    fi
+    i=$((i + 1))
+  done
+
+  # --notify: tell the refinery a harness change landed
+  changed_items=()
+  i=0
+  while [ "$i" -lt "${#targets[@]}" ]; do
+    [ "${written[$i]}" = "yes" ] && changed_items+=("${targets[$i]}")
+    i=$((i + 1))
+  done
+  if [ "$om_binary_hash" != "$prior_om_binary_hash" ] && [ -n "$om_binary_hash$prior_om_binary_hash" ]; then
+    changed_items+=("om binary")
   fi
-  if [ -n "$rubric_hash$prior_rubric_hash" ] && [ "$rubric_hash" != "$prior_rubric_hash" ]; then
-    log ".om.json (rubric): CHANGED since last deploy${rubric_path:+ ($rubric_path)}"
-    status=1
+  if [ "$rubric_hash" != "$prior_rubric_hash" ] && [ -n "$rubric_hash$prior_rubric_hash" ]; then
+    changed_items+=(".om.json (rubric)")
   fi
 
-  if [ "$status" -eq 0 ]; then
-    log "all artifacts in sync"
-  else
-    log "drift detected"
-  fi
-  exit "$status"
-fi
-
-[ -f "$rig_dir/scripts/om-gate.sh" ] && chmod +x "$rig_dir/scripts/om-gate.sh"
-
-# om-sn6: a hash match (this run, or a later --check) proves the FILE on
-# disk is current. It proves nothing about what a consumer that is a
-# long-running agent — not a re-executed process — has actually loaded
-# into its context. om-gate.sh needs no signal here: it is invoked fresh
-# on every gate run, so it can never be "in-flight" on stale content. The
-# overlay and directive are consumed as prose at `gt prime` time by
-# om/refinery, which may already be running, so a write to either one
-# opens a staleness window until that consumer re-reads.
-i=0
-while [ "$i" -lt "${#targets[@]}" ]; do
-  if [ "${written[$i]}" = "yes" ] && [ -n "${consumer_descriptions[$i]}" ]; then
-    log "POST-DEPLOY: ${targets[$i]} changed — this is a ${consumer_descriptions[$i]}, and it will NOT notice the change on its own. Re-read is required before its behavior reflects this deploy (a green --check afterwards only confirms the file, not the consumer)."
-  fi
-  i=$((i + 1))
-done
-
-# --notify: tell the refinery a harness change landed, so it re-reads the
-# overlay/directive (or restarts if mid-cycle) instead of running on stale
-# prose it already loaded at `gt prime` time (om-sn6). Only fires when
-# something actually changed this run — an empty "nothing changed" mail is
-# noise — and only ever attempts a send; a missing gt or a failed send is
-# reported and counted against the exit status, never silently dropped.
-changed_items=()
-i=0
-while [ "$i" -lt "${#targets[@]}" ]; do
-  [ "${written[$i]}" = "yes" ] && changed_items+=("${targets[$i]}")
-  i=$((i + 1))
-done
-if [ "$om_binary_hash" != "$prior_om_binary_hash" ] && [ -n "$om_binary_hash$prior_om_binary_hash" ]; then
-  changed_items+=("om binary")
-fi
-if [ "$rubric_hash" != "$prior_rubric_hash" ] && [ -n "$rubric_hash$prior_rubric_hash" ]; then
-  changed_items+=(".om.json (rubric)")
-fi
-
-notified_at=""
-if [ "$notify" = "yes" ] && [ "${#changed_items[@]}" -gt 0 ]; then
-  subject="HARNESS_CHANGED $source_commit"
-  body="Changed:
+  notified_at=""
+  if [ "$notify" = "yes" ] && [ "${#changed_items[@]}" -gt 0 ]; then
+    subject="HARNESS_CHANGED $source_commit"
+    body="Changed:
 $(printf '  - %s\n' "${changed_items[@]}")
 re-read overlay and directive before the next cycle; restart if mid-cycle"
-  if command -v gt >/dev/null 2>&1 && gt mail send "$rig/refinery" -s "$subject" -m "$body" >/dev/null 2>&1; then
-    notified_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    log "notify: mailed $rig/refinery: $subject"
+    if command -v gt >/dev/null 2>&1 && gt mail send "$rig/refinery" -s "$subject" -m "$body" >/dev/null 2>&1; then
+      notified_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      log "notify: mailed $rig/refinery: $subject"
+    else
+      log "notify: ERROR — failed to mail $rig/refinery (gt missing, or mail send failed)"
+      status=1
+    fi
+  fi
+
+  # Always (re)write the manifest
+  om_binary_path_out="$om_binary_path" om_binary_hash_out="$om_binary_hash" om_binary_version_out="$om_binary_version"
+  if [ -z "$om_binary_hash_out" ]; then
+    om_binary_path_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.path // empty')"
+    om_binary_hash_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.sha256 // empty')"
+    om_binary_version_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.version // empty')"
+  fi
+  rubric_hash_out="$rubric_hash"
+  if [ -z "$rubric_hash_out" ]; then
+    rubric_hash_out="$(printf '%s' "$manifest_json" | jq -r '.rubric.sha256 // empty')"
+  fi
+
+  tmp_manifest="$(mktemp "${TMPDIR:-/tmp}/gastown-manifest.XXXXXX")"
+  if jq -n \
+    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg commit "$source_commit" \
+    --arg f0 "${targets[0]}" --arg h0 "${deployed_hashes[0]}" \
+    --arg f1 "${targets[1]}" --arg h1 "${deployed_hashes[1]}" \
+    --arg f2 "${targets[2]}" --arg h2 "${deployed_hashes[2]}" \
+    --arg ob_path "$om_binary_path_out" --arg ob_sha "$om_binary_hash_out" --arg ob_ver "$om_binary_version_out" \
+    --arg rb_sha "$rubric_hash_out" \
+    --arg notified_at "$notified_at" \
+    --arg forced "$did_force" \
+    '{deployed_at: $ts, source_commit: $commit, files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}
+     + (if $ob_sha != "" then {om_binary: {path: $ob_path, sha256: $ob_sha, version: $ob_ver}} else {} end)
+     + (if $rb_sha != "" then {rubric: {path: ".om.json", sha256: $rb_sha}} else {} end)
+     + (if $notified_at != "" then {notified_at: $notified_at} else {} end)
+     + (if $forced == "yes" then {forced: true} else {} end)' \
+    > "$tmp_manifest" && mkdir -p "$rig_dir" && mv "$tmp_manifest" "$manifest"; then
+    if [ "$status" -eq 0 ]; then
+      log "$rig: manifest written: $manifest (source commit $source_commit)"
+    else
+      log "$rig: manifest updated to reflect actual on-disk state: $manifest — deploy incomplete (resolve blocked/failed files above, or rerun with --force)"
+    fi
   else
-    log "notify: ERROR — failed to mail $rig/refinery (gt missing, or mail send failed)"
+    log "ERROR — failed to write manifest: $manifest"
+    rm -f "$tmp_manifest"
     status=1
   fi
-fi
 
-# Always (re)write the manifest, even when this run is blocked or a copy
-# failed — deployed_hashes holds src_hash for every file this run actually
-# wrote and the prior manifest entry (unchanged) for every file it didn't.
-# A stale manifest (written only on full success) misclassifies the
-# *other*, untouched files as HAND_EDITED on the next run, wedging the
-# harness (om-24o #2). The non-zero exit code alone signals an incomplete
-# run — a blocked or failed file's own manifest entry never changes.
-# om_binary/rubric carry the prior manifest entry forward when this run
-# found nothing to stamp (om not on PATH, rubric not present) — the
-# baseline a review asserts against must not vanish just because one
-# deploy invocation happened to run somewhere that couldn't see it.
-om_binary_path_out="$om_binary_path" om_binary_hash_out="$om_binary_hash" om_binary_version_out="$om_binary_version"
-if [ -z "$om_binary_hash_out" ]; then
-  om_binary_path_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.path // empty')"
-  om_binary_hash_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.sha256 // empty')"
-  om_binary_version_out="$(printf '%s' "$manifest_json" | jq -r '.om_binary.version // empty')"
-fi
-rubric_hash_out="$rubric_hash"
-if [ -z "$rubric_hash_out" ]; then
-  rubric_hash_out="$(printf '%s' "$manifest_json" | jq -r '.rubric.sha256 // empty')"
-fi
+  [ "$status" -gt "$overall_status" ] && overall_status=$status
+done
 
-tmp_manifest="$(mktemp "${TMPDIR:-/tmp}/gastown-manifest.XXXXXX")"
-if jq -n \
-  --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --arg commit "$source_commit" \
-  --arg f0 "${targets[0]}" --arg h0 "${deployed_hashes[0]}" \
-  --arg f1 "${targets[1]}" --arg h1 "${deployed_hashes[1]}" \
-  --arg f2 "${targets[2]}" --arg h2 "${deployed_hashes[2]}" \
-  --arg ob_path "$om_binary_path_out" --arg ob_sha "$om_binary_hash_out" --arg ob_ver "$om_binary_version_out" \
-  --arg rb_sha "$rubric_hash_out" \
-  --arg notified_at "$notified_at" \
-  --arg forced "$did_force" \
-  '{deployed_at: $ts, source_commit: $commit, files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}
-   + (if $ob_sha != "" then {om_binary: {path: $ob_path, sha256: $ob_sha, version: $ob_ver}} else {} end)
-   + (if $rb_sha != "" then {rubric: {path: ".om.json", sha256: $rb_sha}} else {} end)
-   + (if $notified_at != "" then {notified_at: $notified_at} else {} end)
-   + (if $forced == "yes" then {forced: true} else {} end)' \
-  > "$tmp_manifest" && mkdir -p "$rig_dir" && mv "$tmp_manifest" "$manifest"; then
-  if [ "$status" -eq 0 ]; then
-    log "manifest written: $manifest (source commit $source_commit)"
-  else
-    log "manifest updated to reflect actual on-disk state: $manifest — deploy incomplete (resolve blocked/failed files above, or rerun with --force)"
-  fi
+# If processing multiple rigs, return the max status; otherwise return the
+# single rig's status
+if [ "$all_rigs" = "yes" ]; then
+  exit "$overall_status"
 else
-  log "ERROR — failed to write manifest: $manifest"
-  rm -f "$tmp_manifest"
-  status=1
+  exit "$status"
 fi
-
-exit "$status"
