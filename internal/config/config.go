@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
@@ -228,7 +229,13 @@ func isClaudeBackend(argv []string) bool {
 	if len(argv) == 0 {
 		return false
 	}
-	return strings.Contains(strings.ToLower(filepath.Base(argv[0])), "claude")
+	base := strings.ToLower(filepath.Base(argv[0]))
+	// Match "claude" as a word at word boundaries to avoid false positives
+	// like "non-claude-thing" while still matching "claude-deepseek-pro".
+	// The pattern requires "claude" to be preceded by start of string or
+	// a non-letter/digit, and followed by end of string or a non-letter/digit.
+	re := regexp.MustCompile(`(^|[^a-z0-9])claude([^a-z0-9]|$)`)
+	return re.MatchString(base)
 }
 
 // hasArg reports whether argv carries flag in either form the claude CLI
