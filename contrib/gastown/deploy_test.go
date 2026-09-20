@@ -1118,6 +1118,30 @@ func (h *harness) extraEnvForRun() []string {
 	return []string{"GT_RIG_OVERRIDE=" + h.rig}
 }
 
+// TestDeployAllRigsMutuallyExclusiveWithRig tests that --rig and --all-rigs
+// cannot be used together (usage error, exit 2, writes nothing)
+func TestDeployAllRigsMutuallyExclusiveWithRig(t *testing.T) {
+	town := t.TempDir()
+	h := newHarnessAt(t, t.TempDir(), town)
+	h.rig = "rig1"
+	writeRigsJson(t, town, "rig1")
+
+	out, code := h.run("--all-rigs")
+	if code != 2 {
+		t.Fatalf("deploy with both --rig and --all-rigs: exit %d, want 2\n%s", code, out)
+	}
+	if !strings.Contains(out, "usage error") {
+		t.Fatalf("usage error message not shown:\n%s", out)
+	}
+	// Verify no files were written
+	if _, err := os.Stat(filepath.Join(town, "rig1", "scripts", "om-gate.sh")); !os.IsNotExist(err) {
+		t.Fatalf("target file was deployed despite usage error")
+	}
+	if _, err := os.Stat(filepath.Join(town, "rig1", ".gastown-harness-manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("manifest was written despite usage error")
+	}
+}
+
 // TestDeployAllRigsFreshInstall tests that --all-rigs deploys to all rigs
 func TestDeployAllRigsFreshInstall(t *testing.T) {
 	town := t.TempDir()
@@ -1161,13 +1185,17 @@ func TestDeployAllRigsRefusesWhenRigDirty(t *testing.T) {
 	}
 
 	// The deploy should refuse because the rig dir is dirty
-	// Note: This test verifies the guard behavior for --all-rigs
-	// The actual guard check is against the SOURCE worktree, not target rigs
-	// For --all-rigs, we need to check each target rig for dirtiness
+	// Phase 1 guard checks target rigs for untracked content and refuses if found
 	out, code := h.runAllRigs()
 	if code != 2 {
-		t.Logf("deploy --all-rigs with dirty target: exit %d, want 2\n%s", code, out)
-		// This test may need adjustment based on actual implementation
+		t.Fatalf("deploy --all-rigs with dirty target: exit %d, want 2\n%s", code, out)
+	}
+	// Verify nothing was deployed (no manifest, no target files)
+	if _, err := os.Stat(filepath.Join(rigDir, "scripts", "om-gate.sh")); !os.IsNotExist(err) {
+		t.Fatalf("target file was deployed despite dirty directory")
+	}
+	if _, err := os.Stat(filepath.Join(rigDir, ".gastown-harness-manifest.json")); !os.IsNotExist(err) {
+		t.Fatalf("manifest was written despite dirty directory")
 	}
 }
 
@@ -1252,28 +1280,28 @@ func TestDeployAllRigsPhase1RefusesAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Record manifest state before runAllRigs
+	// Record which manifests existed before runAllRigs (rig3 has none yet)
 	manifestBefore := map[string]bool{}
 	for _, rig := range []string{"rig1", "rig2", "rig3"} {
 		manifestPath := filepath.Join(town, rig, ".gastown-harness-manifest.json")
-		manifestBefore[manifestPath] = true
+		_, err := os.Stat(manifestPath)
+		manifestBefore[manifestPath] = err == nil // true if existed before
 	}
 
 	// Phase 1 should refuse the whole run (exit 2) and write NOTHING
 	// This verifies the atomicity invariant: no partial writes
 	out, code := h1.runAllRigs()
-	t.Logf("deploy --all-rigs with one dirty rig: exit %d (want 2)\n%s", code, out)
 	if code != 2 {
-		t.Fatalf("phase 1 should have refused (exit 2), but got %d", code)
+		t.Fatalf("phase 1 should have refused (exit 2), but got %d\n%s", code, out)
 	}
 
 	// Verify no NEW manifests were written for any rig (phase 2 never ran)
 	for _, rig := range []string{"rig1", "rig2", "rig3"} {
 		manifestPath := filepath.Join(town, rig, ".gastown-harness-manifest.json")
-		// Check if manifest was modified (new file or changed timestamp)
 		_, err := os.Stat(manifestPath)
-		if err == nil && !manifestBefore[manifestPath] {
-			t.Logf("WARNING: manifest was written for %s despite phase 1 refusal", rig)
+		existedAfter := err == nil
+		if existedAfter && !manifestBefore[manifestPath] {
+			t.Fatalf("manifest was written for %s despite phase 1 refusal", rig)
 		}
 	}
 }
