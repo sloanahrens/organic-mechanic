@@ -424,14 +424,20 @@ func (cfg *Config) resolveContextFile(repoRoot string) error {
 	return nil
 }
 
-// validate checks the fully merged configuration. Backend and Rubric have no
-// flag equivalent (runReview registers neither --backend nor --rubric), so a
-// violation on those fields can only originate from a config file and is
-// always wrapped as a *FileError. Threshold, Depth, and TimeoutSeconds do
-// have flag equivalents: a violation is wrapped as a *FileError only when ov
-// left the corresponding field unset, since Default's own values are always
-// valid — an unset override means the invalid value now in effect could only
-// have come from a merged file, never from the flag.
+// validate checks the fully merged configuration. Rubric has no Overrides
+// field at all, so a rubric violation can only originate from a config file
+// and is always wrapped as a *FileError. Threshold, Depth, TimeoutSeconds,
+// and Backend do have an Overrides equivalent: a violation on any of them is
+// wrapped as a *FileError only when ov left the corresponding field unset,
+// since Default's own values are always valid — an unset override means the
+// invalid value now in effect could only have come from a merged file, never
+// from the caller.
+//
+// Backend belongs on that list even though runReview registers no --backend
+// flag today: Load is a package contract, and a caller passing
+// Overrides{Backend: []string{""}} would otherwise get back a *FileError
+// that no edit to any config file could fix — the same mislabeling this
+// distinction exists to eliminate, just reached from the other side.
 func (c *Config) validate(ov Overrides) error {
 	if !(c.Threshold >= 0 && c.Threshold <= 1) {
 		err := fmt.Errorf("config: threshold %v out of range [0.0, 1.0]", c.Threshold)
@@ -451,7 +457,11 @@ func (c *Config) validate(ov Overrides) error {
 		return err
 	}
 	if len(c.Backend) == 0 || c.Backend[0] == "" {
-		return &FileError{errors.New("config: backend command must name a program")}
+		err := errors.New("config: backend command must name a program")
+		if ov.Backend == nil {
+			return &FileError{err}
+		}
+		return err
 	}
 	if c.TimeoutSeconds <= 0 {
 		err := fmt.Errorf("config: timeout %d must be a positive number of seconds", c.TimeoutSeconds)

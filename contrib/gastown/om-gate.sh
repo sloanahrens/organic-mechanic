@@ -360,8 +360,22 @@ case "$om_exit" in
   0|1) ;;
   *)
     detail="om review exited $om_exit: $om_stderr"
+    # Anchored at the start of stderr, not a substring match. Nothing can
+    # precede the label on the config-error path: runReview parses flags,
+    # then calls config.Load, and only then does any diff or backend work
+    # run — so a config-load failure is om's first write to stderr. (Other
+    # errors reach stderr embedded INSIDE one of om's lines: gitdiff and
+    # the backend both fold subprocess stderr into the returned error
+    # rather than passing it through, and backend/extract.go's warnings
+    # only happen well after a config that loaded.)
+    # A substring match would therefore also catch a backend that crashed
+    # while reviewing a diff containing the literal phrase, mislabeling a
+    # transient infra flake as a deterministic config error. Reverting the
+    # om-j23 loosening: the prefix already matched every case in scope.
+    # Covered by TestGateRoutesConfigErrorToFailConfig and
+    # TestGateKeepsInfraErrorsOffTheConfigPath in om_gate_test.go.
     case "$om_stderr" in
-      *"om: config error:"*) fail_config "$detail" ;;
+      "om: config error:"*) fail_config "$detail" ;;
       *) fail_infra "$detail" ;;
     esac
     ;;
