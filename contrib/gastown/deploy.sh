@@ -385,7 +385,8 @@ if [ "$check_only" = "no" ]; then
       log "ERROR: --all-rigs requires $town/rigs.json"
       exit 2
     fi
-    rig_names=$(jq -r '.rigs[]' "$town/rigs.json" 2>/dev/null)
+    # Enumerate keys (not values) since real town rigs.json has .rigs as an object
+    rig_names=$(jq -r '.rigs | keys[]' "$town/rigs.json" 2>/dev/null)
     if [ -z "$rig_names" ]; then
       log "ERROR: no rigs found in $town/rigs.json"
       exit 2
@@ -464,7 +465,8 @@ if [ "$all_rigs" = "yes" ]; then
     log "ERROR: --all-rigs requires $town/rigs.json"
     exit 2
   fi
-  rig_names=$(jq -r '.rigs[]' "$town/rigs.json" 2>/dev/null)
+  # Enumerate keys (not values) since real town rigs.json has .rigs as an object
+  rig_names=$(jq -r '.rigs | keys[]' "$town/rigs.json" 2>/dev/null)
   if [ -z "$rig_names" ]; then
     log "ERROR: no rigs found in $town/rigs.json"
     exit 2
