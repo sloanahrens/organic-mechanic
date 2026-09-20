@@ -62,6 +62,17 @@ The contract:
    `score` is required, in `[0.0, 1.0]`. `verdict` is `"approve"` or
    `"request_changes"`. `severity` is `"critical"`, `"major"`, `"minor"`, or `"info"`;
    `line` is optional. An empty `findings` array is valid.
+
+   Chat-tuned CLIs do not always comply, so om reads two wrappers back instead of
+   failing them. A single markdown code fence wrapping the whole output is stripped
+   silently — nothing had to be guessed. Failing that, an output holding exactly one
+   JSON object is accepted with the prose around it ignored, and that one is reported: om
+   names the object's byte offsets on stderr and saves the output as it read it (stdout,
+   minus any fence it stripped) to `<tmpdir>/raw-stdout.txt`, whose bytes those offsets
+   index. Output with no object in it, or with more than one — a second document is not
+   hidden by sitting inside `[...]` — is still an execution error: om never picks a
+   verdict the backend did not give.
+
 4. **Exit** — the backend exits 0 on a completed review. A nonzero exit, or stdout
    that fails to parse or validate against the schema, is treated by om as an
    **execution error** (om exit code 2) — never as a verdict. Backend stderr is

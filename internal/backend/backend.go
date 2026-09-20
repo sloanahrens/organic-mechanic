@@ -2,10 +2,16 @@
 // prompt goes to its stdin, and its stdout must be a single JSON verdict
 // document. Any deviation — failed exec, nonzero exit, output that does not
 // parse or validate — is an execution error; a verdict is never invented on
-// the backend's behalf. The command is executed directly (argv, no shell),
-// so backend identity is pure configuration, with the one exception of the
-// read-only confinement check Run applies to a claude-CLI argv (om-4ne): an
-// argv that names the claude CLI without a tool allowlist is refused rather
+// the backend's behalf. The one thing a deviation is read past is prose
+// around the document, which om-5rh (a fence) and om-was (chat around the
+// object) both showed the backends producing; see extractSingleJSONObject
+// for exactly how far that tolerance reaches, and warnExtractedVerdict for
+// why it is announced rather than silent.
+//
+// The command is executed directly (argv, no shell), so backend identity
+// is pure configuration, with the one exception of the read-only
+// confinement check Run applies to a claude-CLI argv (om-4ne): an argv
+// that names the claude CLI without a tool allowlist is refused rather
 // than spawned.
 package backend
 
@@ -92,17 +98,44 @@ func Run(ctx context.Context, argv []string, prompt string, priorFindingIDs []st
 	}
 
 	out := unfence(stdout.String())
-	var res *verdict.Result
-	var err error
-	if len(priorFindingIDs) > 0 {
-		res, err = verdict.ParseWithPriorFindings([]byte(out), priorFindingIDs)
-	} else {
-		res, err = verdict.Parse([]byte(out))
-	}
+	res, err := parseVerdict(out, priorFindingIDs)
 	if err != nil {
-		return nil, fmt.Errorf("backend: %s: malformed output: %w", argv[0], err)
+		// Parse rejected the output as written. Before reporting that,
+		// offer it the one reading om-was shows the backends actually
+		// mean: the requested document wrapped in prose. Extraction is
+		// attempted only here, on the way to a failure, so a backend
+		// that answers with bare JSON keeps its current path — and the
+		// one that does not is reported rather than quietly accommodated.
+		obj, offsets, ok := extractSingleJSONObject([]byte(out))
+		if !ok {
+			// No document in there, or more than one: the output as
+			// written is all om has to report on.
+			return nil, fmt.Errorf("backend: %s: malformed output: %w", argv[0], err)
+		}
+		extracted, xerr := parseVerdict(string(obj), priorFindingIDs)
+		if xerr == nil {
+			warnExtractedVerdict([]byte(out), offsets)
+			return extracted, nil
+		}
+		// There is exactly one object, and the object is what failed —
+		// a narrower thing to report than the parse error from the outer
+		// output, which for a prose wrapper is only ever "invalid
+		// character … looking for beginning of value". That message was
+		// most of what om-was cost the operator; say where om looked and
+		// what it found there instead.
+		return nil, fmt.Errorf("backend: %s: malformed output: object at bytes [%d,%d): %w", argv[0], offsets[0], offsets[1], xerr)
 	}
 	return res, nil
+}
+
+// parseVerdict reads out under whichever contract the caller asked for:
+// with prior finding ids the response must also classify them, without
+// them Parse is the whole contract.
+func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error) {
+	if len(priorFindingIDs) > 0 {
+		return verdict.ParseWithPriorFindings([]byte(out), priorFindingIDs)
+	}
+	return verdict.Parse([]byte(out))
 }
 
 // guardedEnv returns env with cmuxHooksDisabledEnv forced to "1" and any
@@ -178,11 +211,13 @@ func stderrTail(s string) string {
 // which is the requested document wearing a wrapper, not a different
 // document. Only that exact shape is unwrapped: the first line must be a
 // fence with at most a language tag, and the last non-blank line must be a
-// bare closing fence. Prose before the fence, text after it, or an
-// unterminated fence leaves the output untouched so Parse still rejects it
-// as malformed — the "trailing-junk" contract is deliberately preserved,
-// because a backend that talks around its verdict is not one whose
-// verdict should be trusted by default.
+// bare closing fence. Anything else — prose before the fence, text after
+// it, an unterminated fence — leaves the output untouched, so what the
+// caller sees is still the backend's own bytes. Those cases are no longer
+// automatically malformed: Run's extraction step (om-was) reads a fenced
+// document back out of prose it is sitting inside, warning as it does so.
+// unfence still unwraps the fence alone, because that is the shape where
+// nothing has to be guessed.
 func unfence(out string) string {
 	trimmed := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
 	if !strings.HasPrefix(trimmed, "```") {

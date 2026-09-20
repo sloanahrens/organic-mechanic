@@ -170,6 +170,8 @@ no code fences. Schema:
 }
 
 An empty findings array is valid for a clean change.
+
+Output only the JSON object. No prose before or after it.
 `)
 	return b.String()
 }
