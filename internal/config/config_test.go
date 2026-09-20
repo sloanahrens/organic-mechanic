@@ -323,6 +323,10 @@ func TestClaudeBackendUnconfined(t *testing.T) {
 		{"allowlist present", []string{"claude", "-p", "--tools", "Read,Grep,Glob"}, false},
 		{"allowlist present in --flag=value form", []string{"claude", "-p", "--tools=Read"}, false},
 		{"non-claude backend", []string{"ollama", "run", "llama3"}, false},
+		{"non-claude-thing should not match", []string{"non-claude-thing"}, false},
+		{"pre-claude should not match", []string{"pre-claude"}, false},
+		{"deepseek-claude should match", []string{"deepseek-claude"}, true},
+		{"my-claude-wrapper should match", []string{"my-claude-wrapper"}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
