@@ -58,6 +58,13 @@
 #     3. the worktree has uncommitted or untracked changes, so the bytes
 #        being deployed are not the ones source_commit names.
 #
+#   A checkout with no origin/main ref yet (a fresh clone before its first
+#   fetch, or a remote named otherwise) skips 2 and only 2: 3 reads the
+#   worktree, not any ref, so uncommitted work is refused with or without a
+#   remote-tracking branch. Nesting 3 under the ref check once made the one
+#   state where ancestry cannot run (no origin/main) a free pass for a dirty
+#   worktree (om-648).
+#
 #   "The worktree" is the git worktree containing this script — the one both
 #   the deployed content and the stamped commit come from. It is not $town/$rig:
 #   a rig root is typically not a checkout at all, and its content is output.
