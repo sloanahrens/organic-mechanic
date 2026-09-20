@@ -39,6 +39,6 @@ deploy:
 	echo "Installing om binary..."; \
 	go install ./cmd/om; \
 	echo "Deploying and re-stamping all rigs..."; \
-	$$DEPLOY_SH --all-rigs --rubric "$$(pwd)/mayor/rig/.om.json" --notify --town "$(TOWN)"; \
+	$$DEPLOY_SH --all-rigs --notify --town "$(TOWN)"; \
 	echo "Re-checking manifest status..."; \
 	$$DEPLOY_SH --check --all-rigs --town "$(TOWN)"

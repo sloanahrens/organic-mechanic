@@ -1077,9 +1077,15 @@ func TestDeployRubricFallsBackToWorkingTreeLogged(t *testing.T) {
 // --- --all-rigs mode tests (om-0qk) ---------------------------------------
 
 // writeRigsJson creates a rigs.json with the given rig names
+// Uses object shape {"rigs": {"rig1": {}, "rig2": {}}} to match real town format
 func writeRigsJson(t *testing.T, town string, rigs ...string) {
 	t.Helper()
-	data := map[string][]string{"rigs": rigs}
+	// Create object with empty config for each rig (matches real town format)
+	rigsObj := make(map[string]interface{})
+	for _, rig := range rigs {
+		rigsObj[rig] = map[string]interface{}{}
+	}
+	data := map[string]interface{}{"rigs": rigsObj}
 	jsonData, err := json.Marshal(data)
 	if err != nil {
 		t.Fatal(err)
