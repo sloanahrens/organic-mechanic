@@ -800,6 +800,21 @@ func TestFileErrorClassification(t *testing.T) {
 			t.Fatalf("Load() error = %v, want a *FileError", err)
 		}
 	})
+	// The flag-side half of this case is "flag-triggered validation
+	// failure is not a FileError" further up, and cli.go's failConfig doc
+	// comment names --timeout 0 as the example. Both halves matter: the
+	// labeling contract is file-sourced vs caller-sourced, not validation
+	// vs parse, so a zero timeout from the file must be a FileError while
+	// a zero --timeout must not be.
+	t.Run("file-only zero timeout is a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"timeout": 0}`)
+		_, err := Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want a *FileError", err)
+		}
+	})
 	t.Run("empty backend from file is a FileError", func(t *testing.T) {
 		repoRoot := t.TempDir()
 		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"backend": []}`)
@@ -835,6 +850,37 @@ func TestFileErrorClassification(t *testing.T) {
 		var fileErr *FileError
 		if errors.As(err, &fileErr) {
 			t.Fatalf("Load() error = %v, want it NOT to be a *FileError (no file involved)", err)
+		}
+	})
+	// Backend has no --backend flag today, but Overrides carries the field
+	// and Load applies it, so an empty value supplied by a caller is
+	// caller-sourced, not file-sourced. Labeling it a FileError would hand
+	// a gate a CLOSED verdict on a value no config file edit can fix —
+	// exactly the mislabeling om-j23 set out to remove.
+	t.Run("empty backend from an override is not a FileError", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		_, err := Load(repoRoot, Overrides{Backend: []string{""}})
+		var fileErr *FileError
+		if errors.As(err, &fileErr) {
+			t.Fatalf("Load() error = %v, want it NOT to be a *FileError (caller-supplied, no file involved)", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "backend command must name a program") {
+			t.Fatalf("Load() error = %v, want it to name the empty backend", err)
+		}
+	})
+	// The other direction: Overrides.Backend replaces the file's value
+	// wholesale, so a real override rescues a repo whose file was empty.
+	// That is the payoff of guarding on the override — the caller's value
+	// is authoritative, so it can both break and fix the field.
+	t.Run("a real backend override rescues an empty file value", func(t *testing.T) {
+		repoRoot := t.TempDir()
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"backend": []}`)
+		cfg, err := Load(repoRoot, Overrides{Backend: []string{"om-stub"}})
+		if err != nil {
+			t.Fatalf("Load() error = %v, want the override to rescue the empty file value", err)
+		}
+		if len(cfg.Backend) != 1 || cfg.Backend[0] != "om-stub" {
+			t.Fatalf("cfg.Backend = %v, want [om-stub]", cfg.Backend)
 		}
 	})
 }

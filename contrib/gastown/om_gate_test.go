@@ -12,6 +12,12 @@
 // comment — the two attack shapes from om-vmu (a well-formed foreign bead
 // id, and a leading-dash id) must both result in the mirror being skipped,
 // with the rejection logged and escalated rather than silent.
+//
+// A second group (om-v12) drives the exit-2 path instead: which of
+// fail_config and fail_infra an execution error lands in. The two exit
+// identically, so the observable difference is the "config error" comment
+// fail_config routes — and the classification had no coverage until two
+// fail-open defects had already shipped through it.
 package gastown
 
 import (
@@ -21,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -127,6 +134,15 @@ esac
 // (empty), so a test can assert omission as well as forwarding.
 const fakeOMScript = `#!/usr/bin/env bash
 set -eu
+# Failure injection (om-v12): with FAKE_OM_FAIL_STDERR set, emit exactly that
+# on stderr and exit FAKE_OM_FAIL_EXIT (default 2) instead of writing a
+# verdict — enough to drive om-gate.sh's exit-2 classification arms without
+# a real config problem. Set at the very top so the failure precedes any
+# --out handling, matching a real om that dies before producing a verdict.
+if [ -n "${FAKE_OM_FAIL_STDERR:-}" ]; then
+  printf '%s\n' "$FAKE_OM_FAIL_STDERR" >&2
+  exit "${FAKE_OM_FAIL_EXIT:-2}"
+fi
 out=""
 prior=""
 timeout=""
@@ -283,6 +299,17 @@ func (h *gateHarness) runWithGuardEnv(mrID, shimDir, envLog string) (stdout, std
 		}
 	}
 	return outBuf.String(), errBuf.String(), code
+}
+
+// runWithOMStderr drives om-gate.sh with a fake om that exits `exit` and
+// writes exactly omStderr to its stderr, for exercising the gate's exit-2
+// classification arms (config error vs infra).
+func (h *gateHarness) runWithOMStderr(mrID, omStderr string, exit int) (stdout, stderr string, exitCode int) {
+	h.t.Helper()
+	return h.runWith(mrID, nil, []string{
+		"FAKE_OM_FAIL_STDERR=" + omStderr,
+		"FAKE_OM_FAIL_EXIT=" + strconv.Itoa(exit),
+	})
 }
 
 func readLines(t *testing.T, path string) []string {
@@ -647,6 +674,90 @@ func TestGateExportsCmuxGuard(t *testing.T) {
 	}
 	if strings.Contains(env, shimDir) {
 		t.Fatalf("cmux shim directory %q was not stripped from om's PATH; fake-om saw:\n%s", shimDir, env)
+	}
+}
+
+// TestGateRoutesConfigErrorToFailConfig is the regression test the
+// om-wisp-6fj rejection demanded: the exit-2 config-error arm was the one
+// classification in om-gate.sh with no coverage at all, and two fail-open
+// defects shipped through it behind a green suite — first a matcher
+// anchored so tightly it could not match its own producer, then the
+// loosening that replaced it, which was a substring match wide enough to
+// catch the phrase embedded inside a backend's error message.
+//
+// A misroute is not cosmetic. fail_infra and fail_config both exit 2, so
+// the exit code cannot distinguish them; what differs is that only
+// fail_config routes the dedicated "config error" comment onto the MR
+// bead. That routing is the whole point of the split (om-cix): a
+// deterministic, file-sourced failure must never read like a transient
+// infra flake in the durable record.
+func TestGateRoutesConfigErrorToFailConfig(t *testing.T) {
+	h := newGateHarness(t, map[string]any{
+		"mr-cfg": map[string]any{"description": "", "comments": []map[string]any{}},
+	})
+
+	// The literal shape internal/cli/cli.go failConfig writes, space after
+	// the colon included: fmt.Fprintln(stderr, "om: config error:", err).
+	_, stderr, code := h.runWithOMStderr("mr-cfg",
+		`om: config error: config: parse .om.json: json: unknown field "treshold"`, 2)
+
+	if code != 2 {
+		t.Fatalf("gate exit = %d, want 2 (fail closed either way)\nstderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "om-gate: config error:") {
+		t.Errorf("stderr should carry fail_config's log line, got:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "config errors always fail closed") {
+		t.Errorf("stderr should confirm the config-error arm ran, got:\n%s", stderr)
+	}
+	if strings.Contains(stderr, "om-gate: execution error:") {
+		t.Errorf("config error was routed to fail_infra instead; stderr:\n%s", stderr)
+	}
+	if added := readLines(t, h.addLog); !slices.Contains(added, "mr-cfg") {
+		t.Errorf("config-error comment was not routed to the MR bead; add.log:\n%v\nstderr:\n%s", added, stderr)
+	}
+}
+
+// TestGateKeepsInfraErrorsOffTheConfigPath is the negative control for the
+// test above. Both arms exit 2, so the exit code alone cannot tell them
+// apart; the discriminators asserted here are fail_config's own log line
+// and the comment it routes, neither of which an infra failure may emit.
+func TestGateKeepsInfraErrorsOffTheConfigPath(t *testing.T) {
+	cases := map[string]string{
+		// An ordinary transient failure: a backend that exited non-zero.
+		"backend flake": "om: execution error: backend exited 1: connection reset by peer",
+		// The misclassification the om-j23 loosening admitted. A backend
+		// error can EMBED the config-error phrase — a backend reviewing a
+		// diff of om's own gate tests prints it verbatim — so the label is
+		// only a contract at the START of stderr. Anchoring the matcher is
+		// what keeps this routed to fail_infra.
+		"backend error quoting the phrase": `om: execution error: backend exited 1: om: config error: config: parse .om.json: json: unknown field "treshold"`,
+		// A leading byte ahead of the label is not a config error either:
+		// om's failConfig is the first and only writer on that path.
+		"label not at the start of stderr": `warning: backend slow
+om: config error: config: parse .om.json: json: unknown field "treshold"`,
+	}
+	for name, omStderr := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newGateHarness(t, map[string]any{
+				"mr-infra": map[string]any{"description": "", "comments": []map[string]any{}},
+			})
+
+			_, stderr, code := h.runWithOMStderr("mr-infra", omStderr, 2)
+
+			if code != 2 {
+				t.Fatalf("gate exit = %d, want 2 (fail closed)\nstderr:\n%s", code, stderr)
+			}
+			if !strings.Contains(stderr, "om-gate: execution error:") {
+				t.Errorf("stderr should carry fail_infra's log line, got:\n%s", stderr)
+			}
+			if strings.Contains(stderr, "om-gate: config error:") {
+				t.Errorf("non-config error was mislabeled a config error; stderr:\n%s", stderr)
+			}
+			if added := readLines(t, h.addLog); len(added) != 0 {
+				t.Errorf("a non-config error must not route a config-error comment; add.log:\n%v", added)
+			}
+		})
 	}
 }
 

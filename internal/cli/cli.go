@@ -270,20 +270,24 @@ func fail(stderr io.Writer, err error) int {
 }
 
 // failConfig reports a *config.FileError — an unreadable or malformed
-// config file, an unknown field, a conflicting field combination — under
-// its own "config error" wording, distinct from fail's generic "execution
-// error". Both still exit 2: this is not a new verdict, only a louder
-// label on an existing one. The distinction matters to a gate consumer
-// (contrib/gastown/om-gate.sh) because the two failure classes call for
-// opposite default handling. A config file error is deterministic — the
-// same repo, at the same commit, fails the same way on every run until a
-// human fixes the file — so a gate must never silently fail open on it:
-// doing so is how two merges once landed with editorial review silently
-// disabled (om-cix). Other exit-2 causes — a hung backend, a missing
-// tool, but also a post-merge validation failure like --timeout 0, which
-// can equally stem from a one-off bad flag rather than the file — are
-// left to fail's generic wording, where fail-open remains the documented
-// default (docs/spec.md story 15).
+// config file, an unknown field, a conflicting field combination, or an
+// out-of-range value merged from a file — under its own "config error"
+// wording, distinct from fail's generic "execution error". Both still
+// exit 2 and both still fail closed (om-yed: there is no fail-open mode),
+// so this is not a new verdict, only a louder and more durable label on
+// an existing one. The distinction matters to a gate consumer
+// (contrib/gastown/om-gate.sh) because a config file error is
+// deterministic — the same repo, at the same commit, fails the same way
+// on every run until a human fixes the file — and so is worth routing as
+// its own comment on the MR bead rather than left to read like a transient
+// backend flake. Getting this wrong is how two merges once landed with
+// editorial review silently disabled (om-cix).
+//
+// The boundary is file-sourced vs caller-sourced, not validation vs parse:
+// a flag-triggered validation failure such as --timeout 0 is NOT a config
+// error and keeps fail's generic wording, because it can equally stem from
+// a one-off bad flag rather than the file. config.validate draws that line
+// per field — see its own doc comment.
 // config.Load's own error already names the offending file and field
 // (e.g. `config: parse .om.json: json: unknown field "description"`);
 // this wrapper only adds the label a gate can match on.

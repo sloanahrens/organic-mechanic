@@ -71,9 +71,12 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   queue is the accepted tradeoff over an unreviewed merge. This is the fail-open/
   fail-closed boundary of story 15. Exit 2 carries an "execution error" or "config error"
   label on stderr (same exit code, distinct wording) so a gate can tell a transient infra
-  flake apart from a malformed `.om.json`/user config, even though both now fail closed
-  identically: `contrib/gastown/om-gate.sh` uses the label to route a dedicated
-  config-error comment to the MR bead.
+  flake apart from a file-sourced `.om.json`/user config failure — a parse error, an
+  unknown field, or an out-of-range value merged from the file — even though both now fail
+  closed identically: `contrib/gastown/om-gate.sh` uses the label to route a dedicated
+  config-error comment to the MR bead. The boundary is file-sourced vs caller-sourced, not
+  validation vs parse: a value rejected because a *flag* is out of range keeps the generic
+  "execution error" wording.
 - **Reviewer backend**: a configured exec-able command — prompt in, structured response
   out. Default backend: the claude CLI. The backend contract is documented so any local
   model behind any CLI is one config entry (agent-agnostic per the map). No backend

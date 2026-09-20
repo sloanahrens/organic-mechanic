@@ -332,6 +332,34 @@ func TestConfigError(t *testing.T) {
 	}
 }
 
+// TestConfigErrorFromOutOfRangeValue is TestConfigError's sibling for the
+// OTHER way a repo file fails: not an unknown field, but a value that
+// parses fine and is out of range. om-j23 widened the "config error" label
+// to cover it, and the distinction is load-bearing end-to-end — the label
+// is what sends a gate down fail_config instead of fail_infra
+// (contrib/gastown/om-gate.sh). This pins it at the real CLI seam, so a
+// refactor of the FileError dispatch in runReview cannot silently revert
+// the widening without failing here.
+func TestConfigErrorFromOutOfRangeValue(t *testing.T) {
+	dir := initRepo(t, "good", map[string]any{"threshold": 1.5})
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+	if res.exit != 2 {
+		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "config error") {
+		t.Errorf("stderr should say \"config error\", got:\n%s", res.stderr)
+	}
+	if strings.Contains(res.stderr, "execution error") {
+		t.Errorf("stderr should not say \"execution error\" for a file-sourced out-of-range value, got:\n%s", res.stderr)
+	}
+	if !strings.Contains(res.stderr, "threshold 1.5 out of range") {
+		t.Errorf("stderr should name the offending value and its range, got:\n%s", res.stderr)
+	}
+	if res.stdout != "" {
+		t.Errorf("stdout should be empty on config error, got:\n%s", res.stdout)
+	}
+}
+
 // TestThresholdFromConfig: the verdict is derived from score and the
 // configured threshold — the backend's own verdict claim does not bind.
 // The stub scores 0.85 and claims approve; threshold 0.9 rejects it.
