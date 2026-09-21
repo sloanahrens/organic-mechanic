@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -182,6 +183,38 @@ func main() {
 			"score":    0.9,
 			"verdict":  "approve",
 			"summary":  fmt.Sprintf("%v", os.Args[1:]),
+			"findings": []any{},
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub: marshal:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(out))
+	case "read":
+		// Reads the repo-relative path named as the second argument out of
+		// its own working directory and reports where it ran and what it
+		// found — the reviewer CLI's Read tool, reduced to its essentials.
+		// A backend rooted in the wrong tree reads the wrong file, or
+		// reports a path that exists as missing (om-bw2).
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "stub: read requires a path")
+			os.Exit(2)
+		}
+		wd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub: getwd:", err)
+			os.Exit(1)
+		}
+		result := ""
+		if data, err := os.ReadFile(os.Args[2]); err != nil {
+			result = "read error: " + err.Error()
+		} else {
+			result = "read " + strings.TrimSpace(string(data))
+		}
+		out, err := json.Marshal(map[string]any{
+			"score":    0.9,
+			"verdict":  "approve",
+			"summary":  fmt.Sprintf("cwd=%s %s", wd, result),
 			"findings": []any{},
 		})
 		if err != nil {

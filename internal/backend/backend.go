@@ -9,10 +9,12 @@
 // why it is announced rather than silent.
 //
 // The command is executed directly (argv, no shell), so backend identity
-// is pure configuration, with the one exception of the read-only
-// confinement check Run applies to a claude-CLI argv (om-4ne): an argv
-// that names the claude CLI without a tool allowlist is refused rather
-// than spawned.
+// is pure configuration, with the two exceptions Run enforces against the
+// argv's own silence: a claude-CLI argv carrying no tool allowlist is
+// refused rather than spawned (om-4ne), and a run naming no working
+// directory is refused rather than inheriting om's own cwd (om-bw2) —
+// neither property is expressible in the argv, and both are unsafe to
+// leave to whatever the caller's environment happens to hold.
 package backend
 
 import (
@@ -43,16 +45,34 @@ const (
 	cmuxShimMarker       = "cmux-cli-shims"
 )
 
-// Run executes the backend argv, writes prompt to its stdin, and parses
-// its stdout as a verdict document. When priorFindingIDs is non-empty (the
-// caller supplied --prior-findings with at least one entry), a response
-// that omits prior_findings, or that does not classify exactly those ids,
-// is treated as malformed output — the classification the prompt asked
-// for is not optional once requested. An empty priorFindingIDs behaves
-// like Parse: nothing was asked, so nothing is required.
-func Run(ctx context.Context, argv []string, prompt string, priorFindingIDs []string) (*verdict.Result, error) {
+// Run executes the backend argv in dir, writes prompt to its stdin, and
+// parses its stdout as a verdict document. When priorFindingIDs is
+// non-empty (the caller supplied --prior-findings with at least one
+// entry), a response that omits prior_findings, or that does not classify
+// exactly those ids, is treated as malformed output — the classification
+// the prompt asked for is not optional once requested. An empty
+// priorFindingIDs behaves like Parse: nothing was asked, so nothing is
+// required.
+//
+// dir is the checkout under review, and the backend process is rooted
+// there. That argument is load-bearing for any reviewer that reads files:
+// the claude CLI's Read/Grep/Glob resolve a repo-relative path against the
+// process's cwd, so a reviewer left in om's own cwd reads a different tree
+// and reports what it cannot find there as absent — the confident false
+// "not a method of this type, absent from the entire repo" findings om-bw2
+// was filed for, produced by a review whose diff (fetched with git -C) was
+// correct down to the line number. Nothing about the argv can express this:
+// the spawn's cwd is inherited from om unless it is set here. An empty dir
+// is refused rather than treated as "inherit" for the same reason
+// ClaudeBackendUnconfined is refused below — inheriting om's cwd is the
+// defect, not a default, and a caller that forgets the argument should
+// learn it from an error rather than from a review of the wrong repo.
+func Run(ctx context.Context, argv []string, dir string, prompt string, priorFindingIDs []string) (*verdict.Result, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return nil, errors.New("backend: command must name a program")
+	}
+	if dir == "" {
+		return nil, errors.New("backend: working directory must name the checkout under review: a reviewer rooted in om's own cwd reads the wrong tree and reports its own blind spots as findings (om-bw2)")
 	}
 	// A claude-CLI backend with no tool allowlist reviews the untrusted
 	// checkout with whatever tools its CLI grants by default — the state
@@ -68,6 +88,7 @@ func Run(ctx context.Context, argv []string, prompt string, priorFindingIDs []st
 			argv[0])
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.Env = guardedEnv(os.Environ())
 	var stdout, stderr strings.Builder

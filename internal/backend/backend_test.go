@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 
 func TestRunGood(t *testing.T) {
 	prompt := "review this diff please\n"
-	res, err := Run(context.Background(), []string{stubPath, "good"}, prompt, nil)
+	res, err := Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), prompt, nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestRunGood(t *testing.T) {
 func TestRunFenced(t *testing.T) {
 	for _, mode := range []string{"fenced", "fenced-bare"} {
 		t.Run(mode, func(t *testing.T) {
-			res, err := Run(context.Background(), []string{stubPath, mode}, "prompt", nil)
+			res, err := Run(context.Background(), []string{stubPath, mode}, t.TempDir(), "prompt", nil)
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
@@ -201,7 +201,7 @@ func TestRunExtractsVerdictFromProse(t *testing.T) {
 			var res *verdict.Result
 			var err error
 			stderr := captureStderr(t, func() {
-				res, err = Run(context.Background(), []string{stubPath, tc.mode}, "prompt", nil)
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
 			})
 			if err != nil {
 				t.Fatalf("Run: %v", err)
@@ -247,7 +247,7 @@ func TestRunReportsWhyTheExtractedObjectFailed(t *testing.T) {
 
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = Run(context.Background(), []string{stubPath, "preamble-bad-object"}, "prompt", nil)
+		_, err = Run(context.Background(), []string{stubPath, "preamble-bad-object"}, t.TempDir(), "prompt", nil)
 	})
 	if err == nil {
 		t.Fatal("Run: want the invalid object reported, got nil")
@@ -280,7 +280,7 @@ func TestRunBareVerdictIsNotWarned(t *testing.T) {
 
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = Run(context.Background(), []string{stubPath, "good"}, "prompt", nil)
+		_, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", nil)
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -304,7 +304,7 @@ func TestRunMalformedOutputIsNotPersisted(t *testing.T) {
 	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	stderr := captureStderr(t, func() {
-		if _, err := Run(context.Background(), []string{stubPath, "malformed"}, "prompt", nil); err == nil {
+		if _, err := Run(context.Background(), []string{stubPath, "malformed"}, t.TempDir(), "prompt", nil); err == nil {
 			t.Error("Run: want a malformed-output error, got nil")
 		}
 	})
@@ -338,7 +338,7 @@ func TestRunPersistedRawStdoutDoesNotFollowSymlinks(t *testing.T) {
 	var res *verdict.Result
 	var err error
 	stderr := captureStderr(t, func() {
-		res, err = Run(context.Background(), []string{stubPath, "preamble"}, "prompt", nil)
+		res, err = Run(context.Background(), []string{stubPath, "preamble"}, t.TempDir(), "prompt", nil)
 	})
 	if err != nil || res == nil {
 		t.Fatalf("Run = %+v, %v; want the verdict extracted from prose", res, err)
@@ -396,10 +396,10 @@ func parseExtractionWarning(t *testing.T, stderr string) (first, last int, ok bo
 // asked for classification, but the same response is fine when it didn't.
 func TestRunRequiresPriorFindings(t *testing.T) {
 	priorIDs := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
-	if _, err := Run(context.Background(), []string{stubPath, "good"}, "prompt", priorIDs); err == nil || !strings.Contains(err.Error(), "prior_findings") {
+	if _, err := Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", priorIDs); err == nil || !strings.Contains(err.Error(), "prior_findings") {
 		t.Fatalf("Run with priorFindingIDs set on a response without it: err = %v, want error mentioning prior_findings", err)
 	}
-	res, err := Run(context.Background(), []string{stubPath, "prior-findings"}, "prompt", priorIDs)
+	res, err := Run(context.Background(), []string{stubPath, "prior-findings"}, t.TempDir(), "prompt", priorIDs)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -433,7 +433,7 @@ func TestRunBadOutput(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
-			res, err := Run(context.Background(), []string{stubPath, tc.mode}, "prompt", nil)
+			res, err := Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
 			if res != nil {
 				t.Errorf("got verdict %+v from %s output, want none", res, tc.mode)
 			}
@@ -445,7 +445,7 @@ func TestRunBadOutput(t *testing.T) {
 }
 
 func TestRunBackendFailure(t *testing.T) {
-	res, err := Run(context.Background(), []string{stubPath, "fail"}, "prompt", nil)
+	res, err := Run(context.Background(), []string{stubPath, "fail"}, t.TempDir(), "prompt", nil)
 	if res != nil {
 		t.Errorf("got verdict %+v from failing backend, want none", res)
 	}
@@ -458,10 +458,10 @@ func TestRunBackendFailure(t *testing.T) {
 }
 
 func TestRunExecErrors(t *testing.T) {
-	if _, err := Run(context.Background(), nil, "prompt", nil); err == nil || !strings.Contains(err.Error(), "must name a program") {
+	if _, err := Run(context.Background(), nil, t.TempDir(), "prompt", nil); err == nil || !strings.Contains(err.Error(), "must name a program") {
 		t.Errorf("empty argv error = %v", err)
 	}
-	if _, err := Run(context.Background(), []string{"/nonexistent/om-backend"}, "prompt", nil); err == nil {
+	if _, err := Run(context.Background(), []string{"/nonexistent/om-backend"}, t.TempDir(), "prompt", nil); err == nil {
 		t.Error("nonexistent program: want error, got nil")
 	}
 }
@@ -479,7 +479,7 @@ func TestRunRefusesUnconfinedClaudeBackend(t *testing.T) {
 		{"/nonexistent/claude-deepseek-pro", "-p"},
 		{"claude", "-p"},
 	} {
-		res, err := Run(context.Background(), argv, "prompt", nil)
+		res, err := Run(context.Background(), argv, t.TempDir(), "prompt", nil)
 		if res != nil {
 			t.Errorf("Run(%v) = %+v, want no verdict", argv, res)
 		}
@@ -489,6 +489,66 @@ func TestRunRefusesUnconfinedClaudeBackend(t *testing.T) {
 	}
 }
 
+// TestRunRootsBackendInDir pins om-bw2 at the spawn: the reviewer runs in
+// the directory the caller named, not in om's own cwd. The stub reads a
+// relative path out of its own working directory — the reviewer CLI's Read
+// tool in miniature — and two directories hold the same filename with
+// different contents, so a run rooted anywhere but dir reads the wrong one.
+// The reported cwd is asserted too, since that is what a reviewer tool would
+// resolve every path in the diff against.
+func TestRunRootsBackendInDir(t *testing.T) {
+	dir := t.TempDir()
+	other := t.TempDir()
+	write := func(d, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(d, "greet.go"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(dir, "the checkout under review")
+	write(other, "some other tree")
+
+	res, err := Run(context.Background(), []string{stubPath, "read", "greet.go"}, dir, "prompt", nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(res.Summary, "read the checkout under review") {
+		t.Errorf("summary = %q, want greet.go read out of %q", res.Summary, dir)
+	}
+	if !strings.Contains(res.Summary, "cwd="+realDir(t, dir)) {
+		t.Errorf("summary = %q, want cwd %q", res.Summary, realDir(t, dir))
+	}
+	if strings.Contains(res.Summary, "some other tree") {
+		t.Errorf("summary = %q, want no sign of %q", res.Summary, other)
+	}
+}
+
+// TestRunRefusesEmptyDir: an empty working directory means "inherit om's
+// cwd" to exec, which is the defect om-bw2 was filed for rather than a
+// default to fall back to. A caller that omits the argument is refused, the
+// same fail-closed posture as the unconfined-claude refusal below.
+func TestRunRefusesEmptyDir(t *testing.T) {
+	res, err := Run(context.Background(), []string{stubPath, "good"}, "", "prompt", nil)
+	if res != nil {
+		t.Errorf("Run with an empty dir = %+v, want no verdict", res)
+	}
+	if err == nil || !strings.Contains(err.Error(), "working directory") {
+		t.Errorf("Run error = %v, want a refusal naming the working directory", err)
+	}
+}
+
+// realDir resolves dir the way the kernel reports a chdir target, so a
+// comparison against a child process's own os.Getwd() holds on hosts where
+// the temp root is itself a symlink (macOS: /var -> /private/var).
+func realDir(t *testing.T, dir string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", dir, err)
+	}
+	return resolved
+}
+
 // TestRunTimeout: a backend that outlives its deadline is killed and
 // reported as a deadline error — with whatever it said on stderr before
 // dying preserved, so a backend that was failing at expiry is not masked
@@ -496,7 +556,7 @@ func TestRunRefusesUnconfinedClaudeBackend(t *testing.T) {
 func TestRunTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	res, err := Run(ctx, []string{stubPath, "sleep"}, "prompt", nil)
+	res, err := Run(ctx, []string{stubPath, "sleep"}, t.TempDir(), "prompt", nil)
 	if res != nil {
 		t.Errorf("got verdict %+v from timed-out backend, want none", res)
 	}
@@ -515,7 +575,7 @@ func TestRunTimeout(t *testing.T) {
 func TestRunTimeoutNoAPITraffic(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	res, err := Run(ctx, []string{stubPath, "silent-hang"}, "prompt", nil)
+	res, err := Run(ctx, []string{stubPath, "silent-hang"}, t.TempDir(), "prompt", nil)
 	if res != nil {
 		t.Errorf("got verdict %+v from timed-out backend, want none", res)
 	}
@@ -545,7 +605,7 @@ func TestRunGuardsAgainstCmuxShim(t *testing.T) {
 	shimDir := filepath.Join(string(filepath.Separator), "opt", "cmux-cli-shims", "bin")
 	os.Setenv("PATH", shimDir+string(os.PathListSeparator)+oldPath)
 
-	res, err := Run(context.Background(), []string{stubPath, "printenv"}, "prompt", nil)
+	res, err := Run(context.Background(), []string{stubPath, "printenv"}, t.TempDir(), "prompt", nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -560,7 +620,7 @@ func TestRunGuardsAgainstCmuxShim(t *testing.T) {
 func TestRunCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := Run(ctx, []string{stubPath, "good"}, "prompt", nil)
+	_, err := Run(ctx, []string{stubPath, "good"}, t.TempDir(), "prompt", nil)
 	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Errorf("Run error = %v, want context canceled", err)
 	}

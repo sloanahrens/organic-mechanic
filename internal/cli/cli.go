@@ -40,7 +40,8 @@ Usage:
   om version
 
 Review options:
-  -C <dir>            repository directory (default ".")
+  -C <dir>            repository directory (default "."); the reviewer
+                      runs here, so its file tools read this tree
   --base <ref>        review the diff from this ref to --head
   --head <ref>        end of the --base diff (default "HEAD")
   --branch <name>     review the branch's changes since its merge-base
@@ -169,7 +170,13 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ov.Timeout = &v
 	}
 
-	cfg, err := config.Load(repoRoot(*dir), ov)
+	// The checkout under review, resolved once and used for both config
+	// lookup and the reviewer's own working directory. It is never om's
+	// cwd: a reviewer CLI rootless in the caller's tree reports the files it
+	// failed to find there as facts about the repo (om-bw2) — see
+	// backend.Run.
+	root := repoRoot(*dir)
+	cfg, err := config.Load(root, ov)
 	if err != nil {
 		var fileErr *config.FileError
 		if errors.As(err, &fileErr) {
@@ -207,7 +214,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// becomes a bounded execution error instead of a stalled pipeline.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
-	res, err := backend.Run(ctx, cfg.Backend, p, priorFindingIDs)
+	res, err := backend.Run(ctx, cfg.Backend, root, p, priorFindingIDs)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("backend timed out after %ds: %w", cfg.TimeoutSeconds, err)
@@ -303,9 +310,17 @@ func failUsage(stderr io.Writer, msg string) int {
 	return ExitError
 }
 
-// repoRoot locates the repository root for config lookup. Outside a git
+// repoRoot locates the repository root named by -C: the tree config is read
+// from and the directory the reviewer backend runs in, so that both hang off
+// the checkout under review rather than off om's cwd. Outside a git
 // repository (e.g. reviewing a stdin diff anywhere), the directory itself
 // is used and only user-level config applies.
+//
+// The git failure is not an error here — "-C ." outside a repo is a
+// supported review of a stdin diff — but it is not a silent fallback
+// either: the directory that comes back is still the caller's -C, so a -C
+// naming a directory that does not exist reaches exec as a chdir failure
+// (exit 2) rather than quietly becoming om's cwd.
 func repoRoot(dir string) string {
 	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
 	if err != nil {

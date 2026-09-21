@@ -84,7 +84,10 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   itself is the read-only confinement, which only the claude CLI's flags are known for,
   so a `backend` override naming the claude CLI or a wrapper around it gets those flags
   re-applied when it omits them (om-4ne) and refused when it reaches the spawn without
-  them. A non-claude backend is left exactly as configured.
+  them. A non-claude backend is left exactly as configured. The other property no argv
+  can express is where the spawn runs: `-C <dir>` roots the reviewer process in the
+  checkout under review (its repo root), never in om's own cwd, so a backend whose file
+  tools resolve repo-relative paths reads the tree the diff came from (om-bw2).
 - **Rubric/config**: per-repo config file at the repo root, user-level fallback. Carries
   rubric (review criteria and their weight), threshold, backend command, depth default.
 - **Gastown overlay**: ships in om's repo as a formula overlay + rig directive (the

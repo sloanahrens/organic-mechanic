@@ -790,6 +790,98 @@ func TestContextWiring(t *testing.T) {
 	})
 }
 
+// TestReviewRootsReviewerToolsInTargetRepo pins om-bw2: `-C <repo>` must
+// root the reviewer's own file tools in that repo, never in the directory om
+// was invoked from. The incident: `cd ~/.claude && om review -C
+// ~/gt/beads/crew/sloan-be-wgs --branch be-wgs` reported, twice and as a
+// verified fact, that a method was "absent from the entire repo" — while the
+// same review run from inside the repo approved. The diff was never wrong
+// (git -C fetched it, so the path and line were right); only the reviewer's
+// Read/Grep/Glob, rooted at the caller's cwd, were reading a different tree
+// and reporting what they could not find there as absent.
+//
+// The stub stands in for those tools: it reads a repo-relative path out of
+// its own working directory and reports both where it ran and what it found.
+// The scratch cwd holds a decoy greet.go, so a reviewer rooted in the wrong
+// tree is caught twice over — it reads the decoy instead of the checkout, and
+// it reports the repo's own tracked file as missing. Both halves are the bug:
+// a wrong-tree read, and the confident false absence that follows from it.
+func TestReviewRootsReviewerToolsInTargetRepo(t *testing.T) {
+	scratch := t.TempDir()
+	writeFile(t, scratch, "greet.go", "package greet\n\nconst Greeting = \"decoy from the caller's cwd\"\n")
+
+	forms := []struct {
+		name  string
+		form  []string
+		stdin bool
+	}{
+		{"branch", []string{"--branch", "feature"}, false},
+		{"refs", []string{"--base", "main", "--head", "feature"}, false},
+		{"stdin", []string{"--stdin"}, true},
+	}
+	for _, f := range forms {
+		t.Run(f.name, func(t *testing.T) {
+			dir := initRepo(t, "read", nil)
+			// The stub's second argument is the path it reads, exactly as a
+			// reviewer CLI's Read tool resolves one named in the diff.
+			writeFile(t, dir, ".om.json", fmt.Sprintf(`{"backend": [%q, "read", "greet.go"]}`, stubPath))
+
+			stdin := ""
+			if f.stdin {
+				stdin = git(t, dir, "diff", "main", "feature")
+			}
+			args := append([]string{"review", "-C", dir}, f.form...)
+			res := runOM(t, scratch, stdin, args...)
+			if res.exit != 0 {
+				t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+			}
+			sum := parseVerdict(t, res.stdout).Summary
+
+			if !strings.Contains(sum, "cwd="+realPath(t, dir)) {
+				t.Errorf("reviewer cwd = %q, want the -C repo %q", sum, realPath(t, dir))
+			}
+			if strings.Contains(sum, scratch) {
+				t.Errorf("reviewer ran in the caller's cwd %q, not the -C repo:\n%s", scratch, sum)
+			}
+			// The checkout's own greet.go (main: "hello") — not the decoy
+			// sitting in the caller's cwd under the same name.
+			if !strings.Contains(sum, `const Greeting = "hello"`) || strings.Contains(sum, "decoy") {
+				t.Errorf("reviewer read %q, want the -C repo's greet.go", sum)
+			}
+		})
+	}
+
+	t.Run("a repo file absent from the caller's cwd still reads", func(t *testing.T) {
+		dir := initRepo(t, "read", nil)
+		// Present in the repo, absent from the scratch cwd: the shape that
+		// produced the false "does not exist" findings. The path is
+		// repo-relative, exactly as the diff's changed-file list is.
+		writeFile(t, dir, "internal/storage/issue.go", "func FindActiveHookBeads() {}\n")
+		writeFile(t, dir, ".om.json", fmt.Sprintf(`{"backend": [%q, "read", "internal/storage/issue.go"]}`, stubPath))
+
+		res := runOM(t, scratch, "", "review", "-C", dir, "--branch", "feature")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+		sum := parseVerdict(t, res.stdout).Summary
+		if !strings.Contains(sum, "read func FindActiveHookBeads() {}") {
+			t.Errorf("reviewer could not read a repo-relative path that exists in the -C repo:\n%s", sum)
+		}
+	})
+}
+
+// realPath resolves dir the way the kernel reports a chdir target, so a
+// comparison against a child process's own os.Getwd() holds on hosts where
+// the temp root is itself a symlink (macOS: /var -> /private/var).
+func realPath(t *testing.T, dir string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", dir, err)
+	}
+	return resolved
+}
+
 // TestVersion: om version prints the stamped version and exits 0.
 func TestVersion(t *testing.T) {
 	res := runOM(t, t.TempDir(), "", "version")

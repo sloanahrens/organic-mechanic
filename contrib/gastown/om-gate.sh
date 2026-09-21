@@ -49,7 +49,10 @@
 #   --base <ref>            base of the diff (e.g. origin/main)   [required]
 #   --head <ref>             head of the diff (e.g. temp)         [required]
 #   --dir <path>             repository directory (default "."); -C is an
-#                            accepted alias, matching `om review -C`
+#                            accepted alias, matching `om review -C`. The
+#                            reviewer runs in this tree, so an invocation
+#                            from elsewhere still reviews and reads --dir
+#                            rather than the caller's cwd (om-bw2)
 #   --mr <bead-id>           MR bead: the verdict (approve or rejection
 #                            findings) is recorded as a comment on it, and
 #                            mirrored onto the MR's source_issue when the MR
