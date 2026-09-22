@@ -458,8 +458,13 @@ elif command -v om >/dev/null 2>&1; then
 fi
 om_binary_hash=""
 om_binary_version=""
+om_binary_hash_failed="no"
 if [ -n "$om_binary_path" ] && [ -f "$om_binary_path" ]; then
   om_binary_hash="$(sha256_of "$om_binary_path")"
+  if [ -z "$om_binary_hash" ]; then
+    log "om binary: ERROR — sha256 of $om_binary_path came back empty (sha256sum/shasum failed?); leaving manifest record untouched"
+    om_binary_hash_failed="yes"
+  fi
   om_binary_version="$(om_version_of "$om_binary_path")"
 else
   [ -z "$om_binary_arg" ] || log "om binary not found at $om_binary_arg"
@@ -500,6 +505,12 @@ for current_rig in $rig_names; do
   manifest_json="{}"
   [ -f "$manifest" ] && manifest_json="$(cat "$manifest")"
 
+  status=0
+  rubric_hash_failed="no"
+  if [ "$om_binary_hash_failed" = "yes" ]; then
+    status=1
+  fi
+
   # Resolve rubric path for this rig (default: the target repo's own rubric)
   rubric_path="$rubric_arg"
   if [ -z "$rubric_path" ]; then
@@ -509,12 +520,22 @@ for current_rig in $rig_names; do
     rubric_clone="$rig_dir/mayor/rig"
     if command -v git >/dev/null 2>&1 && git -C "$rubric_clone" cat-file -e "origin/main:.om.json" 2>/dev/null; then
       rubric_hash="$(git -C "$rubric_clone" show "origin/main:.om.json" | sha256_of_stdin)"
-      if [ -f "$rubric_path" ] && [ "$(sha256_of "$rubric_path")" != "$rubric_hash" ]; then
+      if [ -z "$rubric_hash" ]; then
+        log "rubric: ERROR — sha256 of origin/main:.om.json content came back empty (sha256sum/shasum failed?); leaving manifest record untouched"
+        status=1
+        rubric_hash_failed="yes"
+      elif [ -f "$rubric_path" ] && [ "$(sha256_of "$rubric_path")" != "$rubric_hash" ]; then
         log "rubric: $rubric_clone working tree differs from origin/main — stamping origin/main:.om.json"
       fi
     elif [ -f "$rubric_path" ]; then
       rubric_hash="$(sha256_of "$rubric_path")"
-      log "rubric: no origin/main:.om.json in $rubric_clone — stamping the working-tree copy ($rubric_path)"
+      if [ -z "$rubric_hash" ]; then
+        log "rubric: ERROR — sha256 of $rubric_path came back empty (sha256sum/shasum failed?); leaving manifest record untouched"
+        status=1
+        rubric_hash_failed="yes"
+      else
+        log "rubric: no origin/main:.om.json in $rubric_clone — stamping the working-tree copy ($rubric_path)"
+      fi
     else
       rubric_path=""
       rubric_hash=""
@@ -522,6 +543,11 @@ for current_rig in $rig_names; do
   else
     if [ -f "$rubric_path" ]; then
       rubric_hash="$(sha256_of "$rubric_path")"
+      if [ -z "$rubric_hash" ]; then
+        log "rubric: ERROR — sha256 of $rubric_path came back empty (sha256sum/shasum failed?); leaving manifest record untouched"
+        status=1
+        rubric_hash_failed="yes"
+      fi
     else
       log "rubric not found at $rubric_arg"
       rubric_path=""
@@ -546,7 +572,6 @@ for current_rig in $rig_names; do
       && [ "$om_binary_version" = "$prior_om_binary_version" ]
   }
 
-  status=0
   did_force="no"
   deployed_hashes=("" "" "")
   written=("no" "no" "no")
@@ -666,7 +691,7 @@ for current_rig in $rig_names; do
   done
 
   if [ "$check_only" = "yes" ]; then
-    if [ -n "$om_binary_hash$prior_om_binary_hash" ] && [ "$om_binary_hash" != "$prior_om_binary_hash" ]; then
+    if [ "$om_binary_hash_failed" != "yes" ] && [ -n "$om_binary_hash$prior_om_binary_hash" ] && [ "$om_binary_hash" != "$prior_om_binary_hash" ]; then
       if om_binary_is_rebuild; then
         log "om binary: sha256 differs from last deploy but version matches ($om_binary_version) — same-source rebuild, not treated as drift"
       else
@@ -674,7 +699,7 @@ for current_rig in $rig_names; do
         status=1
       fi
     fi
-    if [ -n "$rubric_hash$prior_rubric_hash" ] && [ "$rubric_hash" != "$prior_rubric_hash" ]; then
+    if [ "$rubric_hash_failed" != "yes" ] && [ -n "$rubric_hash$prior_rubric_hash" ] && [ "$rubric_hash" != "$prior_rubric_hash" ]; then
       log ".om.json (rubric): CHANGED since last deploy${rubric_path:+ ($rubric_path)}"
       status=1
     fi
@@ -712,10 +737,10 @@ for current_rig in $rig_names; do
     [ "${written[$i]}" = "yes" ] && changed_items+=("${targets[$i]}")
     i=$((i + 1))
   done
-  if [ "$om_binary_hash" != "$prior_om_binary_hash" ] && [ -n "$om_binary_hash$prior_om_binary_hash" ] && ! om_binary_is_rebuild; then
+  if [ "$om_binary_hash_failed" != "yes" ] && [ "$om_binary_hash" != "$prior_om_binary_hash" ] && [ -n "$om_binary_hash$prior_om_binary_hash" ] && ! om_binary_is_rebuild; then
     changed_items+=("om binary")
   fi
-  if [ "$rubric_hash" != "$prior_rubric_hash" ] && [ -n "$rubric_hash$prior_rubric_hash" ]; then
+  if [ "$rubric_hash_failed" != "yes" ] && [ "$rubric_hash" != "$prior_rubric_hash" ] && [ -n "$rubric_hash$prior_rubric_hash" ]; then
     changed_items+=(".om.json (rubric)")
   fi
 
