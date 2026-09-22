@@ -727,10 +727,25 @@ re-read overlay and directive before the next cycle; restart if mid-cycle"
     rubric_hash_out="$(printf '%s' "$manifest_json" | jq -r '.rubric.sha256 // empty')"
   fi
 
+  # om-n7i: deployed_at/source_commit assert "the rig is at this commit" —
+  # only true when the run actually landed everything it could (status 0).
+  # A blocked run (HAND_EDITED/UNMANAGED left in place, or a copy failure)
+  # installs zero bytes from source_commit, so re-stamping it here would
+  # claim a commit the rig never received. Carry the prior manifest's
+  # timestamp/commit forward instead (or omit them if it had none) — the
+  # per-file hashes above are already correctly preserved either way.
+  if [ "$status" -eq 0 ]; then
+    manifest_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    manifest_commit="$source_commit"
+  else
+    manifest_ts="$(printf '%s' "$manifest_json" | jq -r '.deployed_at // empty')"
+    manifest_commit="$(printf '%s' "$manifest_json" | jq -r '.source_commit // empty')"
+  fi
+
   tmp_manifest="$(mktemp "${TMPDIR:-/tmp}/gastown-manifest.XXXXXX")"
   if jq -n \
-    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    --arg commit "$source_commit" \
+    --arg ts "$manifest_ts" \
+    --arg commit "$manifest_commit" \
     --arg f0 "${targets[0]}" --arg h0 "${deployed_hashes[0]}" \
     --arg f1 "${targets[1]}" --arg h1 "${deployed_hashes[1]}" \
     --arg f2 "${targets[2]}" --arg h2 "${deployed_hashes[2]}" \
@@ -738,7 +753,9 @@ re-read overlay and directive before the next cycle; restart if mid-cycle"
     --arg rb_sha "$rubric_hash_out" \
     --arg notified_at "$notified_at" \
     --arg forced "$did_force" \
-    '{deployed_at: $ts, source_commit: $commit, files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}
+    '{files: {($f0): $h0, ($f1): $h1, ($f2): $h2}}
+     + (if $ts != "" then {deployed_at: $ts} else {} end)
+     + (if $commit != "" then {source_commit: $commit} else {} end)
      + (if $ob_sha != "" then {om_binary: {path: $ob_path, sha256: $ob_sha, version: $ob_ver}} else {} end)
      + (if $rb_sha != "" then {rubric: {path: ".om.json", sha256: $rb_sha}} else {} end)
      + (if $notified_at != "" then {notified_at: $notified_at} else {} end)
