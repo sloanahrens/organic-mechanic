@@ -9,9 +9,28 @@
 # writes a manifest — source commit + per-file sha256 — to
 # <town>/<rig>/.gastown-harness-manifest.json, so a later run (or --check
 # alone) can classify each artifact as in sync, drifted, missing, hand-edited
-# since the last deploy, or unmanaged (differs from source with no manifest
-# record — e.g. installed via the old bare-cp steps), instead of relying on
-# an agent's habit of running an ad hoc md5 check.
+# since the last deploy, stale (differs from source with no manifest record,
+# but matches an older shipped revision — see below), or unmanaged (differs
+# from source with no manifest record AND no match in source history —
+# e.g. installed via the old bare-cp steps and then hand-edited), instead of
+# relying on an agent's habit of running an ad hoc md5 check.
+#
+# UNMANAGED vs STALE (om-i5f): a target with no manifest record always
+# differs from the CURRENT source, but that alone doesn't mean a human
+# touched it — it may simply have been installed from an older revision of
+# the same file, before this script tracked hashes (every rig deployed via
+# the old bare-cp steps). To tell those apart, deploy.sh walks the source
+# file's git history (in the checkout containing this script) and hashes
+# each historical revision: a match means the installed content is stale
+# shipped content, safe to auto-upgrade like ordinary drift (STALE); no
+# match means it really is unexplained local content, and --force is still
+# required (UNMANAGED). This only runs when the installed content has no
+# manifest record — a file the manifest DOES cover that no longer matches
+# its recorded hash is unambiguously a hand-edit relative to what this tool
+# itself last deployed, and skips the history walk (HAND_EDITED, as before).
+# The walk requires git and a full (non-shallow-enough) history at the
+# source location; when either is unavailable it logs and falls back to the
+# conservative UNMANAGED classification rather than guessing.
 #
 # Usage:
 #   deploy.sh --rig <name> [--town <path>] [--check] [--force] [--notify]
@@ -436,6 +455,36 @@ if [ "$check_only" = "no" ]; then
   fi
 fi
 
+# historical_match_rev <rel_source_path> <target_hash> — walks the git
+# history of <rel_source_path> in the checkout containing this script
+# (script_dir), looking for a commit whose content at that path hashes to
+# <target_hash>. Prints the matching commit's SHA and returns 0 on the first
+# match found (most recent first, since `git log`'s default order is
+# newest-first); prints nothing and returns 1 when git is unavailable,
+# script_dir isn't a git worktree, or no historical revision matches. Used
+# to tell "stale shipped content" (safe to auto-upgrade) apart from a
+# genuine hand-edit when no manifest record exists for a target — see the
+# header comment.
+historical_match_rev() {
+  local rel="$1" target_hash="$2" rev rev_hash show_rc
+  command -v git >/dev/null 2>&1 || { log "$rel: git not found on PATH — skipping history walk, falling back to UNMANAGED"; return 1; }
+  git -C "$script_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { log "$rel: $script_dir is not a git worktree — skipping history walk, falling back to UNMANAGED"; return 1; }
+  while IFS= read -r rev; do
+    [ -n "$rev" ] || continue
+    # rev:./rel (not rev:rel) — the ":./" prefix resolves rel against the
+    # cwd git -C set (script_dir), not the worktree root. Without it, a
+    # script_dir that is itself a subdirectory of the worktree (as it is in
+    # this repo, contrib/gastown/) makes every lookup fail (om-i5f).
+    rev_hash="$(git -C "$script_dir" show "$rev:./$rel" 2>/dev/null | sha256_of_stdin)"
+    show_rc=$? # set -o pipefail (line ~116): reflects git show, not just the trailing sha256_of_stdin
+    if [ "$show_rc" -eq 0 ] && [ "$rev_hash" = "$target_hash" ]; then
+      printf '%s' "$rev"
+      return 0
+    fi
+  done < <(git -C "$script_dir" log --format=%H -- "$rel" 2>/dev/null)
+  return 1
+}
+
 # om_version_of <binary> — parse "om version <semver>" down to just the
 # version token. Empty on any failure (binary not runnable, unexpected
 # output) rather than aborting the deploy over a stamp we can't get.
@@ -620,6 +669,7 @@ for current_rig in $rig_names; do
     target_rel="${targets[$i]}"
     src_path="$script_dir/$src"
     target_path="$rig_dir/$target_rel"
+    stale_rev=""
 
     manifest_hash="$(printf '%s' "$manifest_json" | jq -r --arg f "$target_rel" '.files[$f] // empty')"
     deployed_hashes[i]="$manifest_hash"
@@ -647,7 +697,11 @@ for current_rig in $rig_names; do
       if [ "$installed_hash" = "$src_hash" ]; then
         state="IN_SYNC"
       elif [ -z "$manifest_hash" ]; then
-        state="UNMANAGED"
+        if stale_rev="$(historical_match_rev "$src" "$installed_hash")"; then
+          state="STALE"
+        else
+          state="UNMANAGED"
+        fi
       elif [ "$manifest_hash" != "$installed_hash" ]; then
         state="HAND_EDITED"
       else
@@ -656,7 +710,11 @@ for current_rig in $rig_names; do
     fi
 
     if [ "$check_only" = "yes" ]; then
-      log "$target_rel: $state"
+      if [ "$state" = "STALE" ]; then
+        log "$target_rel: $state (matches historical revision ${stale_rev:0:8} — no hand edits detected, safe to auto-upgrade)"
+      else
+        log "$target_rel: $state"
+      fi
       [ "$state" = "IN_SYNC" ] || status=1
       i=$((i + 1))
       continue
@@ -690,9 +748,13 @@ for current_rig in $rig_names; do
           files_status=1
         fi
         ;;
-      MISSING|DRIFTED)
+      MISSING|DRIFTED|STALE)
         if deploy_file "$src_path" "$target_path"; then
-          log "$target_rel: deployed ($state -> IN_SYNC)"
+          if [ "$state" = "STALE" ]; then
+            log "$target_rel: deployed (STALE, matched historical revision ${stale_rev:0:8} -> IN_SYNC)"
+          else
+            log "$target_rel: deployed ($state -> IN_SYNC)"
+          fi
           deployed_hashes[i]="$src_hash"
           written[i]="yes"
         else
