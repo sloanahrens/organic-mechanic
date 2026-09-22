@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -166,7 +167,7 @@ func main() {
 		out, err := json.Marshal(map[string]any{
 			"score":    0.9,
 			"verdict":  "approve",
-			"summary":  fmt.Sprintf("hooks=%s path=%s claudeconfigdir=%s", os.Getenv("CMUX_CLAUDE_HOOKS_DISABLED"), os.Getenv("PATH"), os.Getenv("CLAUDE_CONFIG_DIR")),
+			"summary":  fmt.Sprintf("hooks=%s path=%s %s", os.Getenv("CMUX_CLAUDE_HOOKS_DISABLED"), os.Getenv("PATH"), reportWithheld()),
 			"findings": []any{},
 		})
 		if err != nil {
@@ -197,4 +198,25 @@ func main() {
 		fmt.Fprintln(os.Stderr, "stub: unknown mode:", mode)
 		os.Exit(2)
 	}
+}
+
+// withheldEnv are the variables guardedEnv must not forward: they select the
+// backend's identity, endpoint or model, and inheriting any of them makes the
+// reviewer a function of its caller. Reported as "<name>=<value>" pairs so a
+// test can assert each is empty by name rather than by position.
+var withheldEnv = []string{
+	"CLAUDE_CONFIG_DIR",
+	"CLAUDE_CODE_OAUTH_TOKEN",
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_BASE_URL",
+	"ANTHROPIC_MODEL",
+}
+
+func reportWithheld() string {
+	parts := make([]string, 0, len(withheldEnv))
+	for _, name := range withheldEnv {
+		parts = append(parts, name+"="+os.Getenv(name)+";")
+	}
+	return strings.Join(parts, "")
 }

@@ -566,29 +566,41 @@ func TestRunCanceledContext(t *testing.T) {
 	}
 }
 
-// TestRunDoesNotInheritClaudeConfigDir: the reviewer's credentials must be a
+// TestRunWithholdsCallerIdentityEnv: the reviewer's identity must be a
 // property of the reviewer, not of whoever invoked om.
 //
-// CLAUDE_CONFIG_DIR selects which claude identity (and therefore which
-// account, plan and model access) the backend authenticates as. Inheriting it
-// meant the same .om.json resolved differently per caller: run from an agent
-// whose config dir holds no plan login, a claude backend fails "Not logged in"
-// while the identical command succeeds from a shell that has one. That took
-// the Gas Town merge gate down town-wide on 2026-09-22. It belongs in the same
-// class as the cmux shim PATH entry guardedEnv already strips.
-func TestRunDoesNotInheritClaudeConfigDir(t *testing.T) {
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(string(filepath.Separator), "some", "caller", "config-dir"))
+// Each of these selects the backend's credentials, endpoint or model.
+// Forwarding any of them makes the same backend argv resolve differently per
+// caller: run from an agent whose config dir holds no plan login, a claude
+// backend fails "Not logged in" while the identical command succeeds from a
+// shell that has one. That took the Gas Town merge gate down town-wide on
+// 2026-09-22. They belong in the same class as the cmux shim PATH entry
+// guardedEnv already strips.
+func TestRunWithholdsCallerIdentityEnv(t *testing.T) {
+	withheld := []string{
+		"CLAUDE_CONFIG_DIR",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"ANTHROPIC_BASE_URL",
+		"ANTHROPIC_MODEL",
+	}
+	for _, name := range withheld {
+		t.Setenv(name, "caller-value-"+name)
+	}
 
 	res, err := Run(context.Background(), []string{stubPath, "printenv"}, "prompt", nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	// Positive control: the stub must actually be reporting the variable,
-	// or this test passes for the wrong reason.
-	if !strings.Contains(res.Summary, "claudeconfigdir=") {
-		t.Fatalf("summary = %q does not report claudeconfigdir at all; the test is blind", res.Summary)
-	}
-	if !strings.Contains(res.Summary, "claudeconfigdir=\n") && !strings.HasSuffix(res.Summary, "claudeconfigdir=") {
-		t.Errorf("summary = %q, want CLAUDE_CONFIG_DIR withheld from the backend environment", res.Summary)
+	for _, name := range withheld {
+		// Positive control: the stub must report the variable at all, or
+		// the assertion below passes against a blind instrument.
+		if !strings.Contains(res.Summary, name+"=") {
+			t.Fatalf("stub does not report %s; the test cannot observe it", name)
+		}
+		if strings.Contains(res.Summary, name+"=caller-value-") {
+			t.Errorf("%s reached the backend with the caller's value; it must be withheld", name)
+		}
 	}
 }

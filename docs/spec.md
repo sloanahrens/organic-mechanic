@@ -86,7 +86,10 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   re-applied when it omits them (om-4ne) and refused when it reaches the spawn without
   them. A non-claude backend is left exactly as configured.
 - **Rubric/config**: per-repo config file at the repo root, user-level fallback. Carries
-  rubric (review criteria and their weight), threshold, backend command, depth default.
+  rubric (review criteria and their weight), threshold, depth default, timeout. The
+  backend command is operator configuration — user file or `--backend` only — because
+  the config is read from the checkout under review, which must not choose the model
+  that judges it.
 - **Gastown overlay**: ships in om's repo as a formula overlay + rig directive (the
   pattern gastown's contrib-harnesses already use). Registers om as a named pre-merge
   gate; on exit 1 it routes findings into the MR bead's notes so the existing FIX_NEEDED

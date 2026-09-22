@@ -41,10 +41,6 @@ import (
 const (
 	cmuxHooksDisabledEnv = "CMUX_CLAUDE_HOOKS_DISABLED"
 	cmuxShimMarker       = "cmux-cli-shims"
-	// claudeConfigDirEnv selects the claude CLI's config and credential
-	// directory. guardedEnv withholds it from the backend — see the case
-	// there for why.
-	claudeConfigDirEnv = "CLAUDE_CONFIG_DIR"
 )
 
 // Run executes the backend argv, writes prompt to its stdin, and parses
@@ -147,6 +143,25 @@ func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error)
 // comment above. Any existing value for the env var is overridden rather
 // than left alone: the guard must hold even if a caller's environment
 // explicitly (if mistakenly) turned it off.
+// callerIdentityEnv documents the variables guardedEnv refuses to forward.
+// Each selects the backend's credentials, endpoint or model:
+//
+//   - CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN — which identity the claude
+//     CLI authenticates as
+//   - ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN — which key it presents
+//   - ANTHROPIC_BASE_URL — which endpoint it reaches
+//   - ANTHROPIC_MODEL — which model answers
+//
+// Forwarding any of them makes the reviewer a function of its caller: the
+// same configured argv resolves to a different model, account or endpoint
+// depending on which process invoked om, and the resulting failure appears
+// only for some callers. On 2026-09-22 an inherited CLAUDE_CONFIG_DIR failed
+// every review "Not logged in" for one agent while the identical command
+// passed from two other shells, and took a merge gate down town-wide.
+//
+// The reviewer therefore runs as the machine's default identity for every
+// caller. An operator who needs a different one sets it in the backend argv
+// (config's "backend"), where it is declared rather than inherited.
 func guardedEnv(env []string) []string {
 	out := make([]string, 0, len(env)+1)
 	sawGuard := false
@@ -162,14 +177,10 @@ func guardedEnv(env []string) []string {
 			out = append(out, cmuxHooksDisabledEnv+"=1")
 		case "PATH":
 			out = append(out, "PATH="+stripShimFromPath(val))
-		case claudeConfigDirEnv:
-			// Dropped, never forwarded. This selects which claude identity
-			// the backend authenticates as, so inheriting it made the
-			// reviewer's credentials a property of the caller rather than
-			// of the reviewer: the same backend argv succeeded from a shell
-			// holding a plan login and failed "Not logged in" from an agent
-			// whose config dir held none. The reviewer runs as the machine's
-			// default identity, the same way for every caller.
+		case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
+			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+			"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL":
+			// Dropped, never forwarded — see callerIdentityEnv.
 		default:
 			out = append(out, kv)
 		}

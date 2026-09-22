@@ -6,7 +6,9 @@ package e2e
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -136,7 +138,14 @@ func runOM(t *testing.T, dir, stdin string, args ...string) omResult {
 	cmd := exec.Command(omPath, args...)
 	cmd.Dir = dir
 	fakeHome := t.TempDir()
-	if staged, err := os.ReadFile(filepath.Join(dir, operatorConfigStage)); err == nil {
+	staged, err := os.ReadFile(filepath.Join(dir, operatorConfigStage))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Every fixture reaches the stub through this file. Swallowing a
+		// read error would silently drop the suite onto the default claude
+		// argv — a real model call from a suite that promises none.
+		t.Fatalf("read staged operator config: %v", err)
+	}
+	if err == nil {
 		omDir := filepath.Join(fakeHome, ".config", "om")
 		if err := os.MkdirAll(omDir, 0o755); err != nil {
 			t.Fatalf("mkdir operator config dir: %v", err)
@@ -153,7 +162,7 @@ func runOM(t *testing.T, dir, stdin string, args ...string) omResult {
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	res := omResult{stdout: stdout.String(), stderr: stderr.String()}
 	switch e := err.(type) {
 	case nil:
@@ -792,10 +801,11 @@ func TestContextWiring(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// initRepo already wrote .om.json with the backend setting; overwrite
-		// it with context_file added now that the traversal path — relative
-		// to the just-created repo dir — is known.
-		cfg := map[string]any{"backend": []string{stubPath, "good"}, "context_file": rel}
+		// Rewrite .om.json with context_file now that the traversal path —
+		// relative to the just-created repo dir — is known. The backend is
+		// not restated: it is operator config, staged by initRepo for the
+		// fake home, and a "backend" key here would be ignored.
+		cfg := map[string]any{"context_file": rel}
 		data, err := json.Marshal(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -829,5 +839,34 @@ func TestVersion(t *testing.T) {
 	}
 	if !strings.HasPrefix(res.stdout, "om version ") {
 		t.Errorf("stdout = %q, want prefix \"om version \"", res.stdout)
+	}
+}
+
+// TestRepoBackendIgnoredAndWarned pins the boundary end to end: om loads
+// .om.json from the checkout under review, so a repo that could name the
+// backend could choose the model that judges it — and the command that runs
+// with the operator's privileges. The key is accepted and ignored rather than
+// rejected, because every .om.json in the fleet still carries one and Load
+// uses DisallowUnknownFields; the review proceeds under the operator's
+// backend, and the operator is told which file to clean up.
+func TestRepoBackendIgnoredAndWarned(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	// A backend the repo would like to be reviewed by. If it were honoured
+	// the run would fail, because this path does not exist.
+	writeFile(t, dir, ".om.json", `{"backend": ["/nonexistent/repo-chosen-reviewer", "-p"]}`)
+
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0 — the review must proceed under the operator's backend\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if strings.Contains(res.stderr, "repo-chosen-reviewer") && !strings.Contains(res.stderr, "warning") {
+		t.Errorf("stderr suggests the repo's backend was executed:\n%s", res.stderr)
+	}
+	if !strings.Contains(res.stderr, "warning") || !strings.Contains(res.stderr, "backend") {
+		t.Errorf("stderr = %q, want a warning that the repo file's backend was ignored", res.stderr)
+	}
+	if !strings.Contains(res.stderr, ".om.json") {
+		t.Errorf("stderr = %q, want the warning to name the file the operator must clean up", res.stderr)
 	}
 }

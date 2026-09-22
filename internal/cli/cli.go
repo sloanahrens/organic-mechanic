@@ -94,6 +94,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	depth := fs.String("depth", "", "review depth: quick, standard, or deep")
 	threshold := fs.String("threshold", "", "approve threshold in [0.0, 1.0]")
 	timeout := fs.String("timeout", "", "backend run timeout in whole seconds")
+	backendArgv := fs.String("backend", "", "reviewer command as argv, space-separated; overrides the operator config")
 	outFile := fs.String("out", "", "write the JSON verdict to this file")
 	priorFindingsFile := fs.String("prior-findings", "", "JSON array of prior findings to classify")
 	priorHead := fs.String("prior-head", "", "sha of the last approved review")
@@ -168,6 +169,14 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		ov.Timeout = &v
 	}
+	// The reviewer comes from the operator config, never from the reviewed
+	// checkout. This flag is the deployment escape hatch for a caller that
+	// has no operator config to place — a CI runner, a container — and is
+	// safe for the same reason the file is: it comes from whoever invoked
+	// om, not from the tree under review.
+	if *backendArgv != "" {
+		ov.Backend = strings.Fields(*backendArgv)
+	}
 
 	cfg, err := config.Load(repoRoot(*dir), ov)
 	if err != nil {
@@ -176,6 +185,13 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return failConfig(stderr, err)
 		}
 		return fail(stderr, err)
+	}
+	// Config warnings reach the operator or they are not warnings. An
+	// ignored "backend" key in a repo file silently downgrades the reviewer
+	// to the built-in default at an unchanged exit code and verdict shape,
+	// so with nothing printed the failure is indistinguishable from success.
+	for _, w := range cfg.Warnings {
+		fmt.Fprintln(stderr, "om: warning:", w)
 	}
 
 	var diff *gitdiff.Result

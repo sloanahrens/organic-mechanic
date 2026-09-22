@@ -4,6 +4,11 @@
 //
 //	flags > repo file (.om.json) > user file > built-in defaults
 //
+// The reviewer backend is the exception: it is named only by flags or the
+// user file, never by the repo file. The repo says what good code looks
+// like; the machine running the review says which model judges it. A repo
+// file that sets "backend" is accepted, ignored, and warned about.
+//
 // The user file lives at $XDG_CONFIG_HOME/om/config.json, falling back to
 // ~/.config/om/config.json. Missing files are not errors; malformed or
 // invalid files are.
@@ -75,7 +80,9 @@ type Config struct {
 	// Threshold is the score at or above which a review approves.
 	Threshold float64
 	// Backend is the reviewer command as argv (program + args), executed
-	// without a shell: prompt in, structured response out.
+	// without a shell: prompt in, structured response out. It comes from
+	// the user file or --backend only — never from the reviewed repo, which
+	// would let a checkout choose the model that judges it.
 	Backend []string
 	// Depth is the default review depth when no flag selects one.
 	Depth Depth
@@ -289,11 +296,21 @@ type fileConfig struct {
 func Load(repoRoot string, ov Overrides) (*Config, error) {
 	cfg := Default()
 
+	// The user config is the only source of the reviewer backend, so a path
+	// that cannot be resolved must not read as "no user config": that failure
+	// path would emit the same value as success — a review run under a
+	// reviewer the operator never chose, at a normal exit code.
 	userPath, err := UserConfigPath()
-	if err == nil {
-		if err := mergeFile(cfg, userPath, true); err != nil {
-			return nil, err
-		}
+	if err != nil {
+		// Not fatal — om still runs where there is no HOME (containers, CI)
+		// — but it must not read as "no user config". The operator config is
+		// the only source of the reviewer backend, so this path otherwise
+		// emits the same value as success: a review under a reviewer nobody
+		// chose, at a normal exit code. runReview prints Warnings.
+		cfg.Warnings = append(cfg.Warnings, fmt.Sprintf(
+			"config: cannot locate the operator config that names the reviewer (%v); reviewing with the built-in default backend", err))
+	} else if err := mergeFile(cfg, userPath, true); err != nil {
+		return nil, err
 	}
 	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName), false); err != nil {
 		return nil, err
@@ -366,14 +383,15 @@ func (e *FileError) Unwrap() error { return e.err }
 // always a *FileError. A context_file setting is recorded but not read
 // yet — see resolveContextFile — so a lower-precedence file's
 // context_file can be overridden before it is ever opened.
-// mergeFile merges one config file into cfg. allowBackend distinguishes the
-// operator's user config, which chooses the reviewer, from a repo's .om.json,
-// which does not: the backend names the model and the credentials that review
-// the repo, and letting a checkout choose those made the reviewer expensive to
-// change (sha-pinned in every Gas Town rig's harness manifest) and dependent on
-// which checkout it was read from. The key is still accepted and ignored rather
-// than rejected, because Load uses DisallowUnknownFields and every .om.json in
-// the fleet still carries one.
+//
+// allowBackend distinguishes the operator's user config, which chooses the
+// reviewer, from a repo's .om.json, which does not: the backend names the
+// model and the credentials that review the repo, and letting a checkout
+// choose those made the reviewer both expensive to change (sha-pinned in
+// every Gas Town rig's harness manifest) and dependent on which checkout it
+// was read from. A repo file's "backend" is accepted and ignored rather than
+// rejected, because Load uses DisallowUnknownFields and every .om.json in the
+// fleet still carries one; the operator is warned, and runReview prints it.
 func mergeFile(cfg *Config, path string, allowBackend bool) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {

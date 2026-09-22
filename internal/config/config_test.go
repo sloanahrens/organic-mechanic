@@ -106,51 +106,6 @@ func TestDefaultBackendNeverBypassesPermissions(t *testing.T) {
 	}
 }
 
-// TestRepoConfigCarriesHardenedBackendFlags pins the om-y5j fix's second
-// major finding: overriding backend replaces the default argv wholesale, so
-// this repo's own .om.json (the config om's self-review runs under) must
-// restate the hardening explicitly alongside its -p/--model addition. This
-// guards against a future edit to .om.json dropping that hardening silently.
-func TestRepoConfigCarriesHardenedBackendFlags(t *testing.T) {
-	cfg, err := Load("../..", Overrides{})
-	if err != nil {
-		t.Fatalf("Load(repo root) error = %v", err)
-	}
-	argv := cfg.Backend
-	for _, arg := range argv {
-		if strings.Contains(arg, "bypassPermissions") {
-			t.Fatalf(".om.json Backend = %v, must never contain bypassPermissions", argv)
-		}
-	}
-	for _, want := range []string{"--restricted", "--strict-mcp-config"} {
-		if !slices.Contains(argv, want) {
-			t.Errorf(".om.json Backend = %v, want it to include %s", argv, want)
-		}
-	}
-	want := map[string]string{
-		"--tools":              "Read,Grep,Glob",
-		"--permission-prompts": "none",
-	}
-	for flag, wantVal := range want {
-		gotVal := ""
-		found := false
-		for i, arg := range argv {
-			if arg == flag && i+1 < len(argv) {
-				gotVal = argv[i+1]
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf(".om.json Backend = %v, want it to include %s", argv, flag)
-			continue
-		}
-		if gotVal != wantVal {
-			t.Errorf(".om.json Backend %s = %q, want %q", flag, gotVal, wantVal)
-		}
-	}
-}
-
 func TestValidateWarnsWhenRubricOmitsFailOpenBranch(t *testing.T) {
 	repoRoot := t.TempDir()
 	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "correctness", "weight": 2}]}`)

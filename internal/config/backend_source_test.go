@@ -85,3 +85,25 @@ func TestLoad_RepoBackendDoesNotLeakWhenNoUserConfig(t *testing.T) {
 		t.Errorf("Backend[0] = %q, want the default %q", got.Backend[0], Default().Backend[0])
 	}
 }
+
+// An unresolvable operator config path must not read as "no user config":
+// that source is the only place the reviewer is named, so its failure path
+// would otherwise emit the same value as its success path.
+func TestLoad_UnresolvableUserConfigWarnsRatherThanPassingSilently(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+
+	got, err := Load(t.TempDir(), Overrides{})
+	if err != nil {
+		t.Fatalf("Load() error = %v, want it to still load where there is no HOME", err)
+	}
+	var found bool
+	for _, w := range got.Warnings {
+		if strings.Contains(w, "reviewer") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Warnings = %v, want one saying the reviewer fell back to the built-in default", got.Warnings)
+	}
+}
