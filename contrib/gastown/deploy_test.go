@@ -602,8 +602,8 @@ func TestDeploySourceHashFailureIsSurfaced(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("unreadable source: exit %d, want 1\n%s", code, out)
 	}
-	if !strings.Contains(out, "ERROR") {
-		t.Fatalf("sha256 failure not logged as an error:\n%s", out)
+	if !strings.Contains(out, relOMGate+": ERROR — sha256 of source") {
+		t.Fatalf("sha256 failure not logged as a source-hash error naming the file:\n%s", out)
 	}
 
 	got := readManifestHash(t, h.manifest(), relOMGate)
@@ -637,13 +637,96 @@ func TestDeployTargetHashFailureIsSurfaced(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("unreadable target: exit %d, want 1\n%s", code, out)
 	}
-	if !strings.Contains(out, "ERROR") {
-		t.Fatalf("sha256 failure not logged as an error:\n%s", out)
+	if !strings.Contains(out, relOMGate+": ERROR — sha256 of installed file") {
+		t.Fatalf("sha256 failure not logged as an installed-file-hash error naming the file:\n%s", out)
 	}
 
 	got := readManifestHash(t, h.manifest(), relOMGate)
 	if got != before {
 		t.Fatalf("manifest record corrupted by sha256 failure: got %q, want prior hash %q", got, before)
+	}
+}
+
+// om-7te: the om binary stamp has the same empty-sha256 fail-open risk as
+// the copied files above — an unreadable binary (still satisfies -f) must
+// not compute as an empty hash and get silently treated as "no binary
+// resolved", the sentinel this script also uses for "not installed". Left
+// unguarded, that would also let the empty hash get compared against the
+// prior stamp and misreported as a genuine binary change.
+func TestDeployOMBinaryHashFailureIsSurfaced(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses the permission check this test relies on")
+	}
+	h := newHarness(t)
+	binPath := h.writeFakeOMBinary("1.4.0")
+	h.run("--om-binary", binPath) // establish baseline
+
+	before := readManifestField(t, h.manifest())
+	if before.OMBinary.SHA256 == "" {
+		t.Fatal("setup: expected a real om_binary.sha256 after the first deploy")
+	}
+
+	if err := os.Chmod(binPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(binPath, 0o755)
+
+	out, code := h.run("--om-binary", binPath)
+	if code != 1 {
+		t.Fatalf("unreadable om binary: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "om binary: ERROR — sha256 of "+binPath) {
+		t.Fatalf("sha256 failure not logged as an om-binary-hash error naming the file:\n%s", out)
+	}
+	if strings.Contains(out, "om binary: CHANGED") {
+		t.Fatalf("hash failure wrongly reported as a genuine binary change:\n%s", out)
+	}
+
+	got := readManifestField(t, h.manifest())
+	if got.OMBinary.SHA256 != before.OMBinary.SHA256 {
+		t.Fatalf("manifest om_binary record corrupted by sha256 failure: got %q, want prior hash %q", got.OMBinary.SHA256, before.OMBinary.SHA256)
+	}
+}
+
+// om-7te: same guard for the rubric (.om.json) stamp.
+func TestDeployRubricHashFailureIsSurfaced(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses the permission check this test relies on")
+	}
+	h := newHarness(t)
+	rubricPath := filepath.Join(h.town, "fixtures", ".om.json")
+	if err := os.MkdirAll(filepath.Dir(rubricPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rubricPath, []byte(`{"rubric":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.run("--rubric", rubricPath) // establish baseline
+
+	before := readManifestField(t, h.manifest())
+	if before.Rubric.SHA256 == "" {
+		t.Fatal("setup: expected a real rubric.sha256 after the first deploy")
+	}
+
+	if err := os.Chmod(rubricPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(rubricPath, 0o644)
+
+	out, code := h.run("--rubric", rubricPath)
+	if code != 1 {
+		t.Fatalf("unreadable rubric: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "rubric: ERROR — sha256 of "+rubricPath) {
+		t.Fatalf("sha256 failure not logged as a rubric-hash error naming the file:\n%s", out)
+	}
+	if strings.Contains(out, ".om.json (rubric): CHANGED") {
+		t.Fatalf("hash failure wrongly reported as a genuine rubric change:\n%s", out)
+	}
+
+	got := readManifestField(t, h.manifest())
+	if got.Rubric.SHA256 != before.Rubric.SHA256 {
+		t.Fatalf("manifest rubric record corrupted by sha256 failure: got %q, want prior hash %q", got.Rubric.SHA256, before.Rubric.SHA256)
 	}
 }
 
