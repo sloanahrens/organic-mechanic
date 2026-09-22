@@ -730,6 +730,70 @@ func TestDeployRubricHashFailureIsSurfaced(t *testing.T) {
 	}
 }
 
+// om-aag: an explicit --rubric pointing at a path that does not exist must
+// not abort the script under `set -u` — the resolution branch for an
+// explicit --rubric arg left rubric_hash unassigned when the path was
+// missing, and every later reference to $rubric_hash then crashed the whole
+// run (including the 3 files that had nothing to do with the rubric).
+func TestDeployMissingRubricArgDoesNotAbort(t *testing.T) {
+	h := newHarness(t)
+	out, code := h.run("--rubric", filepath.Join(h.town, "does-not-exist", ".om.json"))
+	if code != 0 {
+		t.Fatalf("missing --rubric path: exit %d, want 0\n%s", code, out)
+	}
+	if strings.Contains(out, "unbound variable") {
+		t.Fatalf("deploy.sh crashed on unbound rubric_hash:\n%s", out)
+	}
+	if !strings.Contains(out, "rubric not found at") {
+		t.Fatalf("output doesn't report the missing rubric path:\n%s", out)
+	}
+	if got, want := sha256File(t, h.target(relOMGate)), sha256File(t, h.source("om-gate.sh")); got != want {
+		t.Fatalf("target hash = %s, want %s — files should still deploy despite the missing rubric", got, want)
+	}
+}
+
+// om-aag: the rubric and om binary aren't copied by this script (see the
+// comment above their resolution) — they're resolved and stamped, not
+// deployed. A hash failure on either must therefore not suppress
+// deployed_at/source_commit when the 3 files this script actually writes
+// all landed in sync; that would be a genuinely blocked run's signature
+// (TestDeployBlockedRunDoesNotRefreshTimestampOrCommit), and this isn't one.
+func TestDeployRubricHashFailureDoesNotSuppressStamp(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses the permission check this test relies on")
+	}
+	h := newHarness(t)
+	rubricPath := filepath.Join(h.town, "fixtures", ".om.json")
+	if err := os.MkdirAll(filepath.Dir(rubricPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rubricPath, []byte(`{"rubric":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(rubricPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(rubricPath, 0o644)
+
+	out, code := h.run("--rubric", rubricPath)
+	if code != 1 {
+		t.Fatalf("unreadable rubric: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "rubric: ERROR — sha256 of "+rubricPath) {
+		t.Fatalf("sha256 failure not logged as a rubric-hash error naming the file:\n%s", out)
+	}
+
+	if got := readManifestString(t, h.manifest(), "deployed_at"); got == "" {
+		t.Fatalf("rubric hash failure suppressed deployed_at stamp despite all 3 files landing in sync")
+	}
+	if got := readManifestHash(t, h.manifest(), relOMGate); got == "" {
+		t.Fatalf("rubric hash failure left the deployed file's hash unrecorded")
+	}
+	if !strings.Contains(out, "manifest written:") {
+		t.Fatalf("output doesn't confirm the manifest was written:\n%s", out)
+	}
+}
+
 func TestDeployMissingSourceArtifactFails(t *testing.T) {
 	h := newHarness(t)
 	if err := os.Remove(h.source("om-gate.sh")); err != nil {

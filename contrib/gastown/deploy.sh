@@ -506,6 +506,15 @@ for current_rig in $rig_names; do
   [ -f "$manifest" ] && manifest_json="$(cat "$manifest")"
 
   status=0
+  # files_status tracks only the 3 managed files (om-gate.sh, the formula
+  # overlay, the directive) — the artifacts this script actually writes.
+  # om_binary_hash_failed/rubric_hash_failed below also raise $status (so
+  # --check and the exit code still flag them), but content_status further
+  # down must stay narrower: the om binary and rubric aren't copied by this
+  # script (see the comment above their resolution), so a hash failure on
+  # either must not suppress deployed_at/source_commit when the 3 files that
+  # were actually deployed landed cleanly.
+  files_status=0
   rubric_hash_failed="no"
   if [ "$om_binary_hash_failed" = "yes" ]; then
     status=1
@@ -551,6 +560,7 @@ for current_rig in $rig_names; do
     else
       log "rubric not found at $rubric_arg"
       rubric_path=""
+      rubric_hash=""
     fi
   fi
 
@@ -618,6 +628,7 @@ for current_rig in $rig_names; do
     if [ -z "$src_hash" ]; then
       log "$target_rel: ERROR — sha256 of source $src_path came back empty (sha256sum/shasum failed?); leaving manifest record untouched"
       status=1
+      files_status=1
       i=$((i + 1))
       continue
     fi
@@ -629,6 +640,7 @@ for current_rig in $rig_names; do
       if [ -z "$installed_hash" ]; then
         log "$target_rel: ERROR — sha256 of installed file $target_path came back empty (sha256sum/shasum failed?); leaving manifest record untouched"
         status=1
+        files_status=1
         i=$((i + 1))
         continue
       fi
@@ -666,6 +678,7 @@ for current_rig in $rig_names; do
           else
             log "$target_rel: ERROR — failed to write $target_path"
             status=1
+            files_status=1
           fi
         else
           if [ "$state" = "UNMANAGED" ]; then
@@ -674,6 +687,7 @@ for current_rig in $rig_names; do
             log "$target_rel: hand-edited since last deploy — NOT overwriting (rerun with --force to replace, or merge your edits back into $src)"
           fi
           status=1
+          files_status=1
         fi
         ;;
       MISSING|DRIFTED)
@@ -684,6 +698,7 @@ for current_rig in $rig_names; do
         else
           log "$target_rel: ERROR — failed to deploy $target_path"
           status=1
+          files_status=1
         fi
         ;;
     esac
@@ -728,7 +743,13 @@ for current_rig in $rig_names; do
   # $status is reused as the mail-send outcome next, but the manifest stamp
   # further down must reflect whether the deployed *content* landed, not
   # whether the follow-up notification succeeded.
-  content_status="$status"
+  #
+  # om-aag: use $files_status, not $status — $status also carries
+  # om_binary_hash_failed/rubric_hash_failed, and neither the om binary nor
+  # the rubric is copied by this script (they're resolved, not deployed), so
+  # a hash failure on either must not suppress deployed_at/source_commit when
+  # the 3 files this script actually writes are all in sync.
+  content_status="$files_status"
 
   # --notify: tell the refinery a harness change landed
   changed_items=()
