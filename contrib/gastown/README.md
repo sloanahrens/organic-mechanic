@@ -70,10 +70,14 @@ default; pass `--town <path>` for a non-default town root).
 version-stamped manifest (source commit + per-file sha256) to
 `~/gt/<rig>/.gastown-harness-manifest.json`, and on every subsequent run
 classifies each artifact as already in sync, needing an update, missing,
-hand-edited since the last deploy, or unmanaged (differs from source with
-no manifest record at all — e.g. installed via the old bare-`cp` steps, or
-never yet deployed once). Hand-edited and unmanaged files are treated the
-same way: never silently clobbered; rerun with `--force` to replace one
+hand-edited since the last deploy, or — when there's no manifest record at
+all (e.g. installed via the old bare-`cp` steps, or never yet deployed
+once) — stale or unmanaged. Those last two are distinguished by walking the
+source file's git history: content that matches an *older* shipped
+revision is stale, and auto-upgrades to the current source just like
+ordinary drift, no `--force` needed; content that matches no revision at
+all is unmanaged, and is treated like a hand edit — never silently
+clobbered. Rerun with `--force` to replace an unmanaged or hand-edited file
 anyway, or merge your edits back into the source file here first. Run
 `./deploy.sh --rig <rig> --check` any time to report drift without
 writing anything (exit 1 if anything is out of sync) — this is the
@@ -107,9 +111,12 @@ If your rig already has a refinery directive or a `mol-refinery-patrol`
 overlay with content beyond this harness, merge this content into the
 existing files by hand instead of running `deploy.sh` over them — a rig
 in that state has no manifest yet, so `deploy.sh` will report each
-artifact as unmanaged and exit 1 rather than upgrade it, until you either
-run `--force` (only once you've confirmed the diff is safe to lose) or
-hand-merge the differences and let a clean run establish the manifest.
+artifact as unmanaged and exit 1 rather than upgrade it (unless the
+installed content turns out to match an older shipped revision, in which
+case it's classified stale and upgraded automatically — see above), until
+you either run `--force` (only once you've confirmed the diff is safe to
+lose) or hand-merge the differences and let a clean run establish the
+manifest.
 
 **After a deploy that changes the overlay or directive, re-read is your
 job, not the tooling's.** `om-gate.sh` is invoked fresh on every gate run,
