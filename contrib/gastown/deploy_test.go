@@ -134,23 +134,37 @@ func (h *harness) commitAll(t *testing.T, msg string) {
 	gitRun(t, h.srcRoot, "commit", "-q", "-m", msg)
 }
 
-// shellTools are the external commands deploy.sh needs to complete a run.
-// binDirWithout links all of them into a fresh directory except the ones
+// shellTools are the external commands deploy.sh calls, and therefore the
+// whole contents of the PATH binDirWithout hands a test run. The list is a
+// contract, not a convenience: a tool omitted here is missing from the run,
+// and a guard that shells out to a missing tool reads as a guard that passed
+// (om-d4p: find, which drives the non-git branch of check_rig_dirty).
+var shellTools = []string{
+	"jq", "awk", "shasum", "sha256sum", "dirname", "basename", "cat", "cp",
+	"mv", "mkdir", "rm", "date", "mktemp", "chmod", "diff", "ls", "find",
+}
+
+// binDirWithout links the shellTools into a fresh directory except the ones
 // named, so a test can run deploy.sh with a tool genuinely absent from PATH
 // — the difference between "the guard was skipped" and "the guard could not
 // run" is the whole point of the fail-closed cases.
-var shellTools = []string{
-	"jq", "awk", "shasum", "sha256sum", "dirname", "basename", "cat", "cp",
-	"mv", "mkdir", "rm", "date", "mktemp", "chmod", "diff", "ls",
-}
-
+//
+// Because the directory becomes the whole PATH, the excluded tool is gone and
+// so is everything shellTools does not list — which is the trap the list sets
+// for whoever edits deploy.sh next (om-d4p). Two properties are asserted
+// rather than left to the call site to assume: a named tool really was on the
+// real PATH (subtracting one that was never there tests nothing), and it is
+// really unresolvable through the PATH this returns.
 func binDirWithout(t *testing.T, exclude ...string) string {
 	t.Helper()
-	dir := t.TempDir()
 	skip := map[string]bool{}
 	for _, e := range exclude {
 		skip[e] = true
+		if _, err := exec.LookPath(e); err != nil {
+			t.Fatalf("binDirWithout(%v): %s is not on the real PATH — nothing to remove, and the run would not differ from an unpatched one: %v", exclude, e, err)
+		}
 	}
+	dir := t.TempDir()
 	for _, tool := range shellTools {
 		if skip[tool] {
 			continue
@@ -164,6 +178,15 @@ func binDirWithout(t *testing.T, exclude ...string) string {
 		}
 		if err := os.Symlink(path, filepath.Join(dir, tool)); err != nil {
 			t.Fatal(err)
+		}
+	}
+	// The property the fail-closed tests rest on, probed on the filesystem
+	// rather than inferred from the loop above: nothing named here resolves
+	// through the PATH this returns, so "git is not on PATH" is a fact about
+	// the run and not a reading of the call site.
+	for _, e := range exclude {
+		if _, err := os.Lstat(filepath.Join(dir, e)); !os.IsNotExist(err) {
+			t.Fatalf("binDirWithout(%v): %s is still resolvable in the mirror PATH (lstat err=%v)", exclude, e, err)
 		}
 	}
 	return dir
@@ -1031,6 +1054,33 @@ func TestDeployGuardFailsClosedWhenGitMissing(t *testing.T) {
 			t.Fatalf("skip was silent:\n%s", out)
 		}
 	})
+}
+
+// Removing git from PATH must remove ONLY git. binDirWithout builds the run's
+// PATH by listing shellTools, so a tool it omits is absent from the run too,
+// and the non-git branch of check_rig_dirty is driven by `find`: with find off
+// PATH that loop reads zero items and reports any target clean, i.e. the guard
+// silently passes instead of refusing. That is exactly the failure a
+// fail-closed test exists to catch, so it gets its own case here (om-d4p).
+func TestDeployGuardRefusesUntrackedTargetWithoutGit(t *testing.T) {
+	h := newHarness(t) // no checkout: this is the non-git guard branch
+	if err := os.MkdirAll(filepath.Join(h.town, h.rig), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.town, h.rig, "leftover.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := h.runEnv([]string{"PATH=" + binDirWithout(t, "git")})
+	if code != 2 {
+		t.Fatalf("deploy with git off PATH onto a target holding an untracked file: exit %d, want 2\n%s", code, out)
+	}
+	if !strings.Contains(out, "untracked content") {
+		t.Fatalf("refusal does not name the untracked-content guard:\n%s", out)
+	}
+	if _, err := os.Stat(h.target(relOMGate)); !os.IsNotExist(err) {
+		t.Fatalf("deployed onto a target with untracked content: err=%v", err)
+	}
 }
 
 // The deployed gate must be executable: the README's smoke test runs
