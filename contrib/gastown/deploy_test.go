@@ -655,6 +655,31 @@ func TestDeployCheckToleratesSameSourceOMBinaryRebuild(t *testing.T) {
 	}
 }
 
+// --check must NOT tolerate a hash difference when both binaries are
+// stamped "unknown" — the Makefile's GIT_COMMIT fallback when `git
+// rev-parse` fails (no git, or a source tree that isn't a checkout). Unlike
+// a real source-commit stamp, "unknown" can't distinguish one source tree
+// from another, so two "unknown"-stamped binaries are not proof of a
+// same-source rebuild and must still be flagged as changed (om-k20).
+func TestDeployCheckDoesNotTolerateUnknownVersionOMBinaryRebuild(t *testing.T) {
+	h := newHarness(t)
+	binPath := h.writeFakeOMBinary("unknown")
+	h.run("--om-binary", binPath) // establish baseline
+
+	rewriteFakeOMBinary(t, binPath, "unknown", "rebuild-1")
+
+	out, code := h.run("--check", "--om-binary", binPath)
+	if code != 1 {
+		t.Fatalf("check after unknown-version binary change: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "om binary: CHANGED since last deploy") {
+		t.Fatalf("check output doesn't report the change:\n%s", out)
+	}
+	if strings.Contains(out, "same-source rebuild") {
+		t.Fatalf("check output wrongly trusts \"unknown\" as a version stamp:\n%s", out)
+	}
+}
+
 // --check must still flag a genuine om binary change (a different version,
 // meaning different source) as drift, even though the tolerance above
 // exists — the version match is what makes a hash difference safe to
