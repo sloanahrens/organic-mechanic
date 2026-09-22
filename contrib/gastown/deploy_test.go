@@ -573,6 +573,80 @@ func TestDeployAtomicWriteLeavesTargetIntactOnDirFailure(t *testing.T) {
 	}
 }
 
+// om-ag0: an unchecked sha256_of failure (unreadable source file — the
+// preflight loop only checks -f, which is satisfied by an unreadable regular
+// file) must not fall through as an empty hash, since the manifest already
+// uses "" to mean "never deployed" (UNMANAGED). Silently writing that same
+// empty string into a real files[] record would make a hash-command failure
+// indistinguishable from a legitimate never-deployed sentinel on the next
+// run.
+func TestDeploySourceHashFailureIsSurfaced(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses the permission check this test relies on")
+	}
+	h := newHarness(t)
+	h.run() // establish a clean deployed state with a real recorded hash
+
+	before := readManifestHash(t, h.manifest(), relOMGate)
+	if before == "" {
+		t.Fatal("setup: expected a real manifest hash after the first deploy")
+	}
+
+	src := h.source("om-gate.sh")
+	if err := os.Chmod(src, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(src, 0o644)
+
+	out, code := h.run()
+	if code != 1 {
+		t.Fatalf("unreadable source: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "ERROR") {
+		t.Fatalf("sha256 failure not logged as an error:\n%s", out)
+	}
+
+	got := readManifestHash(t, h.manifest(), relOMGate)
+	if got != before {
+		t.Fatalf("manifest record corrupted by sha256 failure: got %q, want prior hash %q", got, before)
+	}
+}
+
+// om-ag0: same guard, target side — an unreadable installed file (still
+// satisfies -f) must not compute as an empty installed_hash and get taken
+// for a legitimate state transition.
+func TestDeployTargetHashFailureIsSurfaced(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses the permission check this test relies on")
+	}
+	h := newHarness(t)
+	h.run() // establish a clean deployed state with a real recorded hash
+
+	before := readManifestHash(t, h.manifest(), relOMGate)
+	if before == "" {
+		t.Fatal("setup: expected a real manifest hash after the first deploy")
+	}
+
+	target := h.target(relOMGate)
+	if err := os.Chmod(target, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(target, 0o644)
+
+	out, code := h.run()
+	if code != 1 {
+		t.Fatalf("unreadable target: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "ERROR") {
+		t.Fatalf("sha256 failure not logged as an error:\n%s", out)
+	}
+
+	got := readManifestHash(t, h.manifest(), relOMGate)
+	if got != before {
+		t.Fatalf("manifest record corrupted by sha256 failure: got %q, want prior hash %q", got, before)
+	}
+}
+
 func TestDeployMissingSourceArtifactFails(t *testing.T) {
 	h := newHarness(t)
 	if err := os.Remove(h.source("om-gate.sh")); err != nil {
