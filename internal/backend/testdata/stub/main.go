@@ -159,13 +159,14 @@ func main() {
 		// from "sleep"'s merely-slow one.
 		time.Sleep(time.Minute)
 	case "printenv":
-		// Reports the env vars the cmux-shim guard cares about, so tests
-		// can verify the backend spawn always disables cmux hooks and
-		// strips the shim from PATH regardless of the parent environment.
+		// Reports the env vars guardedEnv curates, so tests can verify the
+		// backend spawn always disables cmux hooks, strips the shim from
+		// PATH, and withholds the caller's CLAUDE_CONFIG_DIR — regardless
+		// of what the parent environment contains.
 		out, err := json.Marshal(map[string]any{
 			"score":    0.9,
 			"verdict":  "approve",
-			"summary":  fmt.Sprintf("hooks=%s path=%s", os.Getenv("CMUX_CLAUDE_HOOKS_DISABLED"), os.Getenv("PATH")),
+			"summary":  fmt.Sprintf("hooks=%s path=%s claudeconfigdir=%s", os.Getenv("CMUX_CLAUDE_HOOKS_DISABLED"), os.Getenv("PATH"), os.Getenv("CLAUDE_CONFIG_DIR")),
 			"findings": []any{},
 		})
 		if err != nil {

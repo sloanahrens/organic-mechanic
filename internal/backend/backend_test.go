@@ -565,3 +565,30 @@ func TestRunCanceledContext(t *testing.T) {
 		t.Errorf("Run error = %v, want context canceled", err)
 	}
 }
+
+// TestRunDoesNotInheritClaudeConfigDir: the reviewer's credentials must be a
+// property of the reviewer, not of whoever invoked om.
+//
+// CLAUDE_CONFIG_DIR selects which claude identity (and therefore which
+// account, plan and model access) the backend authenticates as. Inheriting it
+// meant the same .om.json resolved differently per caller: run from an agent
+// whose config dir holds no plan login, a claude backend fails "Not logged in"
+// while the identical command succeeds from a shell that has one. That took
+// the Gas Town merge gate down town-wide on 2026-09-22. It belongs in the same
+// class as the cmux shim PATH entry guardedEnv already strips.
+func TestRunDoesNotInheritClaudeConfigDir(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(string(filepath.Separator), "some", "caller", "config-dir"))
+
+	res, err := Run(context.Background(), []string{stubPath, "printenv"}, "prompt", nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	// Positive control: the stub must actually be reporting the variable,
+	// or this test passes for the wrong reason.
+	if !strings.Contains(res.Summary, "claudeconfigdir=") {
+		t.Fatalf("summary = %q does not report claudeconfigdir at all; the test is blind", res.Summary)
+	}
+	if !strings.Contains(res.Summary, "claudeconfigdir=\n") && !strings.HasSuffix(res.Summary, "claudeconfigdir=") {
+		t.Errorf("summary = %q, want CLAUDE_CONFIG_DIR withheld from the backend environment", res.Summary)
+	}
+}

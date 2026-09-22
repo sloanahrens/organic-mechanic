@@ -41,6 +41,10 @@ import (
 const (
 	cmuxHooksDisabledEnv = "CMUX_CLAUDE_HOOKS_DISABLED"
 	cmuxShimMarker       = "cmux-cli-shims"
+	// claudeConfigDirEnv selects the claude CLI's config and credential
+	// directory. guardedEnv withholds it from the backend — see the case
+	// there for why.
+	claudeConfigDirEnv = "CLAUDE_CONFIG_DIR"
 )
 
 // Run executes the backend argv, writes prompt to its stdin, and parses
@@ -158,6 +162,14 @@ func guardedEnv(env []string) []string {
 			out = append(out, cmuxHooksDisabledEnv+"=1")
 		case "PATH":
 			out = append(out, "PATH="+stripShimFromPath(val))
+		case claudeConfigDirEnv:
+			// Dropped, never forwarded. This selects which claude identity
+			// the backend authenticates as, so inheriting it made the
+			// reviewer's credentials a property of the caller rather than
+			// of the reviewer: the same backend argv succeeded from a shell
+			// holding a plan login and failed "Not logged in" from an agent
+			// whose config dir held none. The reviewer runs as the machine's
+			// default identity, the same way for every caller.
 		default:
 			out = append(out, kv)
 		}
