@@ -261,6 +261,20 @@ func readManifestHash(t *testing.T, manifestPath, rel string) string {
 	return m.Files[rel]
 }
 
+func readManifestString(t *testing.T, manifestPath, field string) string {
+	t.Helper()
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	v, _ := m[field].(string)
+	return v
+}
+
 func TestDeployFreshInstall(t *testing.T) {
 	h := newHarness(t)
 	out, code := h.run()
@@ -357,6 +371,49 @@ func TestDeployNoManifestDiffIsBlockedNotClobbered(t *testing.T) {
 		if got := readManifestHash(t, h.manifest(), relOMGate); got != "" {
 			t.Fatalf("blocked unmanaged file got a manifest entry on run %d: %q", attempt, got)
 		}
+	}
+}
+
+// om-n7i: a blocked run (a hand-edited target left in place, so zero bytes
+// from the run's source_commit actually landed) must not re-stamp
+// deployed_at/source_commit as if the rig were now at that commit — only
+// carried-forward values (or per-file hashes for what did change) may move.
+func TestDeployBlockedRunDoesNotRefreshTimestampOrCommit(t *testing.T) {
+	h := newHarness(t)
+	h.initSourceRepo(t)
+
+	out, code := h.run()
+	if code != 0 {
+		t.Fatalf("initial run: exit %d, want 0\n%s", code, out)
+	}
+	firstCommit := readManifestString(t, h.manifest(), "source_commit")
+	firstDeployedAt := readManifestString(t, h.manifest(), "deployed_at")
+	if firstCommit == "" || firstDeployedAt == "" {
+		t.Fatalf("initial manifest missing source_commit/deployed_at: commit=%q deployed_at=%q", firstCommit, firstDeployedAt)
+	}
+
+	// Hand-edit a deployed target so the next run is blocked on it.
+	appendLine(t, h.target(relOMGate), "# local hand edit")
+
+	// Advance the source repo's HEAD without touching any of the three
+	// copied artifacts, so the only thing distinguishing the blocked run
+	// from the first is which commit it would stamp if the bug were still
+	// present.
+	if err := os.WriteFile(filepath.Join(h.srcRoot, "UNRELATED.txt"), []byte("unrelated change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.commitAll(t, "unrelated change")
+	gitRun(t, h.srcRoot, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+	out, code = h.run()
+	if code != 1 {
+		t.Fatalf("blocked run: exit %d, want 1\n%s", code, out)
+	}
+	if got := readManifestString(t, h.manifest(), "source_commit"); got != firstCommit {
+		t.Fatalf("blocked run re-stamped source_commit: got %q want carried-forward %q", got, firstCommit)
+	}
+	if got := readManifestString(t, h.manifest(), "deployed_at"); got != firstDeployedAt {
+		t.Fatalf("blocked run re-stamped deployed_at: got %q want carried-forward %q", got, firstDeployedAt)
 	}
 }
 
