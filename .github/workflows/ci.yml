@@ -9,23 +9,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
-      - run: make test
-  lint:
-    runs-on: self-hosted
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v4
-      - run: make lint
-  coverage:
-    runs-on: self-hosted
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v4
-      # No continue-on-error here: this job re-runs the suite to produce a
-      # coverage profile, and a failing suite must fail this job's status
-      # rather than being silently reported as "no coverage data" — the
-      # `test` job is the primary gate, but a red suite must not be able to
-      # hide behind a green coverage check too (om-9xn).
+      # No continue-on-error here: a failing suite must fail this job's
+      # status rather than being silently reported as "no coverage data".
       - name: Run tests with coverage
         run: go test ./... -coverprofile=coverage.out
       - name: Publish per-package coverage summary
@@ -38,18 +23,18 @@ jobs:
               echo '```'
               go tool cover -func=coverage.out
               echo '```'
+              # Only print the internal/cli caveat while it's still true —
+              # keyed off the coverage data printed just above, not off
+              # whether a *_test.go file merely exists in the package,
+              # so a file that covers nothing can't silently suppress it.
+              if ! go tool cover -func=coverage.out | awk '$1 ~ /internal\/cli\// { n=$NF; sub(/%/, "", n); if (n + 0 > 0) found=1 } END { exit !found }'; then
+                echo
+                echo "_internal/cli shows ~0% here: it is covered behaviorally by the e2e suite,"
+                echo "which drives the built binary across the process boundary rather than"
+                echo "calling into the package in-process._"
+              fi
             else
               echo "_No coverage data produced (test run failed before writing a profile)._"
-            fi
-            # Only print the internal/cli caveat while it's still true —
-            # once that package gets unit tests, coverage.out will show it,
-            # and this note would go stale and start contradicting the data
-            # printed just above it.
-            if [ ! -f coverage.out ] || ! find internal/cli -name '*_test.go' -print -quit | grep -q .; then
-              echo
-              echo "_internal/cli shows ~0% here: it is covered behaviorally by the e2e suite,"
-              echo "which drives the built binary across the process boundary rather than"
-              echo "calling into the package in-process._"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
         # continue-on-error stays here, not on the test step above: the
@@ -57,3 +42,9 @@ jobs:
         # test failure, but a glitch in this reporting step itself must
         # never flip an already-correct job status.
         continue-on-error: true
+  lint:
+    runs-on: self-hosted
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+      - run: make lint
