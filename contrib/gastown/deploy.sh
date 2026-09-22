@@ -686,6 +686,12 @@ for current_rig in $rig_names; do
     i=$((i + 1))
   done
 
+  # om-5o2: snapshot deploy status before the notify step below can taint it.
+  # $status is reused as the mail-send outcome next, but the manifest stamp
+  # further down must reflect whether the deployed *content* landed, not
+  # whether the follow-up notification succeeded.
+  content_status="$status"
+
   # --notify: tell the refinery a harness change landed
   changed_items=()
   i=0
@@ -728,13 +734,17 @@ re-read overlay and directive before the next cycle; restart if mid-cycle"
   fi
 
   # om-n7i: deployed_at/source_commit assert "the rig is at this commit" —
-  # only true when the run actually landed everything it could (status 0).
-  # A blocked run (HAND_EDITED/UNMANAGED left in place, or a copy failure)
+  # only true when the run actually landed everything it could (content_status
+  # 0). A blocked run (HAND_EDITED/UNMANAGED left in place, or a copy failure)
   # installs zero bytes from source_commit, so re-stamping it here would
   # claim a commit the rig never received. Carry the prior manifest's
   # timestamp/commit forward instead (or omit them if it had none) — the
   # per-file hashes above are already correctly preserved either way.
-  if [ "$status" -eq 0 ]; then
+  #
+  # om-5o2: this must key off content_status, not $status — a --notify mail
+  # failure sets $status=1 too, but doesn't mean the deployed content failed
+  # to land, so it must not suppress the stamp.
+  if [ "$content_status" -eq 0 ]; then
     manifest_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     manifest_commit="$source_commit"
   else
@@ -761,7 +771,7 @@ re-read overlay and directive before the next cycle; restart if mid-cycle"
      + (if $notified_at != "" then {notified_at: $notified_at} else {} end)
      + (if $forced == "yes" then {forced: true} else {} end)' \
     > "$tmp_manifest" && mkdir -p "$rig_dir" && mv "$tmp_manifest" "$manifest"; then
-    if [ "$status" -eq 0 ]; then
+    if [ "$content_status" -eq 0 ]; then
       log "$rig: manifest written: $manifest (source commit $source_commit)"
     else
       log "$rig: manifest updated to reflect actual on-disk state: $manifest — deploy incomplete (resolve blocked/failed files above, or rerun with --force)"
