@@ -43,8 +43,9 @@ concrete command into the workflow the refinery actually sees at
 Gastown's config-level gates (`merge_queue.gates` in rig settings) are
 static shell commands run with **no per-MR context** — no branch name, no
 MR bead id, no worker identity reaches the command. om's gate needs all
-three (to review the right diff and route findings to the MR bead). The
-agent-driven `mol-refinery-patrol` formula has that context at the
+three: the branch to review the right diff, the MR bead id to route
+findings, and worker identity for escalation context if recording fails.
+The agent-driven `mol-refinery-patrol` formula has that context at the
 `quality-review` step, so the overlay registers the gate there. The
 gate is still a named shell command with exit-code semantics — the
 mechanism the refinery already understands.
