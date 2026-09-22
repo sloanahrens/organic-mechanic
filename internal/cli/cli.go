@@ -209,8 +209,9 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// one was actually set, say so: otherwise a deployment that credentials
 	// the reviewer through the environment sees only the backend's own
 	// authentication failure, with nothing pointing at om.
-	for _, name := range backend.WithheldEnv {
-		if _, ok := os.LookupEnv(name); ok {
+	for _, kv := range os.Environ() {
+		name, _, ok := strings.Cut(kv, "=")
+		if ok && backend.IsWithheld(name) {
 			fmt.Fprintf(stderr, "om: warning: %s is set but withheld from the reviewer; declare it in the backend argv instead, e.g. \"backend\": [\"env\", \"%s=...\", \"claude\", \"-p\"]\n", name, name)
 		}
 	}
