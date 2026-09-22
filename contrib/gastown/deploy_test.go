@@ -865,6 +865,61 @@ func TestDeployNotifyIsQuietWhenNothingChanged(t *testing.T) {
 	}
 }
 
+const fakeGTMailFailScript = `#!/usr/bin/env bash
+if [ "${1:-}" = "mail" ] && [ "${2:-}" = "send" ]; then
+  exit 1
+fi
+exit 0
+`
+
+// om-5o2: a --notify mail failure must still exit non-zero (the operator
+// needs to know the refinery wasn't told) but must NOT be mistaken for a
+// blocked deploy — every targeted artifact landed, so deployed_at and
+// source_commit must advance exactly as they would on an unnotified success,
+// not get suppressed/carried-forward the way TestDeployBlockedRunDoesNot
+// RefreshTimestampOrCommit expects for a genuinely blocked run.
+func TestDeployNotifyFailureDoesNotSuppressStamp(t *testing.T) {
+	h := newHarness(t)
+	h.initSourceRepo(t)
+	h.run() // establish a clean baseline
+
+	appendLine(t, h.source("om-gate.sh"), "# upstream change to trigger --notify")
+	h.commitAll(t, "change om-gate.sh")
+	gitRun(t, h.srcRoot, "update-ref", "refs/remotes/origin/main", "HEAD")
+	wantCommit := strings.TrimSpace(gitRun(t, h.srcRoot, "rev-parse", "HEAD"))
+
+	binDir := t.TempDir()
+	writeExecutable(t, filepath.Join(binDir, "gt"), fakeGTMailFailScript)
+
+	out, code := h.runEnv([]string{
+		"PATH=" + binDir + ":" + os.Getenv("PATH"),
+	}, "--notify")
+	if code != 1 {
+		t.Fatalf("--notify deploy with failing mail: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "notify: ERROR") {
+		t.Fatalf("output doesn't report the notify failure:\n%s", out)
+	}
+
+	if got := readManifestString(t, h.manifest(), "source_commit"); got != wantCommit {
+		t.Fatalf("notify failure suppressed source_commit stamp: got %q want %q", got, wantCommit)
+	}
+	if got := readManifestString(t, h.manifest(), "deployed_at"); got == "" {
+		t.Fatalf("notify failure suppressed deployed_at stamp")
+	}
+	if got := readManifestHash(t, h.manifest(), relOMGate); got == "" {
+		t.Fatalf("notify failure left the changed file's hash unrecorded")
+	}
+
+	m := readManifestField(t, h.manifest())
+	if m.NotifiedAt != "" {
+		t.Fatalf("notified_at set despite the mail send failing: %q", m.NotifiedAt)
+	}
+	if !strings.Contains(out, "manifest written:") {
+		t.Fatalf("output doesn't confirm the manifest was written as a normal success:\n%s", out)
+	}
+}
+
 // --force must show what it's about to discard, not just silently
 // overwrite a hand-edited file, and the manifest must record that this run
 // used --force so a later audit can tell a forced overwrite from an
