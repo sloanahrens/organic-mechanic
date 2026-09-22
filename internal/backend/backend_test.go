@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -601,6 +602,27 @@ func TestRunWithholdsCallerIdentityEnv(t *testing.T) {
 		}
 		if strings.Contains(res.Summary, name+"=caller-value-") {
 			t.Errorf("%s reached the backend with the caller's value; it must be withheld", name)
+		}
+	}
+}
+
+// TestWithheldEnvMatchesGuardedEnv pins the exported list against the switch
+// that implements it. They are written separately — the switch so the
+// compiler checks it, the list so callers can name what was dropped — and a
+// variable present in one but not the other is either a silent leak or a
+// warning about a variable that was actually forwarded.
+func TestWithheldEnvMatchesGuardedEnv(t *testing.T) {
+	for _, name := range WithheldEnv {
+		t.Setenv(name, "caller-value")
+	}
+	got := guardedEnv(os.Environ())
+	for _, kv := range got {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if slices.Contains(WithheldEnv, name) {
+			t.Errorf("%s is in WithheldEnv but guardedEnv forwarded it", name)
 		}
 	}
 }

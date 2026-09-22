@@ -860,13 +860,80 @@ func TestRepoBackendIgnoredAndWarned(t *testing.T) {
 	if res.exit != 0 {
 		t.Fatalf("exit = %d, want 0 — the review must proceed under the operator's backend\nstderr:\n%s", res.exit, res.stderr)
 	}
-	if strings.Contains(res.stderr, "repo-chosen-reviewer") && !strings.Contains(res.stderr, "warning") {
-		t.Errorf("stderr suggests the repo's backend was executed:\n%s", res.stderr)
+	// The repo's argv must not have been executed. If it had been, the path
+	// does not exist and om would have exited 2 — so a clean verdict from
+	// the operator's stub is the positive evidence, not the absence of a
+	// string in stderr.
+	if v := parseVerdict(t, res.stdout); v.Verdict != "approve" {
+		t.Errorf("verdict = %q, want the operator's stub verdict", v.Verdict)
 	}
 	if !strings.Contains(res.stderr, "warning") || !strings.Contains(res.stderr, "backend") {
 		t.Errorf("stderr = %q, want a warning that the repo file's backend was ignored", res.stderr)
 	}
 	if !strings.Contains(res.stderr, ".om.json") {
 		t.Errorf("stderr = %q, want the warning to name the file the operator must clean up", res.stderr)
+	}
+}
+
+// TestBackendFlagOverridesOperatorConfig pins --backend, the escape hatch
+// README and docs/spec.md point callers with no operator config at: a
+// container or CI runner that cannot place a file. It is safe for the same
+// reason the operator file is — it comes from whoever invoked om, never from
+// the tree under review — but until now nothing exercised it.
+func TestBackendFlagOverridesOperatorConfig(t *testing.T) {
+	// The staged operator config names the "malformed" stub; the flag names
+	// the good one. If the flag did not win, om would exit 2.
+	dir := initRepo(t, "malformed", nil)
+
+	res := runOM(t, dir, "", "review", "--branch", "feature",
+		"--backend", stubPath, "--backend", "good")
+
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0 — --backend must win over the operator config\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if v := parseVerdict(t, res.stdout); v.Verdict != "approve" {
+		t.Errorf("verdict = %q, want the flag-supplied stub's verdict", v.Verdict)
+	}
+}
+
+// TestBackendFlagStillConfined: hardenBackend runs after flag overrides, so
+// the om-4ne guarantee — a claude CLI or wrapper always carries the
+// read-only confinement — must hold for an argv supplied by --backend, not
+// only for one read from a file.
+func TestBackendFlagStillConfined(t *testing.T) {
+	dir := initRepo(t, "argv", nil)
+	wrapper := filepath.Join(t.TempDir(), "claude-wrapper")
+	if err := os.Symlink(stubPath, wrapper); err != nil {
+		t.Fatal(err)
+	}
+
+	res := runOM(t, dir, "", "review", "--branch", "feature",
+		"--backend", wrapper, "--backend", "argv", "--backend", "-p")
+
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	sum := parseVerdict(t, res.stdout).Summary
+	for _, want := range []string{"-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"} {
+		if !strings.Contains(sum, want) {
+			t.Errorf("backend argv = %q, want it to carry %q", sum, want)
+		}
+	}
+}
+
+// TestBackendFlagArgvFailureIsExecutionError: a flag-supplied argv that
+// cannot run is an execution error, never a config error — a FileError means
+// "a human must edit a file", and there is no file to edit here.
+func TestBackendFlagArgvFailureIsExecutionError(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+
+	res := runOM(t, dir, "", "review", "--branch", "feature",
+		"--backend", "/nonexistent/reviewer")
+
+	if res.exit != 2 {
+		t.Fatalf("exit = %d, want 2", res.exit)
+	}
+	if strings.Contains(res.stderr, "config error") {
+		t.Errorf("stderr = %q, want an execution error, not a config error", res.stderr)
 	}
 }

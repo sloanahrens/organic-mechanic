@@ -143,7 +143,7 @@ func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error)
 // comment above. Any existing value for the env var is overridden rather
 // than left alone: the guard must hold even if a caller's environment
 // explicitly (if mistakenly) turned it off.
-// callerIdentityEnv documents the variables guardedEnv refuses to forward.
+// WithheldEnv lists the variables guardedEnv refuses to forward.
 // Each selects the backend's credentials, endpoint or model:
 //
 //   - CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN — which identity the claude
@@ -160,8 +160,24 @@ func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error)
 // passed from two other shells, and took a merge gate down town-wide.
 //
 // The reviewer therefore runs as the machine's default identity for every
-// caller. An operator who needs a different one sets it in the backend argv
-// (config's "backend"), where it is declared rather than inherited.
+// caller. A deployment that credentials the reviewer through the environment
+// — a container or CI runner with no keychain login — declares it in the
+// backend argv instead, where it belongs to the reviewer rather than to
+// whoever invoked om:
+//
+//	"backend": ["env", "ANTHROPIC_API_KEY=...", "claude", "-p", ...]
+//
+// runReview warns when a withheld variable was actually set, so the discard
+// is never silent.
+var WithheldEnv = []string{
+	"CLAUDE_CONFIG_DIR",
+	"CLAUDE_CODE_OAUTH_TOKEN",
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_BASE_URL",
+	"ANTHROPIC_MODEL",
+}
+
 func guardedEnv(env []string) []string {
 	out := make([]string, 0, len(env)+1)
 	sawGuard := false
@@ -180,7 +196,10 @@ func guardedEnv(env []string) []string {
 		case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
 			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
 			"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL":
-			// Dropped, never forwarded — see callerIdentityEnv.
+			// Dropped, never forwarded — see WithheldEnv. Kept as an
+			// explicit case list rather than a loop over WithheldEnv so the
+			// compiler checks it against the switch's other cases; the two
+			// are pinned together by TestWithheldEnvMatchesGuardedEnv.
 		default:
 			out = append(out, kv)
 		}

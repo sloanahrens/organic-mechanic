@@ -876,8 +876,10 @@ func TestFileErrorClassification(t *testing.T) {
 	// That is the payoff of guarding on the override — the caller's value
 	// is authoritative, so it can both break and fix the field.
 	t.Run("a real backend override rescues an empty file value", func(t *testing.T) {
+		userDir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", userDir)
+		writeFile(t, filepath.Join(userDir, "om", "config.json"), `{"backend": []}`)
 		repoRoot := t.TempDir()
-		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"backend": []}`)
 		cfg, err := Load(repoRoot, Overrides{Backend: []string{"om-stub"}})
 		if err != nil {
 			t.Fatalf("Load() error = %v, want the override to rescue the empty file value", err)

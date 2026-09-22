@@ -90,6 +90,25 @@ that judges it — and, running with your privileges, the command that executes.
 of `.om.json` still comes from the repository, so treat its rubric and context the way
 you would any content shipped by a repo you don't trust.
 
+**The reviewer's environment is curated.** om withholds these from the backend,
+because each of them selects the reviewer's identity, endpoint or model, and
+inheriting any of them would make the same configured argv resolve differently
+depending on which process invoked om:
+
+`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`
+
+The reviewer therefore runs as the machine's default identity for every caller.
+A deployment that credentials the reviewer through the environment — a container
+or CI runner with no keychain login — declares it in the argv instead, where it
+belongs to the reviewer rather than to its caller:
+
+```json
+{ "backend": ["env", "ANTHROPIC_API_KEY=...", "claude", "-p"] }
+```
+
+om warns on stderr when one of these is set, so the discard is never silent.
+
 **Overriding `backend` replaces the default argv wholesale — it does not merge with
 it.** Setting `backend` in your user config, or passing `--backend`, discards the rest
 of the default argv, so state everything your override needs.

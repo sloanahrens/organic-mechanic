@@ -85,6 +85,12 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   so a `backend` override naming the claude CLI or a wrapper around it gets those flags
   re-applied when it omits them (om-4ne) and refused when it reaches the spawn without
   them. A non-claude backend is left exactly as configured.
+- **Backend environment**: om withholds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`
+  from the backend spawn: each selects the reviewer's identity, endpoint or model, so
+  forwarding them would make one configured argv resolve differently per caller. A
+  deployment that credentials the reviewer through the environment declares it in the
+  argv (`["env", "KEY=...", "claude", ...]`); om warns when a withheld variable is set.
 - **Rubric/config**: per-repo config file at the repo root, user-level fallback. Carries
   rubric (review criteria and their weight), threshold, depth default, timeout. The
   backend command is operator configuration — user file or `--backend` only — because

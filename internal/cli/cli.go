@@ -49,6 +49,9 @@ Review options:
   --depth <d>         review depth: quick, standard, or deep
   --threshold <t>     approve threshold in [0.0, 1.0]
   --timeout <s>       backend run timeout in whole seconds (default 300)
+  --backend <arg>     reviewer command, one argv element per flag, e.g.
+                      --backend claude --backend -p. Overrides the operator
+                      config; the reviewed repository can never set it
   --out <file>        write the JSON verdict to a file instead of stdout
   --prior-findings <file>
                       JSON array of prior findings to classify as
@@ -94,7 +97,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	depth := fs.String("depth", "", "review depth: quick, standard, or deep")
 	threshold := fs.String("threshold", "", "approve threshold in [0.0, 1.0]")
 	timeout := fs.String("timeout", "", "backend run timeout in whole seconds")
-	backendArgv := fs.String("backend", "", "reviewer command as argv, space-separated; overrides the operator config")
+	var backendArgv argvFlag
+	fs.Var(&backendArgv, "backend", "reviewer command, one argv element per flag; overrides the operator config")
 	outFile := fs.String("out", "", "write the JSON verdict to this file")
 	priorFindingsFile := fs.String("prior-findings", "", "JSON array of prior findings to classify")
 	priorHead := fs.String("prior-head", "", "sha of the last approved review")
@@ -174,8 +178,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// has no operator config to place — a CI runner, a container — and is
 	// safe for the same reason the file is: it comes from whoever invoked
 	// om, not from the tree under review.
-	if *backendArgv != "" {
-		ov.Backend = strings.Fields(*backendArgv)
+	if len(backendArgv) > 0 {
+		ov.Backend = backendArgv
 	}
 
 	cfg, err := config.Load(repoRoot(*dir), ov)
@@ -192,6 +196,16 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// so with nothing printed the failure is indistinguishable from success.
 	for _, w := range cfg.Warnings {
 		fmt.Fprintln(stderr, "om: warning:", w)
+	}
+	// om withholds the caller's credential and endpoint variables from the
+	// backend so the reviewer's identity cannot vary with its caller. When
+	// one was actually set, say so: otherwise a deployment that credentials
+	// the reviewer through the environment sees only the backend's own
+	// authentication failure, with nothing pointing at om.
+	for _, name := range backend.WithheldEnv {
+		if _, ok := os.LookupEnv(name); ok {
+			fmt.Fprintf(stderr, "om: warning: %s is set but withheld from the reviewer; declare it in the backend argv instead, e.g. \"backend\": [\"env\", \"%s=...\", \"claude\", \"-p\"]\n", name, name)
+		}
 	}
 
 	var diff *gitdiff.Result
@@ -365,4 +379,22 @@ func writeHuman(w io.Writer, res *verdict.Result, threshold float64) {
 			fmt.Fprintf(w, "    [%s] %s — %s: %s\n", f.Severity, loc, f.Title, f.Detail)
 		}
 	}
+}
+
+// argvFlag collects a repeated flag into an argv slice, one element per
+// occurrence. Splitting a single string on whitespace would give the caller
+// no way to express an argument that contains a space — a rubric path, a
+// model name, a quoted prompt fragment — and would split it silently.
+type argvFlag []string
+
+func (a *argvFlag) String() string {
+	if a == nil {
+		return ""
+	}
+	return strings.Join(*a, " ")
+}
+
+func (a *argvFlag) Set(v string) error {
+	*a = append(*a, v)
+	return nil
 }
