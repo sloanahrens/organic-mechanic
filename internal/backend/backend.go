@@ -164,6 +164,41 @@ func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error)
 // comment above. Any existing value for the env var is overridden rather
 // than left alone: the guard must hold even if a caller's environment
 // explicitly (if mistakenly) turned it off.
+// WithheldEnv lists the variables guardedEnv refuses to forward.
+// Each selects the backend's credentials, endpoint or model:
+//
+//   - CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN — which identity the claude
+//     CLI authenticates as
+//   - ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN — which key it presents
+//   - ANTHROPIC_BASE_URL — which endpoint it reaches
+//   - ANTHROPIC_MODEL — which model answers
+//
+// Forwarding any of them makes the reviewer a function of its caller: the
+// same configured argv resolves to a different model, account or endpoint
+// depending on which process invoked om, and the resulting failure appears
+// only for some callers. On 2026-09-22 an inherited CLAUDE_CONFIG_DIR failed
+// every review "Not logged in" for one agent while the identical command
+// passed from two other shells, and took a merge gate down town-wide.
+//
+// The reviewer therefore runs as the machine's default identity for every
+// caller. A deployment that credentials the reviewer through the environment
+// — a container or CI runner with no keychain login — declares it in the
+// backend argv instead, where it belongs to the reviewer rather than to
+// whoever invoked om:
+//
+//	"backend": ["env", "ANTHROPIC_API_KEY=...", "claude", "-p", ...]
+//
+// runReview warns when a withheld variable was actually set, so the discard
+// is never silent.
+var WithheldEnv = []string{
+	"CLAUDE_CONFIG_DIR",
+	"CLAUDE_CODE_OAUTH_TOKEN",
+	"ANTHROPIC_API_KEY",
+	"ANTHROPIC_AUTH_TOKEN",
+	"ANTHROPIC_BASE_URL",
+	"ANTHROPIC_MODEL",
+}
+
 func guardedEnv(env []string) []string {
 	out := make([]string, 0, len(env)+1)
 	sawGuard := false
@@ -179,6 +214,13 @@ func guardedEnv(env []string) []string {
 			out = append(out, cmuxHooksDisabledEnv+"=1")
 		case "PATH":
 			out = append(out, "PATH="+stripShimFromPath(val))
+		case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
+			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+			"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL":
+			// Dropped, never forwarded — see WithheldEnv. Kept as an
+			// explicit case list rather than a loop over WithheldEnv so the
+			// compiler checks it against the switch's other cases; the two
+			// are pinned together by TestWithheldEnvMatchesGuardedEnv.
 		default:
 			out = append(out, kv)
 		}

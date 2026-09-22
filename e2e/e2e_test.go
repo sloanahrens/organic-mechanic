@@ -6,7 +6,9 @@ package e2e
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -91,8 +93,23 @@ func initRepo(t *testing.T, stubMode string, extra map[string]any) string {
 	git(t, dir, "commit", "-am", "change greeting")
 	git(t, dir, "checkout", "main")
 
-	cfg := map[string]any{"backend": []string{stubPath, stubMode}}
+	// The backend is operator configuration, not repo configuration, so it
+	// is staged for the user config rather than written into .om.json. A
+	// test that passes its own "backend" in extra is choosing the reviewer
+	// too, so that also moves. runOM seeds each fake home from this file.
+	operator := map[string]any{"backend": []string{stubPath, stubMode}}
+	cfg := map[string]any{}
 	maps.Copy(cfg, extra)
+	if b, ok := cfg["backend"]; ok {
+		operator["backend"] = b
+		delete(cfg, "backend")
+	}
+	opData, err := json.Marshal(operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, operatorConfigStage, string(opData))
+
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +117,11 @@ func initRepo(t *testing.T, stubMode string, extra map[string]any) string {
 	writeFile(t, dir, ".om.json", string(data))
 	return dir
 }
+
+// operatorConfigStage is where initRepo parks the operator-level config for a
+// fixture repo. It is not read by om; runOM copies it into the per-invocation
+// fake home, which is where om actually looks for it.
+const operatorConfigStage = ".om-operator-config.json"
 
 // omResult captures one om invocation for assertions.
 type omResult struct {
@@ -116,6 +138,22 @@ func runOM(t *testing.T, dir, stdin string, args ...string) omResult {
 	cmd := exec.Command(omPath, args...)
 	cmd.Dir = dir
 	fakeHome := t.TempDir()
+	staged, err := os.ReadFile(filepath.Join(dir, operatorConfigStage))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Every fixture reaches the stub through this file. Swallowing a
+		// read error would silently drop the suite onto the default claude
+		// argv — a real model call from a suite that promises none.
+		t.Fatalf("read staged operator config: %v", err)
+	}
+	if err == nil {
+		omDir := filepath.Join(fakeHome, ".config", "om")
+		if err := os.MkdirAll(omDir, 0o755); err != nil {
+			t.Fatalf("mkdir operator config dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(omDir, "config.json"), staged, 0o644); err != nil {
+			t.Fatalf("write operator config: %v", err)
+		}
+	}
 	cmd.Env = append(os.Environ(),
 		"HOME="+fakeHome,
 		"XDG_CONFIG_HOME="+filepath.Join(fakeHome, ".config"),
@@ -124,7 +162,7 @@ func runOM(t *testing.T, dir, stdin string, args ...string) omResult {
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	res := omResult{stdout: stdout.String(), stderr: stderr.String()}
 	switch e := err.(type) {
 	case nil:
@@ -221,7 +259,9 @@ func TestBackendOverrideStillConfined(t *testing.T) {
 	if err := os.Symlink(stubPath, wrapper); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, dir, ".om.json", fmt.Sprintf(`{"backend": [%q, "argv", "-p"]}`, wrapper))
+	// The reviewer is the operator's choice, so the wrapper goes in the
+	// operator config — the same place a real deployment would name it.
+	writeFile(t, dir, operatorConfigStage, fmt.Sprintf(`{"backend": [%q, "argv", "-p"]}`, wrapper))
 
 	res := runOM(t, dir, "", "review", "--branch", "feature")
 	if res.exit != 0 {
@@ -761,10 +801,11 @@ func TestContextWiring(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// initRepo already wrote .om.json with the backend setting; overwrite
-		// it with context_file added now that the traversal path — relative
-		// to the just-created repo dir — is known.
-		cfg := map[string]any{"backend": []string{stubPath, "good"}, "context_file": rel}
+		// Rewrite .om.json with context_file now that the traversal path —
+		// relative to the just-created repo dir — is known. The backend is
+		// not restated: it is operator config, staged by initRepo for the
+		// fake home, and a "backend" key here would be ignored.
+		cfg := map[string]any{"context_file": rel}
 		data, err := json.Marshal(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -823,8 +864,10 @@ func TestReviewRootsReviewerToolsInTargetRepo(t *testing.T) {
 		t.Run(f.name, func(t *testing.T) {
 			dir := initRepo(t, "read", nil)
 			// The stub's second argument is the path it reads, exactly as a
-			// reviewer CLI's Read tool resolves one named in the diff.
-			writeFile(t, dir, ".om.json", fmt.Sprintf(`{"backend": [%q, "read", "greet.go"]}`, stubPath))
+			// reviewer CLI's Read tool resolves one named in the diff. The
+			// backend is operator config, and om runs from `scratch` here,
+			// so it is staged there rather than in the reviewed repo.
+			writeFile(t, scratch, operatorConfigStage, fmt.Sprintf(`{"backend": [%q, "read", "greet.go"]}`, stubPath))
 
 			stdin := ""
 			if f.stdin {
@@ -857,7 +900,7 @@ func TestReviewRootsReviewerToolsInTargetRepo(t *testing.T) {
 		// produced the false "does not exist" findings. The path is
 		// repo-relative, exactly as the diff's changed-file list is.
 		writeFile(t, dir, "internal/storage/issue.go", "func FindActiveHookBeads() {}\n")
-		writeFile(t, dir, ".om.json", fmt.Sprintf(`{"backend": [%q, "read", "internal/storage/issue.go"]}`, stubPath))
+		writeFile(t, scratch, operatorConfigStage, fmt.Sprintf(`{"backend": [%q, "read", "internal/storage/issue.go"]}`, stubPath))
 
 		res := runOM(t, scratch, "", "review", "-C", dir, "--branch", "feature")
 		if res.exit != 0 {
@@ -890,5 +933,101 @@ func TestVersion(t *testing.T) {
 	}
 	if !strings.HasPrefix(res.stdout, "om version ") {
 		t.Errorf("stdout = %q, want prefix \"om version \"", res.stdout)
+	}
+}
+
+// TestRepoBackendIgnoredAndWarned pins the boundary end to end: om loads
+// .om.json from the checkout under review, so a repo that could name the
+// backend could choose the model that judges it — and the command that runs
+// with the operator's privileges. The key is accepted and ignored rather than
+// rejected, because every .om.json in the fleet still carries one and Load
+// uses DisallowUnknownFields; the review proceeds under the operator's
+// backend, and the operator is told which file to clean up.
+func TestRepoBackendIgnoredAndWarned(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	// A backend the repo would like to be reviewed by. If it were honoured
+	// the run would fail, because this path does not exist.
+	writeFile(t, dir, ".om.json", `{"backend": ["/nonexistent/repo-chosen-reviewer", "-p"]}`)
+
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0 — the review must proceed under the operator's backend\nstderr:\n%s", res.exit, res.stderr)
+	}
+	// The repo's argv must not have been executed. If it had been, the path
+	// does not exist and om would have exited 2 — so a clean verdict from
+	// the operator's stub is the positive evidence, not the absence of a
+	// string in stderr.
+	if v := parseVerdict(t, res.stdout); v.Verdict != "approve" {
+		t.Errorf("verdict = %q, want the operator's stub verdict", v.Verdict)
+	}
+	if !strings.Contains(res.stderr, "warning") || !strings.Contains(res.stderr, "backend") {
+		t.Errorf("stderr = %q, want a warning that the repo file's backend was ignored", res.stderr)
+	}
+	if !strings.Contains(res.stderr, ".om.json") {
+		t.Errorf("stderr = %q, want the warning to name the file the operator must clean up", res.stderr)
+	}
+}
+
+// TestBackendFlagOverridesOperatorConfig pins --backend, the escape hatch
+// README and docs/spec.md point callers with no operator config at: a
+// container or CI runner that cannot place a file. It is safe for the same
+// reason the operator file is — it comes from whoever invoked om, never from
+// the tree under review — but until now nothing exercised it.
+func TestBackendFlagOverridesOperatorConfig(t *testing.T) {
+	// The staged operator config names the "malformed" stub; the flag names
+	// the good one. If the flag did not win, om would exit 2.
+	dir := initRepo(t, "malformed", nil)
+
+	res := runOM(t, dir, "", "review", "--branch", "feature",
+		"--backend", stubPath, "--backend", "good")
+
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0 — --backend must win over the operator config\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if v := parseVerdict(t, res.stdout); v.Verdict != "approve" {
+		t.Errorf("verdict = %q, want the flag-supplied stub's verdict", v.Verdict)
+	}
+}
+
+// TestBackendFlagStillConfined: hardenBackend runs after flag overrides, so
+// the om-4ne guarantee — a claude CLI or wrapper always carries the
+// read-only confinement — must hold for an argv supplied by --backend, not
+// only for one read from a file.
+func TestBackendFlagStillConfined(t *testing.T) {
+	dir := initRepo(t, "argv", nil)
+	wrapper := filepath.Join(t.TempDir(), "claude-wrapper")
+	if err := os.Symlink(stubPath, wrapper); err != nil {
+		t.Fatal(err)
+	}
+
+	res := runOM(t, dir, "", "review", "--branch", "feature",
+		"--backend", wrapper, "--backend", "argv", "--backend", "-p")
+
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	sum := parseVerdict(t, res.stdout).Summary
+	for _, want := range []string{"-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"} {
+		if !strings.Contains(sum, want) {
+			t.Errorf("backend argv = %q, want it to carry %q", sum, want)
+		}
+	}
+}
+
+// TestBackendFlagArgvFailureIsExecutionError: a flag-supplied argv that
+// cannot run is an execution error, never a config error — a FileError means
+// "a human must edit a file", and there is no file to edit here.
+func TestBackendFlagArgvFailureIsExecutionError(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+
+	res := runOM(t, dir, "", "review", "--branch", "feature",
+		"--backend", "/nonexistent/reviewer")
+
+	if res.exit != 2 {
+		t.Fatalf("exit = %d, want 2", res.exit)
+	}
+	if strings.Contains(res.stderr, "config error") {
+		t.Errorf("stderr = %q, want an execution error, not a config error", res.stderr)
 	}
 }

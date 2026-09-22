@@ -88,8 +88,17 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   can express is where the spawn runs: `-C <dir>` roots the reviewer process in the
   checkout under review (its repo root), never in om's own cwd, so a backend whose file
   tools resolve repo-relative paths reads the tree the diff came from (om-bw2).
+- **Backend environment**: om withholds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`,
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`
+  from the backend spawn: each selects the reviewer's identity, endpoint or model, so
+  forwarding them would make one configured argv resolve differently per caller. A
+  deployment that credentials the reviewer through the environment declares it in the
+  argv (`["env", "KEY=...", "claude", ...]`); om warns when a withheld variable is set.
 - **Rubric/config**: per-repo config file at the repo root, user-level fallback. Carries
-  rubric (review criteria and their weight), threshold, backend command, depth default.
+  rubric (review criteria and their weight), threshold, depth default, timeout. The
+  backend command is operator configuration — user file or `--backend` only — because
+  the config is read from the checkout under review, which must not choose the model
+  that judges it.
 - **Gastown overlay**: ships in om's repo as a formula overlay + rig directive (the
   pattern gastown's contrib-harnesses already use). Registers om as a named pre-merge
   gate; on exit 1 it routes findings into the MR bead's notes so the existing FIX_NEEDED

@@ -81,18 +81,40 @@ The contract:
 To adapt a chatty CLI that can't produce bare JSON, wrap it in a small script that
 extracts the JSON before printing it.
 
-**Trust model** — the backend argv comes from config, and the repo-level `.om.json`
-takes precedence, so running `om review` in a checkout executes whatever command that
-repository's `.om.json` names, with your privileges. Treat `.om.json` exactly like a
-`Makefile` or an npm `scripts` entry: it is code shipped by the repository. Before
-running `om` against a repository you don't trust, read its `.om.json` first.
+**Trust model** — the backend argv is **operator configuration**: it comes from your
+user config or `--backend`, never from the repository being reviewed. `om review` reads
+the checkout's `.om.json` for rubric, threshold, depth and timeout, but a `backend` key
+there is ignored with a warning. That boundary is deliberate: om loads `.om.json` from
+the directory under review, so a repo that could name the backend could choose the model
+that judges it — and, running with your privileges, the command that executes. The rest
+of `.om.json` still comes from the repository, so treat its rubric and context the way
+you would any content shipped by a repo you don't trust.
+
+**The reviewer's environment is curated.** om withholds these from the backend,
+because each of them selects the reviewer's identity, endpoint or model, and
+inheriting any of them would make the same configured argv resolve differently
+depending on which process invoked om:
+
+`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`
+
+The reviewer therefore runs as the machine's default identity for every caller.
+A deployment that credentials the reviewer through the environment — a container
+or CI runner with no keychain login — declares it in the argv instead, where it
+belongs to the reviewer rather than to its caller:
+
+```json
+{ "backend": ["env", "ANTHROPIC_API_KEY=...", "claude", "-p"] }
+```
+
+om warns on stderr when one of these is set, so the discard is never silent.
 
 **Overriding `backend` replaces the default argv wholesale — it does not merge with
-it.** Setting `backend` in a user or repo config file, or on the command line,
-discards the rest of the default argv, so state everything your override needs.
+it.** Setting `backend` in your user config, or passing `--backend`, discards the rest
+of the default argv, so state everything your override needs.
 The read-only confinement above is the exception: om re-applies it to any claude CLI
-or wrapper backend, so an override that only picks a different model (as this repo's
-own `.om.json` does) keeps it without restating it. Restate the flags yourself only
+or wrapper backend, so an override that only picks a different model keeps it without
+restating it. Restate the flags yourself only
 to change them — e.g. `--tools Read,Grep,Glob,Bash` for a reviewer you want able to
 run something — and note that an override leaving them out is what left a rig's
 reviewer unrestricted in the first place (om-4ne).
@@ -102,7 +124,8 @@ reviewer unrestricted in the first place (om-4ne).
 `om` reads JSON config from two places, merged per field with precedence
 **flags > repo file > user file > built-in defaults**:
 
-- **Repo**: `.om.json` at the repository root — per-repo rubric, threshold, backend.
+- **Repo**: `.om.json` at the repository root — per-repo rubric, threshold, depth,
+  timeout. It cannot name the `backend`; see the trust model above.
 - **User**: `$XDG_CONFIG_HOME/om/config.json`, falling back to `~/.config/om/config.json`.
 
 Both files are optional; a missing file is skipped silently, while a malformed
@@ -126,7 +149,7 @@ file (bad JSON, unknown fields, invalid values) is an error.
 |-------|---------|---------|
 | `threshold` | Score in `[0.0, 1.0]` at or above which a review approves | `0.6` |
 | `depth` | Default review depth: `quick`, `standard`, or `deep` | `standard` |
-| `backend` | Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out. A claude CLI or wrapper gets any of the default's read-only confinement flags it omits appended; any other backend is used exactly as written | `["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]` |
+| `backend` | **Operator config only** (user file or `--backend`; ignored in `.om.json`). Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out. A claude CLI or wrapper gets any of the default's read-only confinement flags it omits appended; any other backend is used exactly as written | `["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]` |
 | `timeout` | Positive whole seconds one backend run may take; expiry is an execution error (exit 2) | `300` |
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |
 | `context` | Free-prose repo context, inline, injected into the review prompt as its own section | empty (section omitted) |

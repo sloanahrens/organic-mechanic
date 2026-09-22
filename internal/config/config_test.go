@@ -106,51 +106,6 @@ func TestDefaultBackendNeverBypassesPermissions(t *testing.T) {
 	}
 }
 
-// TestRepoConfigCarriesHardenedBackendFlags pins the om-y5j fix's second
-// major finding: overriding backend replaces the default argv wholesale, so
-// this repo's own .om.json (the config om's self-review runs under) must
-// restate the hardening explicitly alongside its -p/--model addition. This
-// guards against a future edit to .om.json dropping that hardening silently.
-func TestRepoConfigCarriesHardenedBackendFlags(t *testing.T) {
-	cfg, err := Load("../..", Overrides{})
-	if err != nil {
-		t.Fatalf("Load(repo root) error = %v", err)
-	}
-	argv := cfg.Backend
-	for _, arg := range argv {
-		if strings.Contains(arg, "bypassPermissions") {
-			t.Fatalf(".om.json Backend = %v, must never contain bypassPermissions", argv)
-		}
-	}
-	for _, want := range []string{"--restricted", "--strict-mcp-config"} {
-		if !slices.Contains(argv, want) {
-			t.Errorf(".om.json Backend = %v, want it to include %s", argv, want)
-		}
-	}
-	want := map[string]string{
-		"--tools":              "Read,Grep,Glob",
-		"--permission-prompts": "none",
-	}
-	for flag, wantVal := range want {
-		gotVal := ""
-		found := false
-		for i, arg := range argv {
-			if arg == flag && i+1 < len(argv) {
-				gotVal = argv[i+1]
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf(".om.json Backend = %v, want it to include %s", argv, flag)
-			continue
-		}
-		if gotVal != wantVal {
-			t.Errorf(".om.json Backend %s = %q, want %q", flag, gotVal, wantVal)
-		}
-	}
-}
-
 func TestValidateWarnsWhenRubricOmitsFailOpenBranch(t *testing.T) {
 	repoRoot := t.TempDir()
 	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "correctness", "weight": 2}]}`)
@@ -198,20 +153,20 @@ func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
 	confinement := []string{"--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"}
 	tests := []struct {
 		name        string
-		repoFile    string
+		userFile    string
 		overrides   Overrides
 		wantBackend []string
 		wantWarn    bool
 	}{
 		{
 			name:        "wrapper backend keeps -p and gains the confinement",
-			repoFile:    `{"backend": ["/Users/sloan/.local/bin/claude-deepseek-pro", "-p"]}`,
+			userFile:    `{"backend": ["/Users/sloan/.local/bin/claude-deepseek-pro", "-p"]}`,
 			wantBackend: append([]string{"/Users/sloan/.local/bin/claude-deepseek-pro", "-p"}, confinement...),
 			wantWarn:    true,
 		},
 		{
 			name:        "bare claude backend gains the confinement",
-			repoFile:    `{"backend": ["claude"]}`,
+			userFile:    `{"backend": ["claude"]}`,
 			wantBackend: append([]string{"claude"}, confinement...),
 			wantWarn:    true,
 		},
@@ -223,24 +178,24 @@ func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
 		},
 		{
 			name:        "an explicit allowlist keeps its own value",
-			repoFile:    `{"backend": ["claude", "-p", "--tools", "Bash"]}`,
+			userFile:    `{"backend": ["claude", "-p", "--tools", "Bash"]}`,
 			wantBackend: []string{"claude", "-p", "--tools", "Bash", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 			wantWarn:    true,
 		},
 		{
 			name:        "the --flag=value form counts as carrying the flag",
-			repoFile:    `{"backend": ["claude", "-p", "--tools=Read"]}`,
+			userFile:    `{"backend": ["claude", "-p", "--tools=Read"]}`,
 			wantBackend: []string{"claude", "-p", "--tools=Read", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 			wantWarn:    true,
 		},
 		{
 			name:        "an already confined backend is left alone",
-			repoFile:    `{"backend": ["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]}`,
+			userFile:    `{"backend": ["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]}`,
 			wantBackend: []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 		},
 		{
 			name:        "a non-claude backend is left alone",
-			repoFile:    `{"backend": ["ollama", "run", "llama3"]}`,
+			userFile:    `{"backend": ["ollama", "run", "llama3"]}`,
 			wantBackend: []string{"ollama", "run", "llama3"},
 		},
 	}
@@ -250,8 +205,8 @@ func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
 			userDir := t.TempDir()
 			t.Setenv("XDG_CONFIG_HOME", userDir)
 			repoRoot := t.TempDir()
-			if tt.repoFile != "" {
-				writeFile(t, filepath.Join(repoRoot, RepoFileName), tt.repoFile)
+			if tt.userFile != "" {
+				writeFile(t, filepath.Join(userDir, "om", "config.json"), tt.userFile)
 			}
 
 			got, err := Load(repoRoot, tt.overrides)
@@ -640,7 +595,7 @@ func TestLoadPrecedence(t *testing.T) {
 		},
 		{
 			name:     "empty backend errors",
-			repoFile: `{"backend": []}`,
+			userFile: `{"backend": []}`,
 			wantErr:  "backend command",
 		},
 		{
@@ -862,8 +817,10 @@ func TestFileErrorClassification(t *testing.T) {
 		}
 	})
 	t.Run("empty backend from file is a FileError", func(t *testing.T) {
+		userDir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", userDir)
+		writeFile(t, filepath.Join(userDir, "om", "config.json"), `{"backend": []}`)
 		repoRoot := t.TempDir()
-		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"backend": []}`)
 		_, err := Load(repoRoot, Overrides{})
 		var fileErr *FileError
 		if !errors.As(err, &fileErr) {
@@ -919,8 +876,10 @@ func TestFileErrorClassification(t *testing.T) {
 	// That is the payoff of guarding on the override — the caller's value
 	// is authoritative, so it can both break and fix the field.
 	t.Run("a real backend override rescues an empty file value", func(t *testing.T) {
+		userDir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", userDir)
+		writeFile(t, filepath.Join(userDir, "om", "config.json"), `{"backend": []}`)
 		repoRoot := t.TempDir()
-		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"backend": []}`)
 		cfg, err := Load(repoRoot, Overrides{Backend: []string{"om-stub"}})
 		if err != nil {
 			t.Fatalf("Load() error = %v, want the override to rescue the empty file value", err)

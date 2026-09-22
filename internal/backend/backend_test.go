@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -623,5 +624,65 @@ func TestRunCanceledContext(t *testing.T) {
 	_, err := Run(ctx, []string{stubPath, "good"}, t.TempDir(), "prompt", nil)
 	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Errorf("Run error = %v, want context canceled", err)
+	}
+}
+
+// TestRunWithholdsCallerIdentityEnv: the reviewer's identity must be a
+// property of the reviewer, not of whoever invoked om.
+//
+// Each of these selects the backend's credentials, endpoint or model.
+// Forwarding any of them makes the same backend argv resolve differently per
+// caller: run from an agent whose config dir holds no plan login, a claude
+// backend fails "Not logged in" while the identical command succeeds from a
+// shell that has one. That took the Gas Town merge gate down town-wide on
+// 2026-09-22. They belong in the same class as the cmux shim PATH entry
+// guardedEnv already strips.
+func TestRunWithholdsCallerIdentityEnv(t *testing.T) {
+	withheld := []string{
+		"CLAUDE_CONFIG_DIR",
+		"CLAUDE_CODE_OAUTH_TOKEN",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_AUTH_TOKEN",
+		"ANTHROPIC_BASE_URL",
+		"ANTHROPIC_MODEL",
+	}
+	for _, name := range withheld {
+		t.Setenv(name, "caller-value-"+name)
+	}
+
+	res, err := Run(context.Background(), []string{stubPath, "printenv"}, t.TempDir(), "prompt", nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, name := range withheld {
+		// Positive control: the stub must report the variable at all, or
+		// the assertion below passes against a blind instrument.
+		if !strings.Contains(res.Summary, name+"=") {
+			t.Fatalf("stub does not report %s; the test cannot observe it", name)
+		}
+		if strings.Contains(res.Summary, name+"=caller-value-") {
+			t.Errorf("%s reached the backend with the caller's value; it must be withheld", name)
+		}
+	}
+}
+
+// TestWithheldEnvMatchesGuardedEnv pins the exported list against the switch
+// that implements it. They are written separately — the switch so the
+// compiler checks it, the list so callers can name what was dropped — and a
+// variable present in one but not the other is either a silent leak or a
+// warning about a variable that was actually forwarded.
+func TestWithheldEnvMatchesGuardedEnv(t *testing.T) {
+	for _, name := range WithheldEnv {
+		t.Setenv(name, "caller-value")
+	}
+	got := guardedEnv(os.Environ())
+	for _, kv := range got {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if slices.Contains(WithheldEnv, name) {
+			t.Errorf("%s is in WithheldEnv but guardedEnv forwarded it", name)
+		}
 	}
 }
