@@ -1031,3 +1031,30 @@ func TestBackendFlagArgvFailureIsExecutionError(t *testing.T) {
 		t.Errorf("stderr = %q, want an execution error, not a config error", res.stderr)
 	}
 }
+
+// TestConfigErrorIsStillTheFirstStderrWrite protects an invariant the gate
+// depends on. contrib/gastown/om-gate.sh classifies a failure by matching
+// "om: config error:" anchored at the START of stderr, and its comment
+// justifies the anchor: "a config-load failure is om's first write to
+// stderr". om now also prints warnings — for a repo file's ignored backend,
+// and for a withheld credential variable that was set — so anything that
+// emitted a warning before a config error would push the label off the front
+// and the gate would classify a deterministic config error as a transient
+// infra flake, which fails OPEN rather than closed.
+//
+// Both warning sources are armed here and the config is malformed, so the
+// test fails if either one ever starts printing before config.Load returns.
+func TestConfigErrorIsStillTheFirstStderrWrite(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	writeFile(t, dir, ".om.json", `{"backend": ["repo-chosen"], "threshold": 99}`)
+	t.Setenv("ANTHROPIC_API_KEY", "set-so-the-withheld-warning-would-fire")
+
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+
+	if res.exit != 2 {
+		t.Fatalf("exit = %d, want 2 for a malformed config", res.exit)
+	}
+	if !strings.HasPrefix(res.stderr, "om: config error:") {
+		t.Fatalf("stderr must START with the config-error label or om-gate.sh fails open; got:\n%s", res.stderr)
+	}
+}
