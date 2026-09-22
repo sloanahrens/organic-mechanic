@@ -86,6 +86,13 @@
 # on-disk state (that IS the "blessing" action — there is nothing to copy),
 # and when neither is found this run, the previous manifest entry is
 # carried forward unchanged rather than dropped.
+#
+# Go builds are not bit-reproducible, so `om version` is stamped at build
+# time with the source commit (see the om repo's Makefile, main.version)
+# rather than left as a build-id. --check treats an om binary sha256 that
+# differs from the manifest as drift UNLESS the binary's version matches
+# the manifest's recorded version — that's a same-source rebuild, not a
+# real change, and is logged as such instead of failing the check.
 
 set -u -o pipefail
 
@@ -522,7 +529,19 @@ for current_rig in $rig_names; do
   fi
 
   prior_om_binary_hash="$(printf '%s' "$manifest_json" | jq -r '.om_binary.sha256 // empty')"
+  prior_om_binary_version="$(printf '%s' "$manifest_json" | jq -r '.om_binary.version // empty')"
   prior_rubric_hash="$(printf '%s' "$manifest_json" | jq -r '.rubric.sha256 // empty')"
+
+  # om_binary_is_rebuild — true when the sha256 differs from what's stamped
+  # but the version (a build-time source-commit stamp, see Makefile) is the
+  # same: Go builds are not bit-reproducible, so rebuilding unchanged source
+  # produces a different binary hash with no source change behind it. Only
+  # trusted when both versions are non-empty and not the unstamped "dev"
+  # default, which can't distinguish one source tree from another.
+  om_binary_is_rebuild() {
+    [ -n "$om_binary_version" ] && [ "$om_binary_version" != "dev" ] \
+      && [ "$om_binary_version" = "$prior_om_binary_version" ]
+  }
 
   status=0
   did_force="no"
@@ -632,8 +651,12 @@ for current_rig in $rig_names; do
 
   if [ "$check_only" = "yes" ]; then
     if [ -n "$om_binary_hash$prior_om_binary_hash" ] && [ "$om_binary_hash" != "$prior_om_binary_hash" ]; then
-      log "om binary: CHANGED since last deploy${om_binary_path:+ ($om_binary_path)}"
-      status=1
+      if om_binary_is_rebuild; then
+        log "om binary: sha256 differs from last deploy but version matches ($om_binary_version) — same-source rebuild, not treated as drift"
+      else
+        log "om binary: CHANGED since last deploy${om_binary_path:+ ($om_binary_path)}"
+        status=1
+      fi
     fi
     if [ -n "$rubric_hash$prior_rubric_hash" ] && [ "$rubric_hash" != "$prior_rubric_hash" ]; then
       log ".om.json (rubric): CHANGED since last deploy${rubric_path:+ ($rubric_path)}"
@@ -667,7 +690,7 @@ for current_rig in $rig_names; do
     [ "${written[$i]}" = "yes" ] && changed_items+=("${targets[$i]}")
     i=$((i + 1))
   done
-  if [ "$om_binary_hash" != "$prior_om_binary_hash" ] && [ -n "$om_binary_hash$prior_om_binary_hash" ]; then
+  if [ "$om_binary_hash" != "$prior_om_binary_hash" ] && [ -n "$om_binary_hash$prior_om_binary_hash" ] && ! om_binary_is_rebuild; then
     changed_items+=("om binary")
   fi
   if [ "$rubric_hash" != "$prior_rubric_hash" ] && [ -n "$rubric_hash$prior_rubric_hash" ]; then

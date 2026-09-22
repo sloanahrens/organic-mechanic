@@ -1,9 +1,14 @@
 BINARY := om
+# Stamped into main.version so a deployed binary's manifest version
+# identifies its source commit, not just its (non-reproducible) bytes —
+# see deploy.sh's om_binary_is_rebuild.
+GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+LDFLAGS := -X main.version=$(GIT_COMMIT)
 
 .PHONY: build test lint install clean deploy
 
 build:
-	go build -o bin/$(BINARY) ./cmd/om
+	go build -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/om
 
 test:
 	go test ./...
@@ -25,7 +30,7 @@ install:
 			exit 1; \
 		}; \
 	fi; \
-	go install ./cmd/om
+	go install -ldflags "$(LDFLAGS)" ./cmd/om
 
 clean:
 	rm -rf bin
@@ -37,7 +42,7 @@ deploy:
 		DEPLOY_SH="deploy.sh"; \
 	fi; \
 	echo "Installing om binary..."; \
-	go install ./cmd/om; \
+	go install -ldflags "$(LDFLAGS)" ./cmd/om; \
 	echo "Deploying and re-stamping all rigs..."; \
 	$$DEPLOY_SH --all-rigs --notify --town "$(TOWN)"; \
 	echo "Re-checking manifest status..."; \
