@@ -586,14 +586,27 @@ for current_rig in $rig_names; do
     src_path="$script_dir/$src"
     target_path="$rig_dir/$target_rel"
 
-    src_hash="$(sha256_of "$src_path")"
     manifest_hash="$(printf '%s' "$manifest_json" | jq -r --arg f "$target_rel" '.files[$f] // empty')"
     deployed_hashes[i]="$manifest_hash"
+
+    src_hash="$(sha256_of "$src_path")"
+    if [ -z "$src_hash" ]; then
+      log "$target_rel: ERROR — sha256 of source $src_path came back empty (sha256sum/shasum failed?); leaving manifest record untouched"
+      status=1
+      i=$((i + 1))
+      continue
+    fi
 
     if [ ! -f "$target_path" ]; then
       state="MISSING"
     else
       installed_hash="$(sha256_of "$target_path")"
+      if [ -z "$installed_hash" ]; then
+        log "$target_rel: ERROR — sha256 of installed file $target_path came back empty (sha256sum/shasum failed?); leaving manifest record untouched"
+        status=1
+        i=$((i + 1))
+        continue
+      fi
       if [ "$installed_hash" = "$src_hash" ]; then
         state="IN_SYNC"
       elif [ -z "$manifest_hash" ]; then
