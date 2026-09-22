@@ -91,8 +91,23 @@ func initRepo(t *testing.T, stubMode string, extra map[string]any) string {
 	git(t, dir, "commit", "-am", "change greeting")
 	git(t, dir, "checkout", "main")
 
-	cfg := map[string]any{"backend": []string{stubPath, stubMode}}
+	// The backend is operator configuration, not repo configuration, so it
+	// is staged for the user config rather than written into .om.json. A
+	// test that passes its own "backend" in extra is choosing the reviewer
+	// too, so that also moves. runOM seeds each fake home from this file.
+	operator := map[string]any{"backend": []string{stubPath, stubMode}}
+	cfg := map[string]any{}
 	maps.Copy(cfg, extra)
+	if b, ok := cfg["backend"]; ok {
+		operator["backend"] = b
+		delete(cfg, "backend")
+	}
+	opData, err := json.Marshal(operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, operatorConfigStage, string(opData))
+
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -100,6 +115,11 @@ func initRepo(t *testing.T, stubMode string, extra map[string]any) string {
 	writeFile(t, dir, ".om.json", string(data))
 	return dir
 }
+
+// operatorConfigStage is where initRepo parks the operator-level config for a
+// fixture repo. It is not read by om; runOM copies it into the per-invocation
+// fake home, which is where om actually looks for it.
+const operatorConfigStage = ".om-operator-config.json"
 
 // omResult captures one om invocation for assertions.
 type omResult struct {
@@ -116,6 +136,15 @@ func runOM(t *testing.T, dir, stdin string, args ...string) omResult {
 	cmd := exec.Command(omPath, args...)
 	cmd.Dir = dir
 	fakeHome := t.TempDir()
+	if staged, err := os.ReadFile(filepath.Join(dir, operatorConfigStage)); err == nil {
+		omDir := filepath.Join(fakeHome, ".config", "om")
+		if err := os.MkdirAll(omDir, 0o755); err != nil {
+			t.Fatalf("mkdir operator config dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(omDir, "config.json"), staged, 0o644); err != nil {
+			t.Fatalf("write operator config: %v", err)
+		}
+	}
 	cmd.Env = append(os.Environ(),
 		"HOME="+fakeHome,
 		"XDG_CONFIG_HOME="+filepath.Join(fakeHome, ".config"),
@@ -221,7 +250,9 @@ func TestBackendOverrideStillConfined(t *testing.T) {
 	if err := os.Symlink(stubPath, wrapper); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, dir, ".om.json", fmt.Sprintf(`{"backend": [%q, "argv", "-p"]}`, wrapper))
+	// The reviewer is the operator's choice, so the wrapper goes in the
+	// operator config — the same place a real deployment would name it.
+	writeFile(t, dir, operatorConfigStage, fmt.Sprintf(`{"backend": [%q, "argv", "-p"]}`, wrapper))
 
 	res := runOM(t, dir, "", "review", "--branch", "feature")
 	if res.exit != 0 {

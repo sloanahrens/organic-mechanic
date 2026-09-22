@@ -198,20 +198,20 @@ func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
 	confinement := []string{"--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"}
 	tests := []struct {
 		name        string
-		repoFile    string
+		userFile    string
 		overrides   Overrides
 		wantBackend []string
 		wantWarn    bool
 	}{
 		{
 			name:        "wrapper backend keeps -p and gains the confinement",
-			repoFile:    `{"backend": ["/Users/sloan/.local/bin/claude-deepseek-pro", "-p"]}`,
+			userFile:    `{"backend": ["/Users/sloan/.local/bin/claude-deepseek-pro", "-p"]}`,
 			wantBackend: append([]string{"/Users/sloan/.local/bin/claude-deepseek-pro", "-p"}, confinement...),
 			wantWarn:    true,
 		},
 		{
 			name:        "bare claude backend gains the confinement",
-			repoFile:    `{"backend": ["claude"]}`,
+			userFile:    `{"backend": ["claude"]}`,
 			wantBackend: append([]string{"claude"}, confinement...),
 			wantWarn:    true,
 		},
@@ -223,24 +223,24 @@ func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
 		},
 		{
 			name:        "an explicit allowlist keeps its own value",
-			repoFile:    `{"backend": ["claude", "-p", "--tools", "Bash"]}`,
+			userFile:    `{"backend": ["claude", "-p", "--tools", "Bash"]}`,
 			wantBackend: []string{"claude", "-p", "--tools", "Bash", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 			wantWarn:    true,
 		},
 		{
 			name:        "the --flag=value form counts as carrying the flag",
-			repoFile:    `{"backend": ["claude", "-p", "--tools=Read"]}`,
+			userFile:    `{"backend": ["claude", "-p", "--tools=Read"]}`,
 			wantBackend: []string{"claude", "-p", "--tools=Read", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 			wantWarn:    true,
 		},
 		{
 			name:        "an already confined backend is left alone",
-			repoFile:    `{"backend": ["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]}`,
+			userFile:    `{"backend": ["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]}`,
 			wantBackend: []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 		},
 		{
 			name:        "a non-claude backend is left alone",
-			repoFile:    `{"backend": ["ollama", "run", "llama3"]}`,
+			userFile:    `{"backend": ["ollama", "run", "llama3"]}`,
 			wantBackend: []string{"ollama", "run", "llama3"},
 		},
 	}
@@ -250,8 +250,8 @@ func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
 			userDir := t.TempDir()
 			t.Setenv("XDG_CONFIG_HOME", userDir)
 			repoRoot := t.TempDir()
-			if tt.repoFile != "" {
-				writeFile(t, filepath.Join(repoRoot, RepoFileName), tt.repoFile)
+			if tt.userFile != "" {
+				writeFile(t, filepath.Join(userDir, "om", "config.json"), tt.userFile)
 			}
 
 			got, err := Load(repoRoot, tt.overrides)
@@ -640,7 +640,7 @@ func TestLoadPrecedence(t *testing.T) {
 		},
 		{
 			name:     "empty backend errors",
-			repoFile: `{"backend": []}`,
+			userFile: `{"backend": []}`,
 			wantErr:  "backend command",
 		},
 		{
@@ -862,8 +862,10 @@ func TestFileErrorClassification(t *testing.T) {
 		}
 	})
 	t.Run("empty backend from file is a FileError", func(t *testing.T) {
+		userDir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", userDir)
+		writeFile(t, filepath.Join(userDir, "om", "config.json"), `{"backend": []}`)
 		repoRoot := t.TempDir()
-		writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"backend": []}`)
 		_, err := Load(repoRoot, Overrides{})
 		var fileErr *FileError
 		if !errors.As(err, &fileErr) {

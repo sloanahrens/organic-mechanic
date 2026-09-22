@@ -291,11 +291,11 @@ func Load(repoRoot string, ov Overrides) (*Config, error) {
 
 	userPath, err := UserConfigPath()
 	if err == nil {
-		if err := mergeFile(cfg, userPath); err != nil {
+		if err := mergeFile(cfg, userPath, true); err != nil {
 			return nil, err
 		}
 	}
-	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName)); err != nil {
+	if err := mergeFile(cfg, filepath.Join(repoRoot, RepoFileName), false); err != nil {
 		return nil, err
 	}
 	if err := cfg.resolveContextFile(repoRoot); err != nil {
@@ -366,7 +366,15 @@ func (e *FileError) Unwrap() error { return e.err }
 // always a *FileError. A context_file setting is recorded but not read
 // yet — see resolveContextFile — so a lower-precedence file's
 // context_file can be overridden before it is ever opened.
-func mergeFile(cfg *Config, path string) error {
+// mergeFile merges one config file into cfg. allowBackend distinguishes the
+// operator's user config, which chooses the reviewer, from a repo's .om.json,
+// which does not: the backend names the model and the credentials that review
+// the repo, and letting a checkout choose those made the reviewer expensive to
+// change (sha-pinned in every Gas Town rig's harness manifest) and dependent on
+// which checkout it was read from. The key is still accepted and ignored rather
+// than rejected, because Load uses DisallowUnknownFields and every .om.json in
+// the fleet still carries one.
+func mergeFile(cfg *Config, path string, allowBackend bool) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -387,7 +395,13 @@ func mergeFile(cfg *Config, path string) error {
 		cfg.Threshold = *fc.Threshold
 	}
 	if fc.Backend != nil {
-		cfg.Backend = fc.Backend
+		if allowBackend {
+			cfg.Backend = fc.Backend
+		} else {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf(
+				"config: %q in %s is ignored — the reviewer backend is operator configuration; set it in %s",
+				"backend", path, userConfigHint()))
+		}
 	}
 	if fc.Depth != nil {
 		cfg.Depth = *fc.Depth
@@ -503,4 +517,13 @@ func (c *Config) validate(ov Overrides) error {
 		c.Warnings = append(c.Warnings, `config: rubric omits "fail-open-branch" — merges in this repo are not gated on the fail-open defect class (see om-cx0)`)
 	}
 	return nil
+}
+
+// userConfigHint names the operator config file for warnings, falling back to
+// the conventional path when the real one cannot be resolved.
+func userConfigHint() string {
+	if p, err := UserConfigPath(); err == nil {
+		return p
+	}
+	return "~/.config/om/config.json"
 }
