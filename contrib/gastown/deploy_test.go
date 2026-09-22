@@ -229,6 +229,17 @@ func (h *harness) writeFakeOMBinary(version string) string {
 	return path
 }
 
+// rewriteFakeOMBinary overwrites an existing fake om binary in place with a
+// different sha256 but the same reported version — standing in for a real
+// `go build` rerun on unchanged source: Go builds are not bit-reproducible,
+// so the bytes differ even though nothing meaningful changed. marker just
+// needs to make the script content unique.
+func rewriteFakeOMBinary(t *testing.T, path, version, marker string) {
+	t.Helper()
+	content := "#!/usr/bin/env bash\n# rebuild-marker: " + marker + "\nif [ \"${1:-}\" = version ]; then echo \"om version " + version + "\"; fi\n"
+	writeExecutable(t, path, content)
+}
+
 func (h *harness) target(rel string) string { return filepath.Join(h.town, h.rig, rel) }
 func (h *harness) source(rel string) string { return filepath.Join(h.srcRoot, rel) }
 func (h *harness) manifest() string {
@@ -618,6 +629,49 @@ func TestDeployManifestGainsOMBinaryAndRubricStamps(t *testing.T) {
 	}
 	if m.Rubric.Path != ".om.json" {
 		t.Fatalf("rubric.path = %q, want .om.json", m.Rubric.Path)
+	}
+}
+
+// --check must not treat a same-source rebuild of the om binary as drift:
+// Go builds are not bit-reproducible, so rebuilding from unchanged source
+// (same version, different bytes) would otherwise flag every `make install`
+// after a bare rebuild as drifted, for no real change (om-jqq).
+func TestDeployCheckToleratesSameSourceOMBinaryRebuild(t *testing.T) {
+	h := newHarness(t)
+	binPath := h.writeFakeOMBinary("abc123")
+	h.run("--om-binary", binPath) // establish baseline
+
+	rewriteFakeOMBinary(t, binPath, "abc123", "rebuild-1")
+
+	out, code := h.run("--check", "--om-binary", binPath)
+	if code != 0 {
+		t.Fatalf("check after same-source rebuild: exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "same-source rebuild") {
+		t.Fatalf("check output doesn't explain the tolerated rebuild:\n%s", out)
+	}
+	if strings.Contains(out, "om binary: CHANGED") {
+		t.Fatalf("check output wrongly reports the rebuild as CHANGED:\n%s", out)
+	}
+}
+
+// --check must still flag a genuine om binary change (a different version,
+// meaning different source) as drift, even though the tolerance above
+// exists — the version match is what makes a hash difference safe to
+// ignore, not the mere fact that it's an om binary.
+func TestDeployCheckFlagsGenuineOMBinaryChange(t *testing.T) {
+	h := newHarness(t)
+	binPath := h.writeFakeOMBinary("abc123")
+	h.run("--om-binary", binPath) // establish baseline
+
+	rewriteFakeOMBinary(t, binPath, "def456", "rebuild-1")
+
+	out, code := h.run("--check", "--om-binary", binPath)
+	if code != 1 {
+		t.Fatalf("check after genuine om binary change: exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "om binary: CHANGED since last deploy") {
+		t.Fatalf("check output doesn't report the genuine change:\n%s", out)
 	}
 }
 
