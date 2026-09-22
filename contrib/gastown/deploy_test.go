@@ -70,9 +70,16 @@ func appendLine(t *testing.T, path, line string) {
 
 // harness is an isolated copy of deploy.sh plus the three shipped
 // artifacts (source), and a temp --town root to deploy into (target).
+//
+// gitRoot is where git commands for the source tree run (see initSourceRepo,
+// commitAll): normally the same directory as srcRoot, but newNestedHarness
+// sets it to srcRoot's parent so script_dir (srcRoot) is a subdirectory of
+// the worktree root, matching this repo's real shape (deploy.sh's
+// script_dir is contrib/gastown/, not the repo root).
 type harness struct {
 	t       *testing.T
 	srcRoot string
+	gitRoot string
 	town    string
 	rig     string
 }
@@ -87,10 +94,29 @@ func newHarness(t *testing.T) *harness {
 // or a checkout that also contains the town root).
 func newHarnessAt(t *testing.T, srcRoot, town string) *harness {
 	t.Helper()
+	return newHarnessWithGitRoot(t, srcRoot, srcRoot, town)
+}
+
+// newNestedHarness shapes the source tree like this repo: the copied
+// artifacts live under contrib/gastown/ inside a git worktree whose root is
+// the directory above that, so script_dir != the worktree root. The default
+// harness (newHarness/newHarnessAt) flattens srcRoot to BE the worktree
+// root, which erases exactly this distinction — historical_match_rev's
+// `git show "$rev:$rel"` resolves $rel against the worktree root regardless
+// of script_dir, a bug the flattened layout can never surface (om-i5f).
+func newNestedHarness(t *testing.T) *harness {
+	t.Helper()
+	repoRoot := t.TempDir()
+	srcRoot := filepath.Join(repoRoot, "contrib", "gastown")
+	return newHarnessWithGitRoot(t, srcRoot, repoRoot, t.TempDir())
+}
+
+func newHarnessWithGitRoot(t *testing.T, srcRoot, gitRoot, town string) *harness {
+	t.Helper()
 	for _, rel := range []string{"deploy.sh", "om-gate.sh", relOverlay, relDirective} {
 		copyFile(t, rel, filepath.Join(srcRoot, rel))
 	}
-	return &harness{t: t, srcRoot: srcRoot, town: town, rig: "testrig"}
+	return &harness{t: t, srcRoot: srcRoot, gitRoot: gitRoot, town: town, rig: "testrig"}
 }
 
 // gitRun runs git in dir with a hermetic identity: no system or global config
@@ -121,17 +147,17 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 // exactly the ref a fetch would have left behind.
 func (h *harness) initSourceRepo(t *testing.T) {
 	t.Helper()
-	gitRun(t, h.srcRoot, "init", "-q", "-b", "main")
-	gitRun(t, h.srcRoot, "add", "-A")
-	gitRun(t, h.srcRoot, "commit", "-q", "-m", "harness source")
-	gitRun(t, h.srcRoot, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gitRun(t, h.gitRoot, "init", "-q", "-b", "main")
+	gitRun(t, h.gitRoot, "add", "-A")
+	gitRun(t, h.gitRoot, "commit", "-q", "-m", "harness source")
+	gitRun(t, h.gitRoot, "update-ref", "refs/remotes/origin/main", "HEAD")
 }
 
 // commitAll stages and commits everything in the source tree.
 func (h *harness) commitAll(t *testing.T, msg string) {
 	t.Helper()
-	gitRun(t, h.srcRoot, "add", "-A")
-	gitRun(t, h.srcRoot, "commit", "-q", "-m", msg)
+	gitRun(t, h.gitRoot, "add", "-A")
+	gitRun(t, h.gitRoot, "commit", "-q", "-m", msg)
 }
 
 // shellTools are the external commands deploy.sh calls, and therefore the
@@ -406,6 +432,51 @@ func TestDeployStaleNoManifestDiffAutoUpgrades(t *testing.T) {
 	}
 	if !strings.Contains(out, relOMGate+": deployed (STALE") {
 		t.Fatalf("output doesn't report the STALE auto-upgrade:\n%s", out)
+	}
+	if got, want := sha256File(t, target), sha256File(t, h.source("om-gate.sh")); got != want {
+		t.Fatalf("target not upgraded to current source: got %s want %s", got, want)
+	}
+}
+
+// om-i5f: same as TestDeployStaleNoManifestDiffAutoUpgrades, but against a
+// source tree shaped like the real repo — deploy.sh's script_dir
+// (contrib/gastown/) nested under the git worktree root, not the worktree
+// root itself. TestDeployStaleNoManifestDiffAutoUpgrades uses the default
+// flattened harness, where srcRoot IS the worktree root; that equality is
+// exactly what let historical_match_rev's `git show "$rev:$rel"` bug pass
+// unnoticed, because rev:$rel resolves against the worktree root and the
+// flattened layout makes script_dir and the worktree root the same
+// directory. This test fails on the pre-fix code (STALE never detected,
+// falls back to UNMANAGED) and only passes once historical_match_rev
+// resolves $rel relative to script_dir instead.
+func TestDeployStaleNoManifestDiffAutoUpgradesRealSourceLayout(t *testing.T) {
+	h := newNestedHarness(t)
+	h.initSourceRepo(t) // commits the original (rev1) content, sets origin/main
+
+	// Advance source to rev2; the installed content below will match only
+	// rev1, which is no longer HEAD.
+	appendLine(t, h.source("om-gate.sh"), "# upstream rev2")
+	h.commitAll(t, "rev2")
+	gitRun(t, h.gitRoot, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+	rev1 := strings.TrimSpace(gitRun(t, h.gitRoot, "rev-parse", "HEAD~1"))
+	rev1Content := gitRun(t, h.gitRoot, "show", rev1+":contrib/gastown/om-gate.sh")
+
+	// Simulate an old bare-cp install: rev1 content on disk, no manifest.
+	target := h.target(relOMGate)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte(rev1Content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := h.run() // no --force
+	if code != 0 {
+		t.Fatalf("stale no-manifest diff (nested source layout): exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, relOMGate+": deployed (STALE") {
+		t.Fatalf("output doesn't report the STALE auto-upgrade for the nested source layout:\n%s", out)
 	}
 	if got, want := sha256File(t, target), sha256File(t, h.source("om-gate.sh")); got != want {
 		t.Fatalf("target not upgraded to current source: got %s want %s", got, want)

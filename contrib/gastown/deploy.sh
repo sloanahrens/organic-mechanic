@@ -466,13 +466,18 @@ fi
 # genuine hand-edit when no manifest record exists for a target — see the
 # header comment.
 historical_match_rev() {
-  local rel="$1" target_hash="$2" rev rev_hash
-  command -v git >/dev/null 2>&1 || return 1
-  git -C "$script_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  local rel="$1" target_hash="$2" rev rev_hash show_rc
+  command -v git >/dev/null 2>&1 || { log "$rel: git not found on PATH — skipping history walk, falling back to UNMANAGED"; return 1; }
+  git -C "$script_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { log "$rel: $script_dir is not a git worktree — skipping history walk, falling back to UNMANAGED"; return 1; }
   while IFS= read -r rev; do
     [ -n "$rev" ] || continue
-    rev_hash="$(git -C "$script_dir" show "$rev:$rel" 2>/dev/null | sha256_of_stdin)"
-    if [ -n "$rev_hash" ] && [ "$rev_hash" = "$target_hash" ]; then
+    # rev:./rel (not rev:rel) — the ":./" prefix resolves rel against the
+    # cwd git -C set (script_dir), not the worktree root. Without it, a
+    # script_dir that is itself a subdirectory of the worktree (as it is in
+    # this repo, contrib/gastown/) makes every lookup fail (om-i5f).
+    rev_hash="$(git -C "$script_dir" show "$rev:./$rel" 2>/dev/null | sha256_of_stdin)"
+    show_rc=$? # set -o pipefail (line ~116): reflects git show, not just the trailing sha256_of_stdin
+    if [ "$show_rc" -eq 0 ] && [ "$rev_hash" = "$target_hash" ]; then
       printf '%s' "$rev"
       return 0
     fi
