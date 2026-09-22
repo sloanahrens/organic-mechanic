@@ -536,10 +536,13 @@ for current_rig in $rig_names; do
   # but the version (a build-time source-commit stamp, see Makefile) is the
   # same: Go builds are not bit-reproducible, so rebuilding unchanged source
   # produces a different binary hash with no source change behind it. Only
-  # trusted when both versions are non-empty and not the unstamped "dev"
-  # default, which can't distinguish one source tree from another.
+  # trusted when both versions are non-empty and neither is a fallback stamp
+  # that can't distinguish one source tree from another: "dev" (the unstamped
+  # default) or "unknown" (Makefile's GIT_COMMIT when git rev-parse fails —
+  # any two binaries built outside a checkout would share it).
   om_binary_is_rebuild() {
     [ -n "$om_binary_version" ] && [ "$om_binary_version" != "dev" ] \
+      && [ "$om_binary_version" != "unknown" ] \
       && [ "$om_binary_version" = "$prior_om_binary_version" ]
   }
 
