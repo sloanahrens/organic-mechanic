@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -164,21 +165,25 @@ func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error)
 // comment above. Any existing value for the env var is overridden rather
 // than left alone: the guard must hold even if a caller's environment
 // explicitly (if mistakenly) turned it off.
-// WithheldEnv lists the variables guardedEnv refuses to forward.
-// Each selects the backend's credentials, endpoint or model:
+// anthropicEnvPrefix names the family guardedEnv refuses to forward wholesale.
+// Every ANTHROPIC_* variable selects where the reviewer connects or which
+// model answers — the endpoint, the credential, the model, and the per-tier
+// aliases that rewrite one model name into another.
 //
-//   - CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN — which identity the claude
-//     CLI authenticates as
-//   - ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN — which key it presents
-//   - ANTHROPIC_BASE_URL — which endpoint it reaches
-//   - ANTHROPIC_MODEL — which model answers
+// This is a prefix rule rather than a list on purpose. Enumerating the names
+// cost two outages on 2026-09-22: the first pass withheld CLAUDE_CONFIG_DIR
+// and still forwarded the credentials; the second withheld those and still
+// forwarded ANTHROPIC_DEFAULT_OPUS_MODEL, so a deepseek-flash agent's alias
+// rewrote "opus" to "deepseek-flash[1m]" and the reviewer asked Anthropic for
+// a DeepSeek model. Both failed only for the agents carrying those variables,
+// never for an operator testing the change by hand. A list cannot cover a
+// name that does not exist yet; the prefix can.
 //
-// Forwarding any of them makes the reviewer a function of its caller: the
-// same configured argv resolves to a different model, account or endpoint
-// depending on which process invoked om, and the resulting failure appears
-// only for some callers. On 2026-09-22 an inherited CLAUDE_CONFIG_DIR failed
-// every review "Not logged in" for one agent while the identical command
-// passed from two other shells, and took a merge gate down town-wide.
+// Withheld alongside it, by name because CLAUDE_* is not uniformly about the
+// API connection: CLAUDE_CONFIG_DIR and CLAUDE_CODE_OAUTH_TOKEN (which
+// identity the CLI authenticates as) and CLAUDE_CODE_SUBAGENT_MODEL (which
+// model its subagents use). Session plumbing such as CLAUDE_CODE_ENTRYPOINT
+// is left alone.
 //
 // The reviewer therefore runs as the machine's default identity for every
 // caller. A deployment that credentials the reviewer through the environment
@@ -190,13 +195,22 @@ func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error)
 //
 // runReview warns when a withheld variable was actually set, so the discard
 // is never silent.
-var WithheldEnv = []string{
+const anthropicEnvPrefix = "ANTHROPIC_"
+
+// WithheldByName are the non-ANTHROPIC_ variables guardedEnv drops. Exported
+// so runReview can tell the operator which of them it discarded.
+var WithheldByName = []string{
 	"CLAUDE_CONFIG_DIR",
 	"CLAUDE_CODE_OAUTH_TOKEN",
-	"ANTHROPIC_API_KEY",
-	"ANTHROPIC_AUTH_TOKEN",
-	"ANTHROPIC_BASE_URL",
-	"ANTHROPIC_MODEL",
+	"CLAUDE_CODE_SUBAGENT_MODEL",
+}
+
+// IsWithheld reports whether guardedEnv drops name from the backend spawn.
+func IsWithheld(name string) bool {
+	if strings.HasPrefix(name, anthropicEnvPrefix) {
+		return true
+	}
+	return slices.Contains(WithheldByName, name)
 }
 
 func guardedEnv(env []string) []string {
@@ -214,14 +228,13 @@ func guardedEnv(env []string) []string {
 			out = append(out, cmuxHooksDisabledEnv+"=1")
 		case "PATH":
 			out = append(out, "PATH="+stripShimFromPath(val))
-		case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
-			"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
-			"ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL":
-			// Dropped, never forwarded — see WithheldEnv. Kept as an
-			// explicit case list rather than a loop over WithheldEnv so the
-			// compiler checks it against the switch's other cases; the two
-			// are pinned together by TestWithheldEnvMatchesGuardedEnv.
+		case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBAGENT_MODEL":
+			// Dropped, never forwarded — see withheld.
 		default:
+			if strings.HasPrefix(name, anthropicEnvPrefix) {
+				// Dropped, never forwarded — see withheld.
+				continue
+			}
 			out = append(out, kv)
 		}
 	}

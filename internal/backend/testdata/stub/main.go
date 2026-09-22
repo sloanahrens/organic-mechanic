@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"time"
 )
@@ -232,23 +233,20 @@ func main() {
 	}
 }
 
-// withheldEnv are the variables guardedEnv must not forward: they select the
-// backend's identity, endpoint or model, and inheriting any of them makes the
-// reviewer a function of its caller. Reported as "<name>=<value>" pairs so a
-// test can assert each is empty by name rather than by position.
-var withheldEnv = []string{
-	"CLAUDE_CONFIG_DIR",
-	"CLAUDE_CODE_OAUTH_TOKEN",
-	"ANTHROPIC_API_KEY",
-	"ANTHROPIC_AUTH_TOKEN",
-	"ANTHROPIC_BASE_URL",
-	"ANTHROPIC_MODEL",
-}
-
 func reportWithheld() string {
-	parts := make([]string, 0, len(withheldEnv))
-	for _, name := range withheldEnv {
-		parts = append(parts, name+"="+os.Getenv(name)+";")
+	// Report every ANTHROPIC_*/CLAUDE_* variable actually present, so a test
+	// can assert on a name the stub was never told about — the point of a
+	// prefix rule is that it covers variables nobody enumerated.
+	var parts []string
+	for _, kv := range os.Environ() {
+		name, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(name, "ANTHROPIC_") || strings.HasPrefix(name, "CLAUDE_") {
+			parts = append(parts, kv+";")
+		}
 	}
+	sort.Strings(parts)
 	return strings.Join(parts, "")
 }

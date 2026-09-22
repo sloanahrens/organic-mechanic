@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -630,59 +629,85 @@ func TestRunCanceledContext(t *testing.T) {
 // TestRunWithholdsCallerIdentityEnv: the reviewer's identity must be a
 // property of the reviewer, not of whoever invoked om.
 //
-// Each of these selects the backend's credentials, endpoint or model.
-// Forwarding any of them makes the same backend argv resolve differently per
-// caller: run from an agent whose config dir holds no plan login, a claude
-// backend fails "Not logged in" while the identical command succeeds from a
-// shell that has one. That took the Gas Town merge gate down town-wide on
-// 2026-09-22. They belong in the same class as the cmux shim PATH entry
-// guardedEnv already strips.
+// This is enforced as a RULE, not a list. Every ANTHROPIC_* variable selects
+// where the reviewer connects or which model answers, so the whole prefix is
+// withheld — including names nobody has enumerated yet. Enumerating cost two
+// outages on 2026-09-22: the first withheld CLAUDE_CONFIG_DIR and left the
+// ANTHROPIC_* credentials, the second withheld those and left
+// ANTHROPIC_DEFAULT_OPUS_MODEL, so a deepseek-flash agent's model alias
+// rewrote "opus" to "deepseek-flash[1m]" and the reviewer asked Anthropic
+// for a DeepSeek model. Both failed only for the town agents that carry
+// those variables, never for the operator testing the change.
 func TestRunWithholdsCallerIdentityEnv(t *testing.T) {
-	withheld := []string{
+	named := []string{
 		"CLAUDE_CONFIG_DIR",
 		"CLAUDE_CODE_OAUTH_TOKEN",
+		"CLAUDE_CODE_SUBAGENT_MODEL",
+	}
+	anthropic := []string{
 		"ANTHROPIC_API_KEY",
 		"ANTHROPIC_AUTH_TOKEN",
 		"ANTHROPIC_BASE_URL",
 		"ANTHROPIC_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		// Not a real variable: the prefix rule must cover names this test
+		// never taught it, or it is just a list with extra steps.
+		"ANTHROPIC_SOME_FUTURE_ROUTING_KNOB",
 	}
-	for _, name := range withheld {
+	for _, name := range append(append([]string{}, named...), anthropic...) {
 		t.Setenv(name, "caller-value-"+name)
 	}
+	// A CLAUDE_* variable that is session plumbing, not identity: it must
+	// still reach the backend, or the rule is over-broad.
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
 
 	res, err := Run(context.Background(), []string{stubPath, "printenv"}, t.TempDir(), "prompt", nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	for _, name := range withheld {
-		// Positive control: the stub must report the variable at all, or
-		// the assertion below passes against a blind instrument.
-		if !strings.Contains(res.Summary, name+"=") {
-			t.Fatalf("stub does not report %s; the test cannot observe it", name)
-		}
+	for _, name := range append(append([]string{}, named...), anthropic...) {
 		if strings.Contains(res.Summary, name+"=caller-value-") {
 			t.Errorf("%s reached the backend with the caller's value; it must be withheld", name)
 		}
 	}
+	if !strings.Contains(res.Summary, "CLAUDE_CODE_ENTRYPOINT=cli") {
+		t.Errorf("CLAUDE_CODE_ENTRYPOINT was withheld; the rule must not swallow session plumbing:\n%s", res.Summary)
+	}
 }
 
-// TestWithheldEnvMatchesGuardedEnv pins the exported list against the switch
-// that implements it. They are written separately — the switch so the
-// compiler checks it, the list so callers can name what was dropped — and a
-// variable present in one but not the other is either a silent leak or a
-// warning about a variable that was actually forwarded.
-func TestWithheldEnvMatchesGuardedEnv(t *testing.T) {
-	for _, name := range WithheldEnv {
-		t.Setenv(name, "caller-value")
+// TestIsWithheldMatchesGuardedEnv pins the predicate against the code that
+// implements it. IsWithheld is what runReview uses to tell the operator which
+// variables were discarded; if it and guardedEnv ever disagree, om either
+// silently forwards something it claims to withhold, or warns about something
+// it actually passed through.
+func TestIsWithheldMatchesGuardedEnv(t *testing.T) {
+	candidates := []string{
+		"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_ANYTHING_AT_ALL",
+		"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBAGENT_MODEL",
+		"CLAUDE_CODE_ENTRYPOINT", "PATH_LIKE_BUT_NOT_PATH", "HOME",
+	}
+	for _, name := range candidates {
+		if name == "HOME" {
+			continue // already set; do not clobber the test process's home
+		}
+		t.Setenv(name, "v")
 	}
 	got := guardedEnv(os.Environ())
+	forwarded := map[string]bool{}
 	for _, kv := range got {
-		name, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
+		if name, _, ok := strings.Cut(kv, "="); ok {
+			forwarded[name] = true
 		}
-		if slices.Contains(WithheldEnv, name) {
-			t.Errorf("%s is in WithheldEnv but guardedEnv forwarded it", name)
+	}
+	for _, name := range candidates {
+		if IsWithheld(name) && forwarded[name] {
+			t.Errorf("IsWithheld(%q) is true but guardedEnv forwarded it", name)
+		}
+		if !IsWithheld(name) && !forwarded[name] {
+			t.Errorf("IsWithheld(%q) is false but guardedEnv dropped it", name)
 		}
 	}
 }
