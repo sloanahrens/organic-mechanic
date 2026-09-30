@@ -30,10 +30,12 @@ Earlier work on the same code or the same beads, from the town's
 history (history-man). Use it to spot a regression of something
 already fixed, a finding raised before and not addressed, or a change
 that contradicts an earlier decision. It is context, not a checklist:
-judge the diff on its own merits.
+judge the diff on its own merits. It is fenced by ~~~~ lines.
 
+~~~~
 - [verdict, path] om request_changes 0.4: Greet ignores empty names — gastown MR gt-wisp-a reviewed abcdef1
   [major] greet.go:3 — Greet ignores empty names
+~~~~
 
 # Diff
 

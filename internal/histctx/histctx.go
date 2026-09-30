@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sloanahrens/organic-mechanic/internal/config"
 )
@@ -54,7 +55,16 @@ type hit struct {
 const (
 	hitLimit    = "6"
 	hitMaxChars = "2000"
+	// maxAnswer bounds what om reads from hm; six capped hits are ~15 KB.
+	maxAnswer = 1 << 20
+	// maxStderr bounds hm's stderr quoted in a warning.
+	maxStderr = 500
 )
+
+// Fence opens and closes the history block in the prompt. render strips
+// it from hit text, so no hit can close the block early and write text
+// that reads as the prompt's own.
+const Fence = "~~~~"
 
 // Fetch runs hm context for req and renders its hits, best first, capped at
 // cfg.MaxChars at a hit boundary. No hits is an empty section and no error.
@@ -70,8 +80,9 @@ func Fetch(ctx context.Context, cfg config.HistoryMan, req Request) (string, err
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cfg.Binary, args...)
 	cmd.Stdin = strings.NewReader(req.Diff)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdout := &capped{max: maxAnswer}
+	stderr := &capped{max: maxStderr}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	// A child hm leaves behind can hold the pipes open after the kill;
 	// bound the wait for them too.
 	cmd.WaitDelay = time.Second
@@ -80,6 +91,9 @@ func Fetch(ctx context.Context, cfg config.HistoryMan, req Request) (string, err
 			return "", fmt.Errorf("%s timed out after %ds", cfg.Binary, cfg.TimeoutSeconds)
 		}
 		return "", fmt.Errorf("%s context: %w: %s", cfg.Binary, err, strings.TrimSpace(stderr.String()))
+	}
+	if stdout.over {
+		return "", fmt.Errorf("%s context: answer over %d bytes", cfg.Binary, maxAnswer)
 	}
 	var res struct {
 		Hits *[]hit `json:"hits"`
@@ -94,19 +108,24 @@ func Fetch(ctx context.Context, cfg config.HistoryMan, req Request) (string, err
 }
 
 // render lists hits as "- [kind, via] title — where" with the body
-// indented beneath, stopping before the hit that would pass max.
+// indented beneath, stopping before the hit that would pass max. A first
+// hit longer than max is cut to fit rather than dropping every hit.
 func render(hits []hit, max int) string {
 	var b strings.Builder
 	shown := 0
 	for _, h := range hits {
 		block := renderHit(h)
 		if b.Len()+len(block) > max {
+			if shown == 0 {
+				b.WriteString(cut(block, max) + "…\n")
+				shown = 1
+			}
 			break
 		}
 		b.WriteString(block)
 		shown++
 	}
-	if shown == 0 {
+	if len(hits) == 0 {
 		return ""
 	}
 	if dropped := len(hits) - shown; dropped > 0 {
@@ -121,8 +140,8 @@ func renderHit(h hit) string {
 	if h.Via != "" {
 		label += ", " + h.Via
 	}
-	fmt.Fprintf(&b, "- [%s] %s — %s\n", label, oneLine(h.Title), where(h))
-	for _, line := range strings.Split(strings.TrimSpace(h.Body), "\n") {
+	fmt.Fprintf(&b, "- [%s] %s — %s\n", label, oneLine(unfence(h.Title)), unfence(where(h)))
+	for _, line := range strings.Split(strings.TrimSpace(unfence(h.Body)), "\n") {
 		if line = strings.TrimRight(line, " \t\r"); line != "" {
 			b.WriteString("  " + line + "\n")
 		}
@@ -160,3 +179,47 @@ func short(sha string) string {
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// unfence breaks every run of Fence's character long enough to close the
+// block, so hit text cannot end the fenced history early.
+func unfence(s string) string {
+	for strings.Contains(s, "~~~") {
+		s = strings.ReplaceAll(s, "~~~", "~ ~")
+	}
+	return s
+}
+
+// cut shortens s to at most n bytes without splitting a rune.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// capped keeps the first max bytes written and notes whether more came.
+// The buffer is a field, not embedded: an embedded bytes.Buffer would lend
+// capped its ReadFrom, and io.Copy (how exec fills Stdout) would use that
+// and bypass Write, and with it the cap.
+type capped struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.max - c.buf.Len(); room < len(p) {
+		c.over = true
+		if room > 0 {
+			c.buf.Write(p[:room])
+		}
+		return len(p), nil
+	}
+	return c.buf.Write(p)
+}
+
+func (c *capped) Bytes() []byte  { return c.buf.Bytes() }
+func (c *capped) String() string { return c.buf.String() }

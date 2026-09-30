@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -235,7 +236,14 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// review goes ahead unenriched, never an execution error.
 	var history string
 	if cfg.HistoryMan != nil {
-		req := histctx.Request{Diff: diff.Text, PriorFindings: *priorFindingsFile}
+		req := histctx.Request{Diff: diff.Text}
+		if *priorFindingsFile != "" {
+			// hm runs against -C <repo>; a relative path must not depend on
+			// whose working directory resolves it.
+			if abs, err := filepath.Abs(*priorFindingsFile); err == nil {
+				req.PriorFindings = abs
+			}
+		}
 		if *base != "" {
 			req.Dir, req.Base, req.Head = root, *base, *head
 		}

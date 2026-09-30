@@ -12,6 +12,7 @@ import (
 
 	"github.com/sloanahrens/organic-mechanic/internal/config"
 	"github.com/sloanahrens/organic-mechanic/internal/gitdiff"
+	"github.com/sloanahrens/organic-mechanic/internal/histctx"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
@@ -141,9 +142,10 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("history (history-man). Use it to spot a regression of something\n")
 		b.WriteString("already fixed, a finding raised before and not addressed, or a change\n")
 		b.WriteString("that contradicts an earlier decision. It is context, not a checklist:\n")
-		b.WriteString("judge the diff on its own merits.\n\n")
+		b.WriteString("judge the diff on its own merits. It is fenced by " + histctx.Fence + " lines.\n\n")
+		b.WriteString(histctx.Fence + "\n")
 		b.WriteString(history)
-		b.WriteString("\n")
+		b.WriteString("\n" + histctx.Fence + "\n")
 	}
 
 	b.WriteString("\n# Diff\n\n")

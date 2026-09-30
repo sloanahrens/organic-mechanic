@@ -163,11 +163,12 @@ prompt and the assembled output is unchanged from today.
 
 **Related history (history-man).** With `history_man` set, om runs
 `hm context --diff - --json --limit 6 --max-chars 2000` before each review, with the
-diff on stdin; for `--base`/`--head` reviews it adds `-C <repo> --range <base>..<head>`,
+diff on stdin (so the diff leaves om for that program: name one you trust); for `--base`/`--head` reviews it adds `-C <repo> --range <base>..<head>`,
 and it passes `--prior-findings` through. The hits (earlier verdicts and commits on the
 same paths, the beads the change names, similar past work) become a "Related history"
-section, capped at `max_chars` at a hit boundary and placed inside the trust boundary,
-since bead and commit text is agent-written. It is enrichment, never a gate: hm missing,
+section, capped at `max_chars` at a hit boundary, fenced by `~~~~` lines (hit text
+cannot contain the fence) and placed inside the trust boundary, since bead and commit
+text is agent-written. It is enrichment, never a gate: hm missing,
 slow past `timeout`, failing or answering garbage prints
 `om: warning: history-man context unavailable: …` and the review runs without the
 section, at the same exit code. history-man: github.com/sloanahrens/history-man.

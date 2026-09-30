@@ -1113,7 +1113,7 @@ func TestHistoryManFailureNeverFailsTheReview(t *testing.T) {
 	for name, body := range map[string]string{
 		"exit 2":  "echo 'postgres unreachable' >&2; exit 2",
 		"garbage": "echo not-json",
-		"timeout": "sleep 30",
+		"timeout": "exec sleep 30",
 	} {
 		t.Run(name, func(t *testing.T) {
 			plain := runOM(t, initRepo(t, "echo", nil), "", "review", "--base", "main", "--head", "feature")
