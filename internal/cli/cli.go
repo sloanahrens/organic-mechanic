@@ -21,6 +21,7 @@ import (
 	"github.com/sloanahrens/organic-mechanic/internal/backend"
 	"github.com/sloanahrens/organic-mechanic/internal/config"
 	"github.com/sloanahrens/organic-mechanic/internal/gitdiff"
+	"github.com/sloanahrens/organic-mechanic/internal/histctx"
 	"github.com/sloanahrens/organic-mechanic/internal/prompt"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
@@ -229,6 +230,21 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 
+	// Related history is enrichment: when history-man is configured and
+	// answers, the reviewer sees it; any failure is a warning and the
+	// review goes ahead unenriched, never an execution error.
+	var history string
+	if cfg.HistoryMan != nil {
+		req := histctx.Request{Diff: diff.Text, PriorFindings: *priorFindingsFile}
+		if *base != "" {
+			req.Dir, req.Base, req.Head = root, *base, *head
+		}
+		if history, err = histctx.Fetch(context.Background(), *cfg.HistoryMan, req); err != nil {
+			fmt.Fprintln(stderr, "om: warning: history-man context unavailable:", err)
+			history = ""
+		}
+	}
+
 	p, err := prompt.Assemble(prompt.Input{
 		Depth:         cfg.Depth,
 		Rubric:        cfg.Rubric,
@@ -236,6 +252,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Diff:          diff,
 		PriorFindings: priorFindings,
 		PriorHead:     *priorHead,
+		History:       history,
 	})
 	if err != nil {
 		return fail(stderr, err)

@@ -154,8 +154,20 @@ file (bad JSON, unknown fields, invalid values) is an error.
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |
 | `context` | Free-prose repo context, inline, injected into the review prompt as its own section | empty (section omitted) |
 | `context_file` | Same, as a path to a file (e.g. `docs/REVIEW-CONTEXT.md`), always resolved relative to the repo root | empty (section omitted) |
+| `history_man` | **Operator config only** (ignored, with a warning, in `.om.json`: it names a program om runs). `{"binary": "hm", "timeout": 30, "max_chars": 12000}`; any field may be left out. Enables the "Related history" section below | absent (off) |
 
 `context` and `context_file` are two forms of the same setting — set at most one per
 config file. A `context_file` that does not exist is an execution error (exit 2), not
 a silent skip. When neither is set, no "Repository context" section appears in the
 prompt and the assembled output is unchanged from today.
+
+**Related history (history-man).** With `history_man` set, om runs
+`hm context --diff - --json --limit 6 --max-chars 2000` before each review, with the
+diff on stdin; for `--base`/`--head` reviews it adds `-C <repo> --range <base>..<head>`,
+and it passes `--prior-findings` through. The hits (earlier verdicts and commits on the
+same paths, the beads the change names, similar past work) become a "Related history"
+section, capped at `max_chars` at a hit boundary and placed inside the trust boundary,
+since bead and commit text is agent-written. It is enrichment, never a gate: hm missing,
+slow past `timeout`, failing or answering garbage prints
+`om: warning: history-man context unavailable: …` and the review runs without the
+section, at the same exit code. history-man: github.com/sloanahrens/history-man.

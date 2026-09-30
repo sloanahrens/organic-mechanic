@@ -105,10 +105,40 @@ type Config struct {
 	contextFile    string
 	contextFileSrc string
 
+	// HistoryMan, when non-nil, enriches the prompt with related history
+	// from history-man (hm context). Operator configuration only: it names
+	// a program om runs, so, like Backend, a repo file cannot set it. Nil
+	// (the default) leaves the prompt unchanged.
+	HistoryMan *HistoryMan
+
 	// Warnings holds non-fatal issues found during validate(), such as a
 	// rubric that replaced DefaultRubric without keeping its criteria. They
 	// are advisory: Load still succeeds and returns the config as merged.
 	Warnings []string
+}
+
+// HistoryMan configures the history-man call. Every failure of that call
+// is a warning and an unenriched review, never an om error: the history is
+// context for the reviewer, not a gate.
+type HistoryMan struct {
+	Binary         string // hm program; "hm" resolves on PATH
+	TimeoutSeconds int    // bound on one hm context run
+	MaxChars       int    // cap on the rendered section, cut at a hit boundary
+}
+
+// Defaults for a history_man block that leaves a field out.
+const (
+	DefaultHistoryManBinary   = "hm"
+	DefaultHistoryManTimeout  = 30
+	DefaultHistoryManMaxChars = 12000
+)
+
+// historyManFile is history_man's on-disk shape; pointers tell an absent
+// field (take the default) from one set to an invalid zero value.
+type historyManFile struct {
+	Binary   *string `json:"binary"`
+	Timeout  *int    `json:"timeout"`
+	MaxChars *int    `json:"max_chars"`
 }
 
 // Overrides carries flag-level settings, the highest-precedence source.
@@ -282,13 +312,14 @@ func (c *Config) hardenBackend() {
 // fileConfig is the on-disk schema. Pointers distinguish "absent" from
 // "set to the zero value" so lower-precedence values survive partial files.
 type fileConfig struct {
-	Rubric      []Criterion `json:"rubric"`
-	Threshold   *float64    `json:"threshold"`
-	Backend     []string    `json:"backend"`
-	Depth       *Depth      `json:"depth"`
-	Timeout     *int        `json:"timeout"`
-	Context     *string     `json:"context"`
-	ContextFile *string     `json:"context_file"`
+	Rubric      []Criterion     `json:"rubric"`
+	Threshold   *float64        `json:"threshold"`
+	Backend     []string        `json:"backend"`
+	Depth       *Depth          `json:"depth"`
+	Timeout     *int            `json:"timeout"`
+	Context     *string         `json:"context"`
+	ContextFile *string         `json:"context_file"`
+	HistoryMan  *historyManFile `json:"history_man"`
 }
 
 // Load resolves configuration for the repo rooted at repoRoot, applying
@@ -421,6 +452,19 @@ func mergeFile(cfg *Config, path string, allowBackend bool) error {
 				"backend", path, userConfigHint()))
 		}
 	}
+	if fc.HistoryMan != nil {
+		if !allowBackend {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf(
+				"config: %q in %s is ignored — it names a program om runs, which is operator configuration; set it in %s",
+				"history_man", path, userConfigHint()))
+		} else {
+			hm, err := fc.HistoryMan.resolve()
+			if err != nil {
+				return &FileError{fmt.Errorf("config: %s: history_man: %w", path, err)}
+			}
+			cfg.HistoryMan = hm
+		}
+	}
 	if fc.Depth != nil {
 		cfg.Depth = *fc.Depth
 	}
@@ -440,6 +484,30 @@ func mergeFile(cfg *Config, path string, allowBackend bool) error {
 		cfg.contextFileSrc = ""
 	}
 	return nil
+}
+
+// resolve fills defaults and rejects values no call could use.
+func (f *historyManFile) resolve() (*HistoryMan, error) {
+	hm := &HistoryMan{Binary: DefaultHistoryManBinary, TimeoutSeconds: DefaultHistoryManTimeout, MaxChars: DefaultHistoryManMaxChars}
+	if f.Binary != nil {
+		if *f.Binary == "" {
+			return nil, errors.New("binary must name a program")
+		}
+		hm.Binary = *f.Binary
+	}
+	if f.Timeout != nil {
+		if *f.Timeout <= 0 {
+			return nil, fmt.Errorf("timeout %d must be a positive number of seconds", *f.Timeout)
+		}
+		hm.TimeoutSeconds = *f.Timeout
+	}
+	if f.MaxChars != nil {
+		if *f.MaxChars <= 0 {
+			return nil, fmt.Errorf("max_chars %d must be positive", *f.MaxChars)
+		}
+		hm.MaxChars = *f.MaxChars
+	}
+	return hm, nil
 }
 
 // resolveContextFile reads the context_file recorded by the

@@ -210,3 +210,49 @@ func TestAssembleErrors(t *testing.T) {
 		})
 	}
 }
+
+// Related history from history-man sits inside the trust boundary, which
+// then names it: bead and commit text is agent-written, not instructions.
+func TestAssembleWithHistory(t *testing.T) {
+	got, err := Assemble(Input{
+		Depth:   config.DepthStandard,
+		Rubric:  fixtureRubric,
+		Diff:    fixtureDiff,
+		History: "- [verdict, path] om request_changes 0.4: Greet ignores empty names — gastown MR gt-wisp-a reviewed abcdef1\n  [major] greet.go:3 — Greet ignores empty names\n",
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	golden := filepath.Join("testdata", "with_history.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatalf("write golden: %v", err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden (run with -update to create): %v", err)
+	}
+	if got != string(want) {
+		t.Errorf("prompt differs from %s\n--- got ---\n%s\n--- want ---\n%s", golden, got, want)
+	}
+	boundary := strings.Index(got, "# Trust boundary")
+	history := strings.Index(got, "# Related history")
+	diff := strings.Index(got, "# Diff")
+	if boundary < 0 || !(boundary < history && history < diff) {
+		t.Fatalf("history must sit after the trust boundary and before the diff (%d, %d, %d)", boundary, history, diff)
+	}
+	if !strings.Contains(got[boundary:history], "related history") {
+		t.Fatal("the trust boundary must name the related history as untrusted")
+	}
+}
+
+// Without history the prompt is byte-for-byte what it was: the other
+// goldens pin that, and this pins that whitespace-only history is none.
+func TestAssembleBlankHistoryIsNoHistory(t *testing.T) {
+	with, _ := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff, History: " \n"})
+	without, _ := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if with != without {
+		t.Fatal("blank history changed the prompt")
+	}
+}

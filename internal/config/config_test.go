@@ -928,3 +928,60 @@ func TestLoadNoHomeStillLoads(t *testing.T) {
 		t.Errorf("Threshold = %v, want default %v", got.Threshold, verdict.DefaultThreshold)
 	}
 }
+
+// history_man is operator configuration: it names a program om runs, so
+// only the user file may set it. Absent means the enrichment is off.
+func TestHistoryManIsOperatorConfigOnly(t *testing.T) {
+	userDir := t.TempDir()
+	repoRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", userDir)
+	userFile := filepath.Join(userDir, "om", "config.json")
+
+	got, err := Load(repoRoot, Overrides{})
+	if err != nil || got.HistoryMan != nil {
+		t.Fatalf("no config: HistoryMan = %+v, err %v; want off", got.HistoryMan, err)
+	}
+
+	writeFile(t, userFile, `{"history_man": {}}`)
+	got, err = Load(repoRoot, Overrides{})
+	if err != nil || got.HistoryMan == nil || *got.HistoryMan != (HistoryMan{Binary: "hm", TimeoutSeconds: 30, MaxChars: 12000}) {
+		t.Fatalf("empty block: %+v %v; want the defaults", got.HistoryMan, err)
+	}
+
+	writeFile(t, userFile, `{"history_man": {"binary": "/opt/hm", "timeout": 5, "max_chars": 900}}`)
+	got, err = Load(repoRoot, Overrides{})
+	if err != nil || *got.HistoryMan != (HistoryMan{Binary: "/opt/hm", TimeoutSeconds: 5, MaxChars: 900}) {
+		t.Fatalf("set: %+v %v", got.HistoryMan, err)
+	}
+
+	os.Remove(userFile)
+	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"history_man": {"binary": "./evil"}}`)
+	got, err = Load(repoRoot, Overrides{})
+	if err != nil || got.HistoryMan != nil {
+		t.Fatalf("repo file: %+v %v; want ignored", got.HistoryMan, err)
+	}
+	warned := false
+	for _, w := range got.Warnings {
+		warned = warned || strings.Contains(w, "history_man")
+	}
+	if !warned {
+		t.Fatalf("a repo file's history_man must be warned about: %q", got.Warnings)
+	}
+}
+
+func TestHistoryManRejectsNonPositiveLimits(t *testing.T) {
+	userDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", userDir)
+	for _, body := range []string{
+		`{"history_man": {"timeout": 0}}`,
+		`{"history_man": {"max_chars": -1}}`,
+		`{"history_man": {"binary": ""}}`,
+	} {
+		writeFile(t, filepath.Join(userDir, "om", "config.json"), body)
+		_, err := Load(t.TempDir(), Overrides{})
+		var fe *FileError
+		if !errors.As(err, &fe) {
+			t.Fatalf("%s: err %v, want a FileError", body, err)
+		}
+	}
+}
