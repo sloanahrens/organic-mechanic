@@ -136,11 +136,14 @@ func render(hits []hit, max int) string {
 
 func renderHit(h hit) string {
 	var b strings.Builder
-	label := h.Kind
+	// Every field on the hit's line is flattened and unfenced, not only the
+	// title: kind, via and provenance come from the same untrusted answer.
+	field := func(s string) string { return oneLine(unfence(s)) }
+	label := field(h.Kind)
 	if h.Via != "" {
-		label += ", " + h.Via
+		label += ", " + field(h.Via)
 	}
-	fmt.Fprintf(&b, "- [%s] %s — %s\n", label, oneLine(unfence(h.Title)), unfence(where(h)))
+	fmt.Fprintf(&b, "- [%s] %s — %s\n", label, field(h.Title), field(where(h)))
 	for _, line := range strings.Split(strings.TrimSpace(unfence(h.Body)), "\n") {
 		if line = strings.TrimRight(line, " \t\r"); line != "" {
 			b.WriteString("  " + line + "\n")

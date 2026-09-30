@@ -166,7 +166,8 @@ prompt and the assembled output is unchanged from today.
 diff on stdin (so the diff leaves om for that program: name one you trust); for `--base`/`--head` reviews it adds `-C <repo> --range <base>..<head>`,
 and it passes `--prior-findings` through. The hits (earlier verdicts and commits on the
 same paths, the beads the change names, similar past work) become a "Related history"
-section, capped at `max_chars` at a hit boundary, fenced by `~~~~` lines (hit text
+section, capped at `max_chars` bytes at a hit boundary (a soft cap: an omitted-hits
+line may follow), fenced by `~~~~` lines (hit text
 cannot contain the fence) and placed inside the trust boundary, since bead and commit
 text is agent-written. It is enrichment, never a gate: hm missing,
 slow past `timeout`, failing or answering garbage prints

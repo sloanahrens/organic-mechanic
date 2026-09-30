@@ -123,7 +123,7 @@ type Config struct {
 type HistoryMan struct {
 	Binary         string // hm program; "hm" resolves on PATH
 	TimeoutSeconds int    // bound on one hm context run
-	MaxChars       int    // cap on the rendered section, cut at a hit boundary
+	MaxChars       int    // soft cap, in bytes, on the rendered hits, cut at a hit boundary
 }
 
 // Defaults for a history_man block that leaves a field out.

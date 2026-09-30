@@ -240,6 +240,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if *priorFindingsFile != "" {
 			// hm runs against -C <repo>; a relative path must not depend on
 			// whose working directory resolves it.
+			req.PriorFindings = *priorFindingsFile
 			if abs, err := filepath.Abs(*priorFindingsFile); err == nil {
 				req.PriorFindings = abs
 			}
