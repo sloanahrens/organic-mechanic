@@ -84,12 +84,15 @@ writing anything (exit 1 if anything is out of sync) — this is the
 "belongs in the tooling" version of the installed-vs-repo check the
 refinery used to run by hand each cycle (om-c05).
 
-`deploy.sh --all-rigs` — what `make install` runs — takes the rig list from
+`deploy.sh --all-rigs` — what `make deploy` runs — takes the rig list from
 the town's registry: the keys of `.registry.rigs` in
 `~/gt/mayor/town.json`, falling back to the keys of `.rigs` in
 `~/gt/rigs.json` for a town the config migration has not reached. It logs
 which file it read; with neither present it exits 2 naming both paths
-(om-b2e).
+(om-b2e). `make install` installs only the binary and no longer runs
+`deploy.sh --check --all-rigs` to gate on harness drift: the refinery that
+harness targeted was removed from the town, so the check failed on a clean
+tree and every install needed `FORCE=1` (om-ffc).
 
 **A deploy refuses to stamp a harness that isn't visibly mainline.** The
 manifest's `source_commit` is what a consumer asserts the deployed content

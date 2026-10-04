@@ -24,19 +24,14 @@ gate:
 	$(MAKE) lint
 	$(MAKE) test
 
+# Builds and installs the om binary, and nothing else. It used to run
+# deploy.sh --check --all-rigs first, gating the install on harness drift;
+# that refinery no longer exists, so on a clean tree the check reported
+# drift for every rig and every install needed FORCE=1 (om-ffc). FORCE=1
+# is still accepted (it is now a no-op). Harness deploys live in `make
+# deploy`.
 install:
-	@if [ -z "$$(command -v deploy.sh 2>/dev/null)" ]; then \
-		DEPLOY_SH="$(CURDIR)/contrib/gastown/deploy.sh"; \
-	else \
-		DEPLOY_SH="deploy.sh"; \
-	fi; \
-	if [ "$(FORCE)" != "1" ]; then \
-		echo "Running manifest drift check (set FORCE=1 to override)..."; \
-		$$DEPLOY_SH --check --all-rigs --town "$(TOWN)" || { \
-			echo "Manifest drift detected. Set FORCE=1 to install anyway."; \
-			exit 1; \
-		}; \
-	fi; \
+	@echo "Harness drift check retired: the refinery it deployed to was removed from the town (om-ffc); installing the binary only."
 	go install -ldflags "$(LDFLAGS)" ./cmd/om
 
 clean:
