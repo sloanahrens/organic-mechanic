@@ -5,8 +5,9 @@
 // the backend's behalf. The one thing a deviation is read past is prose
 // around the document, which om-5rh (a fence) and om-was (chat around the
 // object) both showed the backends producing; see extractSingleJSONObject
-// for exactly how far that tolerance reaches, and warnExtractedVerdict for
-// why it is announced rather than silent.
+// for exactly how far that tolerance reaches, warnExtractedVerdict for why
+// it is announced rather than silent, and saveUnparseableOutput for the
+// bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
 // is pure configuration, with the two exceptions Run enforces against the
@@ -131,8 +132,10 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		obj, offsets, ok := extractSingleJSONObject([]byte(out))
 		if !ok {
 			// No document in there, or more than one: the output as
-			// written is all om has to report on.
-			return nil, fmt.Errorf("backend: %s: malformed output: %w", argv[0], err)
+			// written is all om has to report on — and, since it is also
+			// what om could not read, all it leaves behind.
+			where := saveUnparseableOutput([]byte(out))
+			return nil, fmt.Errorf("backend: %s: malformed output (%s): %w", argv[0], where, err)
 		}
 		extracted, xerr := parseVerdict(string(obj), priorFindingIDs)
 		if xerr == nil {
@@ -144,8 +147,11 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		// output, which for a prose wrapper is only ever "invalid
 		// character … looking for beginning of value". That message was
 		// most of what om-was cost the operator; say where om looked and
-		// what it found there instead.
-		return nil, fmt.Errorf("backend: %s: malformed output: object at bytes [%d,%d): %w", argv[0], offsets[0], offsets[1], xerr)
+		// what it found there instead. The output is left on disk here
+		// too: an object that broke syntax partway is precisely the shape
+		// the operator needs the bytes for.
+		where := saveUnparseableOutput([]byte(out))
+		return nil, fmt.Errorf("backend: %s: malformed output (%s): object at bytes [%d,%d): %w", argv[0], where, offsets[0], offsets[1], xerr)
 	}
 	return res, nil
 }

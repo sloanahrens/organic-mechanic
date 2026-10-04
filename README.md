@@ -71,7 +71,9 @@ The contract:
    minus any fence it stripped) to `<tmpdir>/raw-stdout.txt`, whose bytes those offsets
    index. Output with no object in it, or with more than one — a second document is not
    hidden by sitting inside `[...]` — is still an execution error: om never picks a
-   verdict the backend did not give.
+   verdict the backend did not give. A parse failure saves those same bytes before
+   reporting it, and the error names the file and its length, so the answer behind the
+   error can be read rather than guessed at.
 
 4. **Exit** — the backend exits 0 on a completed review. A nonzero exit, or stdout
    that fails to parse or validate against the schema, is treated by om as an

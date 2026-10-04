@@ -28,6 +28,11 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	stubPath = filepath.Join(dir, "stub")
+	// Point the raw-output artifact at the test's own temp dir, so a test
+	// that reaches a parse failure without overriding rawStdoutDir writes
+	// beside the stub instead of into the machine's shared temp directory.
+	// Tests that read the file back override it with a dir of their own.
+	rawStdoutDir = dir
 	build := exec.Command("go", "build", "-o", stubPath, "./testdata/stub")
 	out, err := build.CombinedOutput()
 	if err != nil {
@@ -260,11 +265,26 @@ func TestRunReportsWhyTheExtractedObjectFailed(t *testing.T) {
 	if strings.Contains(err.Error(), "looking for beginning of value") {
 		t.Errorf("Run error = %v, want the object's problem, not the wrapper's parse error", err)
 	}
-	if stderr != "" {
-		t.Errorf("stderr = %q, want nothing: nothing was extracted successfully", stderr)
+	// An object that failed is still the bytes the operator has to read, so
+	// this path now leaves them behind like the extraction path does
+	// (om-5qh) and names them — path and length — in both the error and the
+	// stderr line beside it.
+	const out = "Sure! Here is my review:\n" +
+		`{"score":99,"verdict":"approve","summary":"out of range","findings":[]}` + "\n"
+	saved, rerr := os.ReadFile(filepath.Join(dir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("raw stdout not persisted for the rejected object: %v", rerr)
 	}
-	if _, err := os.Stat(filepath.Join(dir, rawStdoutFile)); !os.IsNotExist(err) {
-		t.Errorf("raw stdout persisted for an object om rejected (stat err = %v), want it left alone", err)
+	if string(saved) != out {
+		t.Errorf("saved = %q, want the backend's own output %q", saved, out)
+	}
+	where := fmt.Sprintf("%d bytes at %s", len(out), filepath.Join(dir, rawStdoutFile))
+	if !strings.Contains(err.Error(), where) {
+		t.Errorf("Run error = %v, want it to contain %q", err, where)
+	}
+	if !strings.Contains(stderr, filepath.Join(dir, rawStdoutFile)) ||
+		!strings.Contains(stderr, fmt.Sprintf("(%d bytes)", len(out))) {
+		t.Errorf("stderr = %q, want it to name the saved file and its %d bytes", stderr, len(out))
 	}
 }
 
@@ -293,26 +313,97 @@ func TestRunBareVerdictIsNotWarned(t *testing.T) {
 	}
 }
 
-// TestRunMalformedOutputIsNotPersisted: the raw-output file exists to
-// explain a verdict om had to dig for. An output om could not read at all
-// is already reported in the error, and writing it would overwrite the
-// saved copy of whichever run actually needed it.
-func TestRunMalformedOutputIsNotPersisted(t *testing.T) {
+// TestRunUnparseableOutputIsPersisted covers om-5qh: a run whose verdict
+// does not parse, after unfencing and extraction have had their say, leaves
+// the backend's output on disk and names it — path and byte length — in the
+// error and on stderr. The file exists to make an unreadable answer
+// inspectable; discarding it on exactly the run where the operator needs
+// the bytes was the gap the 2026-10-03 gastown failures fell into.
+//
+// All three output shapes are here because "parse failure" has two paths in
+// Run: no single object at all (malformed, two-objects) and exactly one
+// object that fails to validate (trailing-comma, the shape those two
+// failures actually had). Both must write.
+func TestRunUnparseableOutputIsPersisted(t *testing.T) {
+	// want is the backend's output exactly as Run received it.
+	cases := []struct {
+		mode string
+		want string
+	}{
+		{"malformed", "I reviewed the change and it looks pretty good overall!\n"},
+		{"two-objects", `{"score":0.9,"verdict":"approve","summary":"first","findings":[]}` + "\n\n" +
+			`{"score":0.2,"verdict":"request_changes","summary":"second","findings":[]}` + "\n"},
+		{"trailing-comma", `{"score":0.9,"verdict":"approve","summary":"ok","findings":[],}` + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			oldDir := rawStdoutDir
+			rawStdoutDir = dir
+			t.Cleanup(func() { rawStdoutDir = oldDir })
+
+			var err error
+			stderr := captureStderr(t, func() {
+				_, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+			})
+			if err == nil || !strings.Contains(err.Error(), "malformed output") {
+				t.Fatalf("Run error = %v, want a malformed-output error", err)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(dir, rawStdoutFile))
+			if rerr != nil {
+				t.Fatalf("raw stdout not persisted: %v", rerr)
+			}
+			if string(saved) != tc.want {
+				t.Errorf("saved = %q, want the backend's own output %q", saved, tc.want)
+			}
+			where := fmt.Sprintf("%d bytes at %s", len(tc.want), filepath.Join(dir, rawStdoutFile))
+			if !strings.Contains(err.Error(), where) {
+				t.Errorf("Run error = %v, want it to contain %q", err, where)
+			}
+			if !strings.Contains(stderr, filepath.Join(dir, rawStdoutFile)) ||
+				!strings.Contains(stderr, fmt.Sprintf("(%d bytes)", len(tc.want))) {
+				t.Errorf("stderr = %q, want it to name the saved file and its %d bytes", stderr, len(tc.want))
+			}
+		})
+	}
+}
+
+// TestRunUnparseableOutputWriteFailureKeepsParseError: the saved copy is a
+// diagnostic, so a write that cannot happen must not turn a parse failure
+// into an I/O failure. The attacker-planted symlink is the same guard the
+// extraction path is tested with; here it proves the error om returns (and
+// the exit code built on it) is the parse error either way, with the failed
+// save reported as one stderr line beside it.
+func TestRunUnparseableOutputWriteFailureKeepsParseError(t *testing.T) {
 	dir := t.TempDir()
 	oldDir := rawStdoutDir
 	rawStdoutDir = dir
 	t.Cleanup(func() { rawStdoutDir = oldDir })
 
-	stderr := captureStderr(t, func() {
-		if _, err := Run(context.Background(), []string{stubPath, "malformed"}, t.TempDir(), "prompt", nil); err == nil {
-			t.Error("Run: want a malformed-output error, got nil")
-		}
-	})
-	if stderr != "" {
-		t.Errorf("stderr = %q, want nothing for output with no verdict in it", stderr)
+	outside := filepath.Join(t.TempDir(), "attacker-chosen")
+	if err := os.WriteFile(outside, []byte("before"), 0o600); err != nil {
+		t.Fatalf("write file outside the temp dir: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, rawStdoutFile)); !os.IsNotExist(err) {
-		t.Errorf("raw stdout persisted for unreadable output (stat err = %v), want it left alone", err)
+	if err := os.Symlink(outside, filepath.Join(dir, rawStdoutFile)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	var err error
+	stderr := captureStderr(t, func() {
+		_, err = Run(context.Background(), []string{stubPath, "trailing-comma"}, t.TempDir(), "prompt", nil)
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid character '}' looking for beginning of object key string") {
+		t.Fatalf("Run error = %v, want the parse error unchanged by the failed write", err)
+	}
+	if !strings.Contains(stderr, "om: saving backend output to") {
+		t.Errorf("stderr = %q, want the failed save reported", stderr)
+	}
+	got, rerr := os.ReadFile(outside)
+	if rerr != nil {
+		t.Fatalf("read file outside the temp dir: %v", rerr)
+	}
+	if string(got) != "before" {
+		t.Errorf("file outside the temp dir = %q, want it untouched", got)
 	}
 }
 

@@ -143,6 +143,15 @@ func main() {
 	case "trailing-junk":
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 		fmt.Println("P.S. hope that helps")
+	case "trailing-comma":
+		// The shape that failed twice in the gastown landing worker on
+		// 2026-10-03: one JSON object, braces balanced, that breaks
+		// syntax partway — here a trailing comma before the closing brace
+		// ("invalid character '}' looking for beginning of object key
+		// string"). Balanced braces mean om finds exactly one object and
+		// it is the object that fails, which is what makes the raw bytes
+		// worth keeping (om-5qh).
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[],}`)
 	case "missing-score":
 		fmt.Println(`{"verdict":"approve","summary":"ok","findings":[]}`)
 	case "bad-enum":
