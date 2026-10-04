@@ -54,8 +54,11 @@
 #                      origin/main's copy in <rig_dir>/mayor/rig (the target
 #                      repo's clone), falling back — logged — to that clone's
 #                      working-tree file when the ref or git isn't available
-#   --all-rigs         iterate over all rigs in <town>/rigs.json; --rig is not
-#                      required when this is used
+#   --all-rigs         iterate over the rigs registered in the town: the keys
+#                      of .registry.rigs in <town>/mayor/town.json, falling
+#                      back to the keys of .rigs in <town>/rigs.json when the
+#                      town has no town.json; --rig is not required when this
+#                      is used
 #
 # Exit codes:
 #   0   in sync (--check) or deploy completed with nothing blocked
@@ -363,6 +366,37 @@ GUARD_STATUS
   return 0  # Clean
 }
 
+# read_rig_names — resolve the town's rig list into the global `rig_names`
+# (newline-separated, as jq emits it). The town config migration
+# (`gt config migrate`) retired rigs.json and moved the registry to
+# mayor/town.json's .registry.rigs, but a town that has not migrated still
+# keeps its rigs in rigs.json, so both layouts are read. town.json wins when
+# both are present. Neither file existing is the same refusal rigs.json's
+# absence used to be — exit 2, with both paths named.
+read_rig_names() {
+  local registry_file
+  if [ -f "$town/mayor/town.json" ]; then
+    registry_file="$town/mayor/town.json"
+    rig_names="$(jq -r '.registry.rigs | keys[]' "$registry_file" 2>/dev/null)"
+  elif [ -f "$town/rigs.json" ]; then
+    registry_file="$town/rigs.json"
+    rig_names="$(jq -r '.rigs | keys[]' "$registry_file" 2>/dev/null)"
+  else
+    log "ERROR: --all-rigs requires a rig registry: neither $town/mayor/town.json nor $town/rigs.json exists"
+    exit 2
+  fi
+  if [ -z "$rig_names" ]; then
+    log "ERROR: no rigs found in $registry_file"
+    exit 2
+  fi
+  log "rigs: read the rig list from $registry_file"
+}
+
+rig_names=""
+if [ "$all_rigs" = "yes" ]; then
+  read_rig_names
+fi
+
 # Phase 1: Pre-flight guard checks (before any writes)
 # For --all-rigs: check all rigs; if ANY fail, refuse the whole run.
 # For single-rig: check that one rig.
@@ -413,17 +447,8 @@ if [ "$check_only" = "no" ]; then
 
   # Phase 1: Rig-dependent dirty checks
   if [ "$all_rigs" = "yes" ]; then
-    # Read rig names from rigs.json
-    if [ ! -f "$town/rigs.json" ]; then
-      log "ERROR: --all-rigs requires $town/rigs.json"
-      exit 2
-    fi
-    # Enumerate keys (not values) since real town rigs.json has .rigs as an object
-    rig_names=$(jq -r '.rigs | keys[]' "$town/rigs.json" 2>/dev/null)
-    if [ -z "$rig_names" ]; then
-      log "ERROR: no rigs found in $town/rigs.json"
-      exit 2
-    fi
+    # rig_names was resolved by read_rig_names above (town.json's
+    # .registry.rigs, or rigs.json's .rigs as a fallback).
 
     # Pre-flight check for each rig
     for current_rig in $rig_names; do
@@ -525,21 +550,9 @@ fi
 sources=("om-gate.sh" "formula-overlays/mol-refinery-patrol.toml" "directives/refinery.md")
 targets=("scripts/om-gate.sh" "formula-overlays/mol-refinery-patrol.toml" "directives/refinery.md")
 
-# When --all-rigs is used, iterate over all rigs from rigs.json
-# Otherwise, process the single specified rig
-if [ "$all_rigs" = "yes" ]; then
-  # Read rig names from rigs.json
-  if [ ! -f "$town/rigs.json" ]; then
-    log "ERROR: --all-rigs requires $town/rigs.json"
-    exit 2
-  fi
-  # Enumerate keys (not values) since real town rigs.json has .rigs as an object
-  rig_names=$(jq -r '.rigs | keys[]' "$town/rigs.json" 2>/dev/null)
-  if [ -z "$rig_names" ]; then
-    log "ERROR: no rigs found in $town/rigs.json"
-    exit 2
-  fi
-else
+# When --all-rigs is used, iterate over the rigs read_rig_names resolved above.
+# Otherwise, process the single specified rig.
+if [ "$all_rigs" != "yes" ]; then
   rig_names="$rig"
 fi
 
