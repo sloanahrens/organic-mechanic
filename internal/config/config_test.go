@@ -44,6 +44,45 @@ func TestDefaultRubricContainsFailOpenBranch(t *testing.T) {
 	}
 }
 
+// TestDefaultRubricContainsAlarmingBranch pins the alarming-branch criterion
+// (gt-07mfu) into DefaultRubric: a check, guard, probe or alarm is not accepted
+// unless a test drives its failing branch, so the defect class fires on every
+// merge instead of having to be remembered by each reviewer. The guidance is
+// pinned byte for byte because it defines what the criterion covers.
+func TestDefaultRubricContainsAlarmingBranch(t *testing.T) {
+	const wantGuidance = "Any check, guard, probe or alarm needs a test that drives " +
+		"its failing branch and asserts the alarm is observable: coverage " +
+		"of the passing path is not evidence, and a check whose failure is " +
+		"indistinguishable from its success is not a check. Scope is code " +
+		"whose purpose is to detect or report a condition — doctor checks, " +
+		"gates, probes, alarms, escalation paths, liveness tests, and the " +
+		"counters feeding them; a change reporting no verdict is out of " +
+		"scope, so this is not a coverage mandate. Can this check's failing " +
+		"branch produce the same value as its succeeding branch? If so it " +
+		"is not shippable; if you cannot tell, the test that answers it is " +
+		"missing. Rejected example: a doctor check returning OK when its " +
+		"probe cannot run, tested only on the healthy verdict — a broken " +
+		"probe reads exactly like a clean town. A confirmed finding blocks " +
+		"on its own; name the missing assertion."
+
+	cfg := Default()
+	var found *Criterion
+	for i, cr := range cfg.Rubric {
+		if cr.Name == "alarming-branch" {
+			found = &cfg.Rubric[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("Default().Rubric = %+v, want it to contain \"alarming-branch\"", cfg.Rubric)
+	}
+	if found.Weight <= 0 {
+		t.Errorf("alarming-branch weight = %v, want positive", found.Weight)
+	}
+	if found.Guidance != wantGuidance {
+		t.Errorf("alarming-branch guidance = %q, want %q", found.Guidance, wantGuidance)
+	}
+}
+
 // TestDefaultBackendNeverBypassesPermissions pins the om-y5j fix: the
 // default backend argv must never contain bypassPermissions (which grants
 // an untrusted diff's injected instructions unrestricted tool access), and
