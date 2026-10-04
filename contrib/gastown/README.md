@@ -1,5 +1,17 @@
 # gastown overlay: om as a pre-merge editorial gate
 
+## Status: legacy flow
+
+This overlay documents the refinery-based flow — `gt mq review`, `om-gate.sh`, the
+`mol-refinery-patrol` overlay and the refinery directive. Gastown retired the refinery agent and the
+merge queue on 2026-10-01; this flow is legacy, kept for forks that still run it.
+
+Today gastown's daemon landing worker lands one bead at a time per rig. After the lint and
+test gates it runs `om review` once on the merged tree — a 5-minute timeout per attempt, with
+one retry when om fails to run, not when it returns a verdict. An approve verdict lets the
+landing proceed; request_changes rejects the landing and puts om's findings on the work bead
+for rework. The rubric is the repo's `.om.json`, and the backend is the user's om config.
+
 A contributor harness (the pattern gastown's `docs/contrib-harnesses/`
 examples use) that registers **om** as a named pre-merge gate —
 **om-editorial** — for a rig's refinery. Nothing here changes gastown's

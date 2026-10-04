@@ -14,6 +14,8 @@ blocks the configuration Sloan actually wants: cheap local-model workers produci
 a stronger model holding the quality line, work iterating until it converges — without a
 human reading every diff.
 
+**Legacy:** The refinery flow described here was retired on 2026-10-01 — see the [Status block](contrib/gastown/README.md#status-legacy-flow).
+
 ## Solution
 
 `om` is the missing reviewer. Point it at a branch or diff and it returns a structured
@@ -22,6 +24,8 @@ the verdict. Because gastown refinery gates are named shell commands, a thin for
 overlay adds `om` as a pre-merge gate: request_changes exits non-zero, the merge aborts,
 and the existing FIX_NEEDED transport carries om's findings back to the worker, which
 resumes its branch and fixes. The loop is gastown's; the judgment is om's.
+
+**Legacy:** The refinery gate this solution plugs into was retired — see the [Status block](contrib/gastown/README.md#status-legacy-flow) for the flow gastown runs today.
 
 ## User Stories
 
