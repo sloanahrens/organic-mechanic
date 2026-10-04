@@ -63,22 +63,27 @@ The contract:
    `"request_changes"`. `severity` is `"critical"`, `"major"`, `"minor"`, or `"info"`;
    `line` is optional. An empty `findings` array is valid.
 
-   Chat-tuned CLIs do not always comply, so om reads two wrappers back instead of
+   Chat-tuned CLIs do not always comply, so om reads past three deviations instead of
    failing them. A single markdown code fence wrapping the whole output is stripped
    silently — nothing had to be guessed. Failing that, an output holding exactly one
    JSON object is accepted with the prose around it ignored, and that one is reported: om
    names the object's byte offsets on stderr and saves the output as it read it (stdout,
    minus any fence it stripped) to `<tmpdir>/raw-stdout.txt`, whose bytes those offsets
-   index. Output with no object in it, or with more than one — a second document is not
-   hidden by sitting inside `[...]` — is still an execution error: om never picks a
-   verdict the backend did not give. A parse failure saves those same bytes before
-   reporting it, and the error names the file and its length, so the answer behind the
-   error can be read rather than guessed at.
+   index. And an object that is the right one but not JSON as written gets one repair
+   attempt: a comma before a closing brace or bracket is removed — the trailing comma that
+   failed three reviews in the gastown landing worker on 2026-10-03 — om names the number
+   of commas on stderr, and the verdict is accepted if the repaired document parses and
+   validates, with the bytes that failed saved as above. Output with no object in it, or
+   with more than one — a second document is not hidden by sitting inside `[...]` — is
+   still an execution error: om never picks a verdict the backend did not give. A failure
+   that survives all of this saves those same bytes before reporting it, and the error
+   names the file and its length, so the answer behind the error can be read rather than
+   guessed at.
 
 4. **Exit** — the backend exits 0 on a completed review. A nonzero exit, or stdout
-   that fails to parse or validate against the schema, is treated by om as an
-   **execution error** (om exit code 2) — never as a verdict. Backend stderr is
-   surfaced in om's error message for diagnosis.
+   that fails to parse or validate against the schema after the repair above, is treated
+   by om as an **execution error** (om exit code 2) — never as a verdict. Backend stderr
+   is surfaced in om's error message for diagnosis.
 
 To adapt a chatty CLI that can't produce bare JSON, wrap it in a small script that
 extracts the JSON before printing it.

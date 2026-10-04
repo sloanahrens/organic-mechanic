@@ -2,12 +2,14 @@
 // prompt goes to its stdin, and its stdout must be a single JSON verdict
 // document. Any deviation — failed exec, nonzero exit, output that does not
 // parse or validate — is an execution error; a verdict is never invented on
-// the backend's behalf. The one thing a deviation is read past is prose
-// around the document, which om-5rh (a fence) and om-was (chat around the
-// object) both showed the backends producing; see extractSingleJSONObject
-// for exactly how far that tolerance reaches, warnExtractedVerdict for why
-// it is announced rather than silent, and saveUnparseableOutput for the
-// bytes a rejection leaves behind.
+// the backend's behalf. Two deviations are read past, and both are announced
+// rather than accommodated silently. Prose around the document is unwrapped
+// — om-5rh (a fence) and om-was (chat around the object) both showed the
+// backends producing it; see extractSingleJSONObject for exactly how far
+// that tolerance reaches, and warnExtractedVerdict for why it is announced.
+// A document that is the right one but not JSON as written is repaired once,
+// on the same terms; see repairTrailingCommas and warnRepairedVerdict.
+// saveUnparseableOutput documents the bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
 // is pure configuration, with the two exceptions Run enforces against the
@@ -141,6 +143,19 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		if xerr == nil {
 			warnExtractedVerdict([]byte(out), offsets)
 			return extracted, nil
+		}
+		// The document is the right one but is not JSON as written. The
+		// one slip om has seen here is a trailing comma — three of them in
+		// the 2026-10-03 gastown failures — so the object gets a single
+		// repair attempt before the failure is final; see
+		// repairTrailingCommas. It is attempted here, on the object,
+		// because that is the text om could not read: extraction finds the
+		// one object whenever its braces balance, and a trailing comma
+		// does not unbalance braces, so this is the only place a trailing
+		// comma can still be sitting between om and the verdict.
+		if repaired, removed, ok := repairVerdict(string(obj), priorFindingIDs, xerr); ok {
+			warnRepairedVerdict([]byte(out), removed)
+			return repaired, nil
 		}
 		// There is exactly one object, and the object is what failed —
 		// a narrower thing to report than the parse error from the outer
