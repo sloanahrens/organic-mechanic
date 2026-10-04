@@ -94,10 +94,17 @@ func extractSingleJSONObject(b []byte) ([]byte, [2]int, bool) {
 // discoverable rather than silent.
 const rawStdoutFile = "raw-stdout.txt"
 
-// rawStdoutDir is where warnExtractedVerdict writes rawStdoutFile. It is a
-// var so tests can aim it at t.TempDir() instead of the system temp
-// directory they run beside.
+// rawStdoutDir is where warnExtractedVerdict and saveUnparseableOutput
+// write rawStdoutFile. It is a var so tests can aim it at t.TempDir()
+// instead of the system temp directory they run beside.
 var rawStdoutDir = os.TempDir()
+
+// rawStdoutPath is the one place the saved artifact's location is spelled
+// out, so the file two callers write and the path both name in their
+// diagnostics cannot drift apart.
+func rawStdoutPath() string {
+	return filepath.Join(rawStdoutDir, rawStdoutFile)
+}
 
 // warnExtractedVerdict reports an extracted verdict on stderr and leaves
 // the backend's output behind for the operator. The run succeeds, so
@@ -116,7 +123,7 @@ var rawStdoutDir = os.TempDir()
 // backend's own.
 func warnExtractedVerdict(raw []byte, offsets [2]int) {
 	fmt.Fprintf(os.Stderr, "om: extracted verdict object at bytes [%d,%d) from prose output\n", offsets[0], offsets[1])
-	path := filepath.Join(rawStdoutDir, rawStdoutFile)
+	path := rawStdoutPath()
 	if err := saveRawStdout(raw); err != nil {
 		// The verdict is good; a diagnostic that could not be written
 		// must not turn an accepted review into an execution error. It
@@ -149,4 +156,41 @@ func saveRawStdout(raw []byte) error {
 		return err
 	}
 	return f.Close()
+}
+
+// saveUnparseableOutput leaves the backend's output behind on a run whose
+// verdict did not parse, and returns a phrase naming where it went and how
+// many bytes it is for the caller to carry in the error it was already
+// returning.
+//
+// A parse failure is where the output matters most, and it used to be the
+// one place it was thrown away: warnExtractedVerdict saves the bytes only
+// when om reads a verdict out of prose. On 2026-10-03 om failed twice in
+// the gastown landing worker with "verdict: parse: invalid character }
+// looking for beginning of object key string", both times with the whole
+// output a single JSON object that broke syntax partway. All the operator
+// had was that sentence, and the cause — a trailing comma is a guess read
+// off the error text — could not be confirmed against the bytes, which is
+// exactly what the file exists to settle. The cost is one write on a path
+// that has already failed.
+//
+// raw is the output as Run parsed it — after unfencing — so the file holds
+// the same buffer warnExtractedVerdict saves, not a second convention for
+// the same name on disk.
+//
+// The phrase does not depend on whether the write succeeded. The caller's
+// error describes what om received and what it made of it, and that is the
+// same either way: a verdict that does not parse is an execution error
+// whether or not the copy could be left on disk, and folding an I/O
+// failure into it would report the wrong problem. The failed write is
+// instead one stderr line beside the error, the same shape
+// warnExtractedVerdict uses.
+func saveUnparseableOutput(raw []byte) string {
+	path := rawStdoutPath()
+	if err := saveRawStdout(raw); err != nil {
+		fmt.Fprintf(os.Stderr, "om: saving backend output to %s: %v\n", path, err)
+	} else {
+		fmt.Fprintf(os.Stderr, "om: backend output saved to %s (%d bytes)\n", path, len(raw))
+	}
+	return fmt.Sprintf("%d bytes at %s", len(raw), path)
 }
