@@ -75,8 +75,8 @@ func TestDefaultRubricContainsAlarmingBranch(t *testing.T) {
 	if found == nil {
 		t.Fatalf("Default().Rubric = %+v, want it to contain \"alarming-branch\"", cfg.Rubric)
 	}
-	if found.Weight <= 0 {
-		t.Errorf("alarming-branch weight = %v, want positive", found.Weight)
+	if found.Weight != 3 {
+		t.Errorf("alarming-branch weight = %v, want exactly 3 — it is the highest-weighted default criterion, so a drift upward or downward changes how much one finding moves a score", found.Weight)
 	}
 	if found.Guidance != wantGuidance {
 		t.Errorf("alarming-branch guidance = %q, want %q", found.Guidance, wantGuidance)
@@ -170,7 +170,59 @@ func TestValidateNoWarningWhenRubricIncludesFailOpenBranch(t *testing.T) {
 	// it) is no part of what this test is asserting.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	repoRoot := t.TempDir()
+	// The rubric names only fail-open-branch, so the independent
+	// alarming-branch warning is expected; what this test asserts is that
+	// naming fail-open-branch never warns about fail-open-branch.
 	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "fail-open-branch", "weight": 3}]}`)
+
+	got, err := Load(repoRoot, Overrides{})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	for _, w := range got.Warnings {
+		if strings.Contains(w, "fail-open-branch") {
+			t.Errorf("Load() Warnings = %v, want none mentioning \"fail-open-branch\"", got.Warnings)
+		}
+	}
+}
+
+// TestValidateWarnsWhenRubricOmitsAlarmingBranch mirrors the fail-open-branch
+// warning (om-5x3): a repo's own rubric replaces DefaultRubric wholesale, so a
+// rubric that never names alarming-branch silently drops the highest-weighted
+// criterion. The two omissions are independent, so a rubric naming neither
+// criterion warns about both.
+func TestValidateWarnsWhenRubricOmitsAlarmingBranch(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repoRoot := t.TempDir()
+	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "correctness", "weight": 2}]}`)
+
+	got, err := Load(repoRoot, Overrides{})
+	if err != nil {
+		t.Fatalf("Load() error = %v, want success — a missing alarming-branch criterion warns, it does not fail", err)
+	}
+	var hasAlarming, hasFailOpen bool
+	for _, w := range got.Warnings {
+		if strings.Contains(w, "alarming-branch") {
+			hasAlarming = true
+		}
+		if strings.Contains(w, "fail-open-branch") {
+			hasFailOpen = true
+		}
+	}
+	if !hasAlarming {
+		t.Errorf("Load() Warnings = %v, want one mentioning \"alarming-branch\"", got.Warnings)
+	}
+	if !hasFailOpen {
+		t.Errorf("Load() Warnings = %v, want one mentioning \"fail-open-branch\" — the two omissions are independent", got.Warnings)
+	}
+}
+
+func TestValidateNoWarningWhenRubricIncludesAlarmingBranch(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repoRoot := t.TempDir()
+	// Both default criteria are named, so nothing is omitted and the rubric
+	// loads clean.
+	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"rubric": [{"name": "fail-open-branch", "weight": 3}, {"name": "alarming-branch", "weight": 3}]}`)
 
 	got, err := Load(repoRoot, Overrides{})
 	if err != nil {

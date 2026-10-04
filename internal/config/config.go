@@ -602,6 +602,7 @@ func (c *Config) validate(ov Overrides) error {
 		return err
 	}
 	hasFailOpenBranch := false
+	hasAlarmingBranch := false
 	for i, cr := range c.Rubric {
 		if cr.Name == "" {
 			return &FileError{fmt.Errorf("config: rubric[%d]: name is required", i)}
@@ -612,13 +613,20 @@ func (c *Config) validate(ov Overrides) error {
 		if cr.Name == "fail-open-branch" {
 			hasFailOpenBranch = true
 		}
+		if cr.Name == "alarming-branch" {
+			hasAlarmingBranch = true
+		}
 	}
 	// A repo's own rubric replaces DefaultRubric wholesale (see mergeFile),
-	// so it is easy to lose the fail-open-branch criterion without noticing.
-	// That is a finding worth surfacing, not a reason to fail the load: an
-	// intentionally scoped or not-yet-updated rubric must still load.
+	// so it is easy to lose a default criterion without noticing. Each
+	// omission is a finding worth surfacing, not a reason to fail the load:
+	// an intentionally scoped or not-yet-updated rubric must still load. The
+	// two warnings are independent, so a rubric missing both gets both.
 	if !hasFailOpenBranch {
 		c.Warnings = append(c.Warnings, `config: rubric omits "fail-open-branch" — merges in this repo are not gated on the fail-open defect class (see om-cx0)`)
+	}
+	if !hasAlarmingBranch {
+		c.Warnings = append(c.Warnings, `config: rubric omits "alarming-branch" — merges in this repo are not gated on the alarming-branch defect class (see gt-07mfu)`)
 	}
 	return nil
 }
