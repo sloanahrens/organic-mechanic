@@ -5,7 +5,7 @@ BINARY := om
 GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -X main.version=$(GIT_COMMIT)
 
-.PHONY: build test lint install clean deploy
+.PHONY: build test lint gate install clean deploy
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/om
@@ -16,6 +16,13 @@ test:
 lint:
 	test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
 	go vet ./...
+
+# The pre-submit gate: lint then test, as separate sequential sub-makes so the
+# order holds under make -j and a lint failure stops before tests run. The
+# landing worker and polecat presubmit both call this.
+gate:
+	$(MAKE) lint
+	$(MAKE) test
 
 install:
 	@if [ -z "$$(command -v deploy.sh 2>/dev/null)" ]; then \
