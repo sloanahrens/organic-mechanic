@@ -1823,6 +1823,31 @@ func writeRigsJson(t *testing.T, town string, rigs ...string) {
 	}
 }
 
+// writeTownJson creates the mayor/town.json a migrated town reads its rig
+// list from: .registry.rigs, keys as an object, same shape writeRigsJson
+// writes under .rigs (gt config migrate moved the registry there and retired
+// rigs.json).
+func writeTownJson(t *testing.T, town string, rigs ...string) {
+	t.Helper()
+	rigsObj := make(map[string]interface{})
+	for _, rig := range rigs {
+		rigsObj[rig] = map[string]interface{}{}
+	}
+	data := map[string]interface{}{
+		"registry": map[string]interface{}{"rigs": rigsObj},
+	}
+	jsonData, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(town, "mayor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(town, "mayor", "town.json"), jsonData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // runAllRigs invokes deploy.sh with --all-rigs instead of --rig
 func (h *harness) runAllRigs(args ...string) (output string, exitCode int) {
 	h.t.Helper()
@@ -2031,5 +2056,79 @@ func TestDeployAllRigsPhase1RefusesAllOrNothing(t *testing.T) {
 		if existedAfter && !manifestBefore[manifestPath] {
 			t.Fatalf("manifest was written for %s despite phase 1 refusal", rig)
 		}
+	}
+}
+
+// TestDeployAllRigsTownJsonRegistry tests that --all-rigs reads the rig list
+// from mayor/town.json's .registry.rigs when the town has no rigs.json — the
+// layout `gt config migrate` left behind (om-b2e).
+func TestDeployAllRigsTownJsonRegistry(t *testing.T) {
+	town := t.TempDir()
+	h1 := newHarnessAt(t, t.TempDir(), town)
+	h1.rig = "rig1"
+	h2 := newHarnessAt(t, t.TempDir(), town)
+	h2.rig = "rig2"
+
+	writeTownJson(t, town, "rig1", "rig2")
+
+	out, code := h1.runAllRigs()
+	if code != 0 {
+		t.Fatalf("deploy --all-rigs from town.json: exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, filepath.Join(town, "mayor", "town.json")) {
+		t.Fatalf("log did not name town.json as the rig list source:\n%s", out)
+	}
+	if _, err := os.Stat(h1.target(relOMGate)); err != nil {
+		t.Fatalf("rig1 was not deployed: %v", err)
+	}
+	if _, err := os.Stat(h2.target(relOMGate)); err != nil {
+		t.Fatalf("rig2 was not deployed: %v", err)
+	}
+}
+
+// TestDeployAllRigsTownJsonWinsOverRigsJson tests the precedence when both
+// registry files exist: town.json's .registry.rigs is authoritative and the
+// rigs only it lists are the ones deployed to (om-b2e).
+func TestDeployAllRigsTownJsonWinsOverRigsJson(t *testing.T) {
+	town := t.TempDir()
+	h := newHarnessAt(t, t.TempDir(), town)
+	h.rig = "rig1"
+
+	writeTownJson(t, town, "rig1", "rig2")
+	writeRigsJson(t, town, "rig3")
+
+	out, code := h.runAllRigs()
+	if code != 0 {
+		t.Fatalf("deploy --all-rigs with both registries: exit %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, filepath.Join(town, "mayor", "town.json")) {
+		t.Fatalf("log did not name town.json as the winning source:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(town, "rig1", relOMGate)); err != nil {
+		t.Fatalf("rig1 (listed in town.json) was not deployed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(town, "rig2", relOMGate)); err != nil {
+		t.Fatalf("rig2 (listed in town.json) was not deployed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(town, "rig3", relOMGate)); !os.IsNotExist(err) {
+		t.Fatalf("rig3 is listed only in the retired rigs.json but was deployed to")
+	}
+}
+
+// TestDeployAllRigsNoRegistry tests that --all-rigs with neither registry file
+// exits 2 and names both paths it looked for (om-b2e).
+func TestDeployAllRigsNoRegistry(t *testing.T) {
+	town := t.TempDir()
+	h := newHarnessAt(t, t.TempDir(), town)
+
+	out, code := h.runAllRigs()
+	if code != 2 {
+		t.Fatalf("deploy --all-rigs with no registry: exit %d, want 2\n%s", code, out)
+	}
+	if !strings.Contains(out, filepath.Join(town, "mayor", "town.json")) {
+		t.Fatalf("error did not name mayor/town.json:\n%s", out)
+	}
+	if !strings.Contains(out, filepath.Join(town, "rigs.json")) {
+		t.Fatalf("error did not name rigs.json:\n%s", out)
 	}
 }
