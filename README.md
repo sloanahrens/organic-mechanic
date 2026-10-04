@@ -5,6 +5,8 @@ structured verdict: score, findings, approve/request_changes, exit code carrying
 result. Designed to gate a Gas Town refinery via a formula overlay, so request_changes
 rides the existing send-back loop; equally usable standalone or as a CI step.
 
+**Legacy:** Gas Town's refinery gate flow is retired — see the [Status block](contrib/gastown/README.md#status-legacy-flow) for how landings are gated today.
+
 Spec: [docs/spec.md](docs/spec.md). Build: `make build` · test: `make test` · lint: `make lint` · pre-submit: `make gate` (lint then test).
 Gas Town integration (pre-merge gate overlay + install steps): [contrib/gastown/](contrib/gastown/).
 
