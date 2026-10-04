@@ -69,6 +69,24 @@ var DefaultRubric = []Criterion{
 			"emits the same value as its success path is a finding, even " +
 			"when the local change is correct.",
 	},
+	{
+		Name:   "alarming-branch",
+		Weight: 3,
+		Guidance: "Any check, guard, probe or alarm needs a test that drives " +
+			"its failing branch and asserts the alarm is observable: coverage " +
+			"of the passing path is not evidence, and a check whose failure is " +
+			"indistinguishable from its success is not a check. Scope is code " +
+			"whose purpose is to detect or report a condition — doctor checks, " +
+			"gates, probes, alarms, escalation paths, liveness tests, and the " +
+			"counters feeding them; a change reporting no verdict is out of " +
+			"scope, so this is not a coverage mandate. Can this check's failing " +
+			"branch produce the same value as its succeeding branch? If so it " +
+			"is not shippable; if you cannot tell, the test that answers it is " +
+			"missing. Rejected example: a doctor check returning OK when its " +
+			"probe cannot run, tested only on the healthy verdict — a broken " +
+			"probe reads exactly like a clean town. A confirmed finding blocks " +
+			"on its own; name the missing assertion.",
+	},
 }
 
 // Config is the fully resolved configuration.
