@@ -144,14 +144,64 @@ func main() {
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 		fmt.Println("P.S. hope that helps")
 	case "trailing-comma":
-		// The shape that failed twice in the gastown landing worker on
-		// 2026-10-03: one JSON object, braces balanced, that breaks
-		// syntax partway — here a trailing comma before the closing brace
-		// ("invalid character '}' looking for beginning of object key
-		// string"). Balanced braces mean om finds exactly one object and
-		// it is the object that fails, which is what makes the raw bytes
-		// worth keeping (om-5qh).
+		// The shape that failed three times in the gastown landing worker
+		// on 2026-10-03: one JSON object, braces balanced, written one
+		// comma too long before the closing brace ("invalid character '}'
+		// looking for beginning of object key string"). Balanced braces
+		// mean om finds exactly one object, and the comma is the only
+		// thing wrong with it, so the repair removes it and the verdict
+		// survives (om-a5c).
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[],}`)
+	case "trailing-commas":
+		// The shape behind the 2026-10-03 gastown failures, in the form
+		// the criterion names: a request_changes verdict with two findings
+		// and three trailing commas — one after the last property of each
+		// finding object, one after the last element of the findings
+		// array — pretty-printed, so the comma sits at the end of a line
+		// and the brace or bracket it precedes is on the next one. That
+		// layout is not decoration: the saved bytes from the 20:59 failure
+		// (gt-lkhim) have the comma at the end of the line three times
+		// over. A repair that removed only the first comma, or that
+		// stopped at the array, leaves this document broken, so the
+		// verdict coming back as the request_changes it was pins all
+		// three.
+		fmt.Print(`{
+  "score": 0.5,
+  "verdict": "request_changes",
+  "summary": "two majors",
+  "findings": [
+    {
+      "severity": "major",
+      "path": "a.go",
+      "line": 1,
+      "title": "first",
+      "detail": "one",
+    },
+    {
+      "severity": "major",
+      "path": "b.go",
+      "line": 2,
+      "title": "second",
+      "detail": "two",
+    },
+  ]
+}
+`)
+	case "comma-in-string":
+		// A comma before a bracket and a comma before a brace, both inside
+		// a string value behind an escaped quote, plus a real trailing
+		// comma after them. The repair has to remove the one and leave the
+		// two exactly as the backend wrote them: a scan that ended the
+		// string at the escaped quote, or that matched a comma-brace or
+		// comma-bracket pair anywhere in the text, mangles the summary.
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"the formatter writes \",]\" and \",}\" here","findings":[],}`)
+	case "unquoted-value":
+		// A syntax error the repair must not touch: an unquoted enum
+		// value, so the object is not JSON for a reason other than a
+		// trailing comma ("invalid character 'a' looking for beginning of
+		// value"). The repair removes nothing and the run reports the
+		// parse error it had.
+		fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
 	case "missing-score":
 		fmt.Println(`{"verdict":"approve","summary":"ok","findings":[]}`)
 	case "bad-enum":

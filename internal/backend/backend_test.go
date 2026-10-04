@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -288,6 +289,279 @@ func TestRunReportsWhyTheExtractedObjectFailed(t *testing.T) {
 	}
 }
 
+// TestRepairTrailingCommas pins the scanner's edges directly, the way
+// TestExtractSingleJSONObject does for the brace scan: the comma it removes
+// is a comma in structure, followed by a closing brace or bracket, and every
+// other comma — one with a value after it, one inside a string, one behind an
+// escaped quote — is content that must come back byte for byte.
+func TestRepairTrailingCommas(t *testing.T) {
+	const finding = `{"severity":"minor","path":"greet.go","line":3,"title":"naming","detail":"x"}`
+	cases := []struct {
+		name    string
+		in      string
+		want    string
+		removed int
+	}{
+		{
+			"valid document untouched",
+			`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`,
+			`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`,
+			0,
+		},
+		{
+			"comma before the object's closing brace",
+			`{"score":0.9,"summary":"ok",}`,
+			`{"score":0.9,"summary":"ok"}`,
+			1,
+		},
+		{
+			"comma before a nested finding's closing brace",
+			`{"findings":[{"title":"naming",}]}`,
+			`{"findings":[{"title":"naming"}]}`,
+			1,
+		},
+		{
+			"comma before the findings array's closing bracket",
+			`{"findings":[` + finding + `,]}`,
+			`{"findings":[` + finding + `]}`,
+			1,
+		},
+		{
+			"whitespace between the comma and the brace",
+			"{\"score\":0.9,\n\t}",
+			"{\"score\":0.9\n\t}",
+			1,
+		},
+		{
+			"three commas at once, as the 2026-10-03 shape had",
+			`{"findings":[{"a":1,},{"b":2,},]}`,
+			`{"findings":[{"a":1},{"b":2}]}`,
+			3,
+		},
+		{
+			"comma bracket inside a string untouched",
+			`{"summary":"writes \",]\" here","findings":[],}`,
+			`{"summary":"writes \",]\" here","findings":[]}`,
+			1,
+		},
+		{
+			"comma brace inside a string untouched",
+			`{"summary":"writes ,} here",}`,
+			`{"summary":"writes ,} here"}`,
+			1,
+		},
+		{
+			"escaped quote does not end the string",
+			`{"summary":"a \" ,] b",}`,
+			`{"summary":"a \" ,] b"}`,
+			1,
+		},
+		{
+			"comma before another value untouched",
+			`{"findings":[1,2,3]}`,
+			`{"findings":[1,2,3]}`,
+			0,
+		},
+		{
+			"comma in an empty slot goes with the rest",
+			`{"findings":[,]}`,
+			`{"findings":[]}`,
+			1,
+		},
+		{
+			"one pass: a comma followed by a comma is left alone",
+			`{"score":0.9,,}`,
+			`{"score":0.9,}`,
+			1,
+		},
+		{"empty text", "", "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, removed := repairTrailingCommas(tc.in)
+			if got != tc.want || removed != tc.removed {
+				t.Errorf("repairTrailingCommas(%q) = %q, %d removed; want %q, %d",
+					tc.in, got, removed, tc.want, tc.removed)
+			}
+		})
+	}
+}
+
+// TestRunRepairsTrailingCommas covers om-a5c from the backend's side: the
+// verdict the reviewer actually wrote comes back even though its JSON carried
+// trailing commas, the repair says on stderr how many commas it removed, and
+// the file saved is the bytes that failed — the operator reads the cause
+// there, so saving the repaired text om accepted would erase the evidence.
+//
+// The documents are the shapes the criterion names: a comma before a nested
+// finding object's brace and before the findings array's bracket, several at
+// once with a request_changes verdict riding on them, and a comma-bracket
+// sequence inside a string value that has to survive the removal untouched.
+func TestRunRepairsTrailingCommas(t *testing.T) {
+	cases := []struct {
+		mode     string
+		score    float64
+		decision verdict.Decision
+		summary  string
+		paths    []string
+		removed  int
+		want     string // the backend's output exactly as Run received it
+	}{
+		{
+			"trailing-comma", 0.9, verdict.Approve, "ok", nil, 1,
+			`{"score":0.9,"verdict":"approve","summary":"ok","findings":[],}` + "\n",
+		},
+		{
+			"trailing-commas", 0.5, verdict.RequestChanges, "two majors", []string{"a.go", "b.go"}, 3,
+			`{
+  "score": 0.5,
+  "verdict": "request_changes",
+  "summary": "two majors",
+  "findings": [
+    {
+      "severity": "major",
+      "path": "a.go",
+      "line": 1,
+      "title": "first",
+      "detail": "one",
+    },
+    {
+      "severity": "major",
+      "path": "b.go",
+      "line": 2,
+      "title": "second",
+      "detail": "two",
+    },
+  ]
+}
+`,
+		},
+		{
+			"comma-in-string", 0.9, verdict.Approve, `the formatter writes ",]" and ",}" here`, nil, 1,
+			`{"score":0.9,"verdict":"approve","summary":"the formatter writes \",]\" and \",}\" here","findings":[],}` + "\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			oldDir := rawStdoutDir
+			rawStdoutDir = dir
+			t.Cleanup(func() { rawStdoutDir = oldDir })
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if res.Score != tc.score || res.Verdict != tc.decision || res.Summary != tc.summary {
+				t.Errorf("got score=%v verdict=%q summary=%q, want %v %q %q",
+					res.Score, res.Verdict, res.Summary, tc.score, tc.decision, tc.summary)
+			}
+			var paths []string
+			for _, f := range res.Findings {
+				paths = append(paths, f.Path)
+			}
+			if !slices.Equal(paths, tc.paths) {
+				t.Errorf("findings on %v, want %v — the repaired document must be the one the reviewer wrote", paths, tc.paths)
+			}
+			if want := fmt.Sprintf("removed %d trailing comma", tc.removed); !strings.Contains(stderr, want) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+			}
+			if strings.Contains(stderr, "extracted verdict object") {
+				t.Errorf("stderr = %q, want the repair reported, not extraction", stderr)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(dir, rawStdoutFile))
+			if rerr != nil {
+				t.Fatalf("raw stdout not persisted: %v", rerr)
+			}
+			if string(saved) != tc.want {
+				t.Errorf("saved = %q, want the backend's own output %q", saved, tc.want)
+			}
+			if json.Valid(saved) {
+				t.Errorf("saved = %q, want the bytes that failed, not the repaired text", saved)
+			}
+			if !strings.Contains(stderr, filepath.Join(dir, rawStdoutFile)) {
+				t.Errorf("stderr = %q, want it to name the saved file", stderr)
+			}
+		})
+	}
+}
+
+// TestRunRepairedVerdictSurvivesFailedSave drives the repair path's save
+// guard: warnRepairedVerdict is a third sink for the fixed raw-stdout name,
+// so it inherits the symlink hazard the extraction and unparseable-output
+// paths are tested with. The verdict is good either way — the file is a
+// diagnostic — and the failed write is one stderr line beside the repair
+// announcement, not an error.
+func TestRunRepairedVerdictSurvivesFailedSave(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	outside := filepath.Join(t.TempDir(), "attacker-chosen")
+	if err := os.WriteFile(outside, []byte("before"), 0o600); err != nil {
+		t.Fatalf("write file outside the temp dir: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, rawStdoutFile)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "trailing-comma"}, t.TempDir(), "prompt", nil)
+	})
+	if err != nil || res == nil {
+		t.Fatalf("Run = %+v, %v; want the repaired verdict", res, err)
+	}
+	if !strings.Contains(stderr, "removed 1 trailing comma") {
+		t.Errorf("stderr = %q, want the repair announced", stderr)
+	}
+	if !strings.Contains(stderr, "om: saving backend output to") {
+		t.Errorf("stderr = %q, want the failed save reported", stderr)
+	}
+	got, rerr := os.ReadFile(outside)
+	if rerr != nil {
+		t.Fatalf("read file outside the temp dir: %v", rerr)
+	}
+	if string(got) != "before" {
+		t.Errorf("file outside the temp dir = %q, want it untouched", got)
+	}
+}
+
+// TestRunRepairLeavesOtherSyntaxErrors: the repair is for trailing commas and
+// nothing else. A document that is not JSON for another reason is reported
+// exactly as it was before the repair existed — the parse error from the
+// strict attempt, the object located, the bytes saved — and no repair is
+// claimed on stderr.
+func TestRunRepairLeavesOtherSyntaxErrors(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	var err error
+	stderr := captureStderr(t, func() {
+		_, err = Run(context.Background(), []string{stubPath, "unquoted-value"}, t.TempDir(), "prompt", nil)
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid character 'a' looking for beginning of value") {
+		t.Fatalf("Run error = %v, want the original parse error", err)
+	}
+	if !strings.Contains(err.Error(), "object at bytes [") {
+		t.Errorf("Run error = %v, want the object located as it is today", err)
+	}
+	if strings.Contains(stderr, "repaired verdict") {
+		t.Errorf("stderr = %q, want no repair claimed", stderr)
+	}
+	if _, rerr := os.ReadFile(filepath.Join(dir, rawStdoutFile)); rerr != nil {
+		t.Errorf("raw stdout not persisted (%v), want the bytes saved", rerr)
+	}
+}
+
 // TestRunBareVerdictIsNotWarned pins the other half of om-was: a backend
 // that answers with bare JSON keeps its silent, unremarkable path. The
 // warning and the saved file exist to make a loosening visible, so neither
@@ -322,8 +596,9 @@ func TestRunBareVerdictIsNotWarned(t *testing.T) {
 //
 // All three output shapes are here because "parse failure" has two paths in
 // Run: no single object at all (malformed, two-objects) and exactly one
-// object that fails to validate (trailing-comma, the shape those two
-// failures actually had). Both must write.
+// object that fails to parse (unquoted-value). Both must write. The
+// trailing-comma shape the 2026-10-03 failures actually had no longer
+// reaches this path at all: om repairs it and the run succeeds (om-a5c).
 func TestRunUnparseableOutputIsPersisted(t *testing.T) {
 	// want is the backend's output exactly as Run received it.
 	cases := []struct {
@@ -333,7 +608,7 @@ func TestRunUnparseableOutputIsPersisted(t *testing.T) {
 		{"malformed", "I reviewed the change and it looks pretty good overall!\n"},
 		{"two-objects", `{"score":0.9,"verdict":"approve","summary":"first","findings":[]}` + "\n\n" +
 			`{"score":0.2,"verdict":"request_changes","summary":"second","findings":[]}` + "\n"},
-		{"trailing-comma", `{"score":0.9,"verdict":"approve","summary":"ok","findings":[],}` + "\n"},
+		{"unquoted-value", `{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}` + "\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -390,9 +665,9 @@ func TestRunUnparseableOutputWriteFailureKeepsParseError(t *testing.T) {
 
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = Run(context.Background(), []string{stubPath, "trailing-comma"}, t.TempDir(), "prompt", nil)
+		_, err = Run(context.Background(), []string{stubPath, "unquoted-value"}, t.TempDir(), "prompt", nil)
 	})
-	if err == nil || !strings.Contains(err.Error(), "invalid character '}' looking for beginning of object key string") {
+	if err == nil || !strings.Contains(err.Error(), "invalid character 'a' looking for beginning of value") {
 		t.Fatalf("Run error = %v, want the parse error unchanged by the failed write", err)
 	}
 	if !strings.Contains(stderr, "om: saving backend output to") {
