@@ -19,7 +19,10 @@ and puts the findings on the work bead for rework.
 
 Once the gate is green and the review approves, the worker merges the candidate
 through a pull request on the protected branch. Forgejo's `main` is the source
-of truth; GitHub's `main` is a read-only mirror that follows it.
+of truth. After the merge, the worker runs the rig's post-landing check
+(`make test`) on the new `main` and, only when it is green, fast-forwards
+GitHub's `main` to that exact commit over a deploy key. Only `main` is promoted
+this way; branches and tags are not pushed to GitHub.
 
 A rejected landing returns to dispatch labeled rework. `gt land requeue` puts a
 rejected landing whose branch head is unchanged back in the queue.
