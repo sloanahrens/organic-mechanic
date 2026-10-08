@@ -1077,3 +1077,136 @@ func TestIsWithheldMatchesGuardedEnv(t *testing.T) {
 		}
 	}
 }
+
+// TestRunReadsNonIntegerLines covers om-3mn from the backend's side: the
+// verdict comes back even though a finding's "line" is a symbol rather than
+// an integer, om says on stderr what it read, the reviewer's text is kept in
+// the finding's detail rather than dropped, and the output it read is saved
+// for the operator — the same announcement-and-save warnRepairedVerdict
+// gives the trailing-comma repair, for the same reason.
+//
+// The saved file is the backend's own output, and unlike the trailing-comma
+// case it is valid JSON: this read rewrites nothing, so what the operator
+// reads is exactly what the reviewer said, with no repair between them.
+func TestRunReadsNonIntegerLines(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "symbolic-line"}, t.TempDir(), "prompt", nil)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v — a symbolic line must not fail the review", err)
+	}
+	if res.Score != 0.8 || res.Verdict != verdict.Approve || len(res.Findings) != 2 {
+		t.Fatalf("got %+v, want the approving verdict the backend gave", res)
+	}
+	if f := res.Findings[0]; f.Line != 0 || !strings.HasSuffix(f.Detail, "(location: make_key / cleanup)") {
+		t.Errorf("Findings[0] = %+v, want no line and the location kept in the detail", f)
+	}
+	if f := res.Findings[1]; f.Line != 1 {
+		t.Errorf("Findings[1].Line = %d, want 1 — a quoted number is read as the number", f.Line)
+	}
+	for _, want := range []string{
+		"read 1 line values written as quoted numbers",
+		"1 finding line values were not numbers",
+		filepath.Join(dir, rawStdoutFile),
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+		}
+	}
+	if strings.Contains(stderr, "extracted verdict object") || strings.Contains(stderr, "trailing comma") {
+		t.Errorf("stderr = %q, want the line read reported and no other repair claimed", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(dir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("raw stdout not persisted: %v", rerr)
+	}
+	if !json.Valid(saved) {
+		t.Errorf("saved = %q, want the backend's own output", saved)
+	}
+	if !strings.Contains(string(saved), `"line":"make_key / cleanup"`) {
+		t.Errorf("saved = %q, want the reviewer's own bytes, line field included", saved)
+	}
+}
+
+// TestRunReadsNonIntegerLinesSurvivesFailedSave drives this path's save
+// guard, the same hazard TestRunRepairedVerdictSurvivesFailedSave drives for
+// the trailing-comma repair: the verdict is good, the file is a diagnostic,
+// and a write that could not be made is one stderr line beside the
+// announcement rather than an error.
+func TestRunReadsNonIntegerLinesSurvivesFailedSave(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	outside := filepath.Join(t.TempDir(), "attacker-chosen")
+	if err := os.WriteFile(outside, []byte("before"), 0o600); err != nil {
+		t.Fatalf("write file outside the temp dir: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, rawStdoutFile)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "symbolic-line"}, t.TempDir(), "prompt", nil)
+	})
+	if err != nil || res == nil {
+		t.Fatalf("Run = %+v, %v; want the verdict", res, err)
+	}
+	if !strings.Contains(stderr, "read 1 line values written as quoted numbers") {
+		t.Errorf("stderr = %q, want the read announced", stderr)
+	}
+	if !strings.Contains(stderr, "om: saving backend output to") {
+		t.Errorf("stderr = %q, want the failed save reported", stderr)
+	}
+	got, rerr := os.ReadFile(outside)
+	if rerr != nil {
+		t.Fatalf("read file outside the temp dir: %v", rerr)
+	}
+	if string(got) != "before" {
+		t.Errorf("file outside the temp dir = %q, want it untouched", got)
+	}
+}
+
+// TestRunExtractionWithNonIntegerLine: a verdict read out of prose can carry
+// a symbolic line too, and then both repairs apply in one run. The output is
+// one artifact read two ways, so it is named once: extraction saves it as it
+// announces, and the line read — which has the same bytes — says what it
+// read without writing a second copy.
+func TestRunExtractionWithNonIntegerLine(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = dir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "prose-symbolic-line"}, t.TempDir(), "prompt", nil)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Line != 0 ||
+		!strings.HasSuffix(res.Findings[0].Detail, "(location: granted())") {
+		t.Errorf("Findings = %+v, want one finding with no line and the location in its detail", res.Findings)
+	}
+	if !strings.Contains(stderr, "extracted verdict object") {
+		t.Errorf("stderr = %q, want the extraction announced", stderr)
+	}
+	if !strings.Contains(stderr, "1 finding line values were not numbers") {
+		t.Errorf("stderr = %q, want the line read announced", stderr)
+	}
+	if n := strings.Count(stderr, "om: backend output saved to"); n != 1 {
+		t.Errorf("stderr names the saved file %d times, want 1: %q", n, stderr)
+	}
+}

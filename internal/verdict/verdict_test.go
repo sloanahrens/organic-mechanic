@@ -2,6 +2,8 @@ package verdict
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -341,5 +343,207 @@ func TestParseNormalizesNilPriorFindingsArrays(t *testing.T) {
 	}
 	if strings.Contains(string(data), "null") {
 		t.Errorf("marshaled output contains null: %s", data)
+	}
+}
+
+// TestParseReadsLineNotAnInteger covers om-3mn from the schema's side: a
+// reviewer that writes a location in "line" that is not an integer must not
+// fail the whole review. The shapes below are the ones in the saved failure
+// (~/gt/docs/evidence/om-malformed-verdict-20261008.txt): a symbolic
+// location naming a function, a shell expression, a stage; a quoted number;
+// a float; and the JSON null. Only a quoted number is read as a line —
+// everything else is read as no line, keeps the reviewer's text in the
+// detail as a location note, and is counted on Result.LineRepairs so the
+// backend can report what it read.
+func TestParseReadsLineNotAnInteger(t *testing.T) {
+	cases := []struct {
+		name     string
+		line     string // the "line" member, exactly as the reviewer wrote it
+		wantLine int
+		wantNote string // the location note owed to the detail, "" for none
+		repairs  LineRepairs
+	}{
+		{name: "integer", line: `42`, wantLine: 42},
+		{name: "quoted number", line: `"1"`, wantLine: 1, repairs: LineRepairs{Quoted: 1}},
+		{name: "absent", line: ``, wantLine: 0},
+		{
+			name: "function", line: `"granted()"`,
+			wantNote: "(location: granted())", repairs: LineRepairs{Located: 1},
+		},
+		{
+			name: "shell expression", line: `"Preflight: sudo -v && SUDO_OK=yes"`,
+			wantNote: "(location: Preflight: sudo -v && SUDO_OK=yes)", repairs: LineRepairs{Located: 1},
+		},
+		{name: "float", line: `1.5`, wantNote: "(location: 1.5)", repairs: LineRepairs{Located: 1}},
+		// An empty string says there is no line here, which is what om
+		// reads it as: nothing to keep, and no note with no text in it.
+		{name: "empty string", line: `""`, wantLine: 0},
+		{name: "null", line: `null`, wantNote: "(location: null)", repairs: LineRepairs{Located: 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			line := ""
+			if tc.line != "" {
+				line = `"line":` + tc.line + `,`
+			}
+			doc := `{"score":0.8,"verdict":"approve","summary":"s","findings":[` +
+				`{"severity":"minor","path":"ops/keys.sh",` + line + `"title":"t","detail":"d"}]}`
+			r, err := Parse([]byte(doc))
+			if err != nil {
+				t.Fatalf("Parse(line %s): %v — a finding whose line is not an integer must be read, not rejected", tc.line, err)
+			}
+			f := r.Findings[0]
+			if f.Line != tc.wantLine {
+				t.Errorf("Line = %d, want %d", f.Line, tc.wantLine)
+			}
+			wantDetail := "d"
+			if tc.wantNote != "" {
+				wantDetail = "d " + tc.wantNote
+			}
+			if f.Detail != wantDetail {
+				t.Errorf("Detail = %q, want %q", f.Detail, wantDetail)
+			}
+			got := LineRepairs{}
+			if r.LineRepairs != nil {
+				got = *r.LineRepairs
+			}
+			if got != tc.repairs {
+				t.Errorf("LineRepairs = %+v, want %+v", got, tc.repairs)
+			}
+			// The repair is not part of the document: it must not reach
+			// om's own output, and neither must a line read as 0.
+			data, merr := json.Marshal(r)
+			if merr != nil {
+				t.Fatalf("Marshal: %v", merr)
+			}
+			if strings.Contains(string(data), "Location") || strings.Contains(string(data), `"line":0`) {
+				t.Errorf("output carries the repair: %s", data)
+			}
+		})
+	}
+}
+
+// TestParseLineToleranceLoosensNothingElse: reading a non-integer line is
+// the one loosening om-3mn asks for, and it is confined to that member. A
+// verdict that is malformed in any other way still fails — including when
+// the same document also carries a symbolic line, since the two readers do
+// not interact — and a negative line is still not a line.
+func TestParseLineToleranceLoosensNothingElse(t *testing.T) {
+	doc := func(severity, score, decision, detail string) string {
+		return `{"score":` + score + `,"verdict":"` + decision + `","summary":"s","findings":[` +
+			`{"severity":"` + severity + `","path":"a.go","line":"granted()","title":"t","detail":"` + detail + `"}]}`
+	}
+	cases := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		{"invalid severity", doc("catastrophic", "0.9", "approve", "d"), "severity"},
+		{"score above one", doc("minor", "1.5", "approve", "d"), "score"},
+		{"invalid verdict", doc("minor", "0.9", "maybe", "d"), "verdict"},
+		{
+			// The note is the reviewer's own text, and must never stand in
+			// for the detail the schema requires.
+			"missing detail", doc("minor", "0.9", "approve", ""), "detail",
+		},
+		{
+			"negative line",
+			`{"score":0.9,"verdict":"approve","summary":"s","findings":[` +
+				`{"severity":"minor","path":"a.go","line":-1,"title":"t","detail":"d"}]}`,
+			"line",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.input))
+			if err == nil {
+				t.Fatalf("Parse(%s) succeeded, want an error mentioning %q", tc.input, tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error %q does not mention %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestPriorFindingReadsLineNotAnInteger: om-3mn names both Line fields, and
+// the second one is a --prior-findings entry. A file carried over from an
+// earlier review whose line is a symbol must still read, or the resubmit it
+// is for fails before the review starts. A prior finding has no detail to
+// keep the text in, so here the line is simply absent.
+func TestPriorFindingReadsLineNotAnInteger(t *testing.T) {
+	data := `[
+		{"id":"aaaaaaaaaaaa","severity":"major","path":"a.go","line":"granted()","title":"t"},
+		{"id":"bbbbbbbbbbbb","severity":"major","path":"b.go","line":"3","title":"u"},
+		{"id":"cccccccccccc","severity":"major","path":"c.go","line":7,"title":"v"},
+		{"id":"dddddddddddd","severity":"major","path":"d.go","title":"w"}
+	]`
+	var got []PriorFinding
+	if err := json.Unmarshal([]byte(data), &got); err != nil {
+		t.Fatalf("Unmarshal prior findings: %v — a symbolic line must be read, not rejected", err)
+	}
+	want := []int{0, 3, 7, 0}
+	if len(got) != len(want) {
+		t.Fatalf("len(prior findings) = %d, want %d", len(got), len(want))
+	}
+	for i, line := range want {
+		if got[i].Line != line {
+			t.Errorf("prior finding %d (%s): Line = %d, want %d", i, got[i].ID, got[i].Line, line)
+		}
+	}
+}
+
+// TestParseMalformedLineFixture is the saved failure itself, trimmed.
+// ~/gt/docs/evidence/om-malformed-verdict-20261008.txt is the 4879-byte
+// verdict that ended that review with "cannot unmarshal string into Go
+// struct field Result.findings.1.line of type int"; the fixture keeps the
+// shape and every "line" value as the reviewer wrote it — one integer, one
+// quoted number, five symbolic locations — with the prose shortened.
+// Parsing it must yield the verdict the reviewer gave: an approving review
+// whose findings carry their locations in the detail.
+func TestParseMalformedLineFixture(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "malformed-line-verdict.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	r, err := Parse(data)
+	if err != nil {
+		t.Fatalf("Parse(fixture): %v — this is the verdict om refused", err)
+	}
+	if r.Score != 0.8 || r.Verdict != Approve {
+		t.Errorf("verdict = %v %q, want 0.8 approve", r.Score, r.Verdict)
+	}
+	if len(r.Findings) != 7 {
+		t.Fatalf("len(Findings) = %d, want 7", len(r.Findings))
+	}
+	if r.LineRepairs == nil || *r.LineRepairs != (LineRepairs{Quoted: 1, Located: 5}) {
+		t.Errorf("LineRepairs = %+v, want 1 quoted and 5 located", r.LineRepairs)
+	}
+	want := []struct {
+		line int
+		note string
+	}{
+		{1, ""},
+		{0, "(location: make_key / cleanup)"},
+		{0, "(location: Preflight: sudo -v && SUDO_OK=yes)"},
+		{0, "(location: stage 5 want_reads)"},
+		{0, "(location: granted())"},
+		{0, "(location: granted())"},
+		{1, ""},
+	}
+	for i, w := range want {
+		f := r.Findings[i]
+		if f.Line != w.line {
+			t.Errorf("finding %d (%s): Line = %d, want %d", i, f.Title, f.Line, w.line)
+		}
+		if w.note == "" {
+			if strings.Contains(f.Detail, "(location:") {
+				t.Errorf("finding %d (%s): Detail = %q, want no location note", i, f.Title, f.Detail)
+			}
+			continue
+		}
+		if !strings.HasSuffix(f.Detail, " "+w.note) {
+			t.Errorf("finding %d (%s): Detail = %q, want it to end with %q", i, f.Title, f.Detail, w.note)
+		}
 	}
 }

@@ -167,3 +167,39 @@ func warnRepairedVerdict(raw []byte, removed int) {
 	}
 	fmt.Fprintf(os.Stderr, "om: backend output saved to %s\n", path)
 }
+
+// warnRepairedLines reports on stderr the "line" members om read rather than
+// decoded as integers — see verdict.readLine — and leaves the backend's
+// output behind for the operator, the same way warnRepairedVerdict does for
+// the trailing-comma repair and for the same reason. The verdict is
+// accepted, so without both the read would be invisible; a backend that
+// cannot put a line number in that field is something the operator has to be
+// able to see, and the saved bytes are what makes it verifiable.
+//
+// raw is the output as Run parsed it — after unfencing — so the file holds
+// the same buffer warnRepairedVerdict saves. saved is true on the paths
+// where a repair announced earlier in the same run has already written those
+// bytes to that name (extraction and the trailing-comma repair both save as
+// they announce), so that the artifact is named once per run rather than
+// once per repair.
+func warnRepairedLines(res *verdict.Result, raw []byte, saved bool) {
+	repairs := res.LineRepairs
+	if repairs == nil {
+		return
+	}
+	if repairs.Quoted > 0 {
+		fmt.Fprintf(os.Stderr, "om: repaired verdict: read %d line values written as quoted numbers (\"1\") as the integers they name\n", repairs.Quoted)
+	}
+	if repairs.Located > 0 {
+		fmt.Fprintf(os.Stderr, "om: repaired verdict: %d finding line values were not numbers; read as no line, with the reviewer's text kept in the detail as \"(location: <text>)\"\n", repairs.Located)
+	}
+	if saved {
+		return
+	}
+	path := rawStdoutPath()
+	if err := saveRawStdout(raw); err != nil {
+		fmt.Fprintf(os.Stderr, "om: saving backend output to %s: %v\n", path, err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "om: backend output saved to %s\n", path)
+}

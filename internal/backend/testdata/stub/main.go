@@ -195,6 +195,21 @@ func main() {
 		// string at the escaped quote, or that matched a comma-brace or
 		// comma-bracket pair anywhere in the text, mangles the summary.
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"the formatter writes \",]\" and \",}\" here","findings":[],}`)
+	case "symbolic-line":
+		// The shape om-3mn is filed for: a reviewer with no single line to
+		// name writes the location in "line" instead — a symbol, or a stage
+		// or a shell expression — and once a quoted number. The document is
+		// valid JSON and an otherwise approving verdict, so the failure is
+		// only ever "cannot unmarshal string into Go struct field
+		// Result.findings.1.line of type int", which om reads past rather
+		// than dropping the review over.
+		fmt.Println(`{"score":0.8,"verdict":"approve","summary":"symbolic locations","findings":[{"severity":"minor","path":"ops/keys.sh","line":"make_key / cleanup","title":"overstated wipe","detail":"reword the claim"},{"severity":"minor","path":"ops/keys.sh","line":"1","title":"undeclared sourcing library","detail":"add a guard"}]}`)
+	case "prose-symbolic-line":
+		// A symbolic line on top of the prose wrapper: extraction saves the
+		// output as it reads it, and the line read rides along after — one
+		// artifact named once, two repairs announced.
+		fmt.Println("I checked the diff and here is my verdict:")
+		fmt.Println(`{"score":0.8,"verdict":"approve","summary":"prose","findings":[{"severity":"minor","path":"ops/keys.sh","line":"granted()","title":"no diagnostic","detail":"write a reason to stderr"}]}`)
 	case "unquoted-value":
 		// A syntax error the repair must not touch: an unquoted enum
 		// value, so the object is not JSON for a reason other than a

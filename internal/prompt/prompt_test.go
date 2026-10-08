@@ -256,3 +256,25 @@ func TestAssembleBlankHistoryIsNoHistory(t *testing.T) {
 		t.Fatal("blank history changed the prompt")
 	}
 }
+
+// TestAssembleSpellsOutLineAsIntegerOrOmitted pins the schema's "line"
+// member (om-3mn): the prompt asks for an integer, or no key at all when the
+// finding is not about one line, with the function or symbol named in the
+// detail instead. om reads a symbol there rather than failing the review —
+// which is exactly why the prompt has to say what the field is for: the
+// reviews that needed that read were reviewers naming a location in a field
+// that cannot hold one.
+func TestAssembleSpellsOutLineAsIntegerOrOmitted(t *testing.T) {
+	got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	for _, want := range []string{
+		`"line": <integer: line in that file, or omit the key when the finding is not about one line>`,
+		"when the finding is not about one line, name the function or symbol there instead",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt does not contain %q; tail:\n%s", want, tail(got, 400))
+		}
+	}
+}

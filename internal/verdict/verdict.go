@@ -1,5 +1,8 @@
 // Package verdict defines om's review verdict schema — the JSON contract
 // emitted by `om review` — plus validation and threshold-based derivation.
+// One member is read loosely rather than enforced: a finding's "line", which
+// a reviewer with no single line to name fills with a symbol instead of a
+// number (see readLine).
 package verdict
 
 import (
@@ -8,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // Severity classifies how serious a finding is.
@@ -33,14 +37,15 @@ const (
 const DefaultThreshold = 0.60
 
 // Finding is one located issue raised by the reviewer. Line is optional;
-// zero means the finding is not tied to a specific line. ID is never read
-// from backend output — Parse always derives it from Path and Title (see
-// findingID) so the same finding gets the same id across review runs,
-// letting a resubmit's --prior-findings name exactly which one it means.
-// Two findings sharing a path and title within the same verdict (e.g. the
-// same rule flagged at two different lines) get disambiguated with a
-// "-2", "-3", ... suffix — see disambiguateFindingIDs — so that om's own
-// findings array is always valid --prior-findings input.
+// zero means the finding is not tied to a specific line, and a value the
+// reviewer wrote there that is not an integer is read rather than rejected —
+// see readLine. ID is never read from backend output — Parse always derives
+// it from Path and Title (see findingID) so the same finding gets the same id
+// across review runs, letting a resubmit's --prior-findings name exactly
+// which one it means. Two findings sharing a path and title within the same
+// verdict (e.g. the same rule flagged at two different lines) get
+// disambiguated with a "-2", "-3", ... suffix — see disambiguateFindingIDs —
+// so that om's own findings array is always valid --prior-findings input.
 type Finding struct {
 	ID       string   `json:"id"`
 	Severity Severity `json:"severity"`
@@ -48,6 +53,114 @@ type Finding struct {
 	Line     int      `json:"line,omitempty"`
 	Title    string   `json:"title"`
 	Detail   string   `json:"detail"`
+
+	// lineRead is what om read past in the "line" member — the reviewer's
+	// own text, when that member was present and not an integer — and nil
+	// for a finding whose line was an integer or absent. It is unexported
+	// because it is not part of the verdict document: Parse turns it into
+	// the location note on Detail and the count in Result.LineRepairs, and
+	// nothing outside this package carries it.
+	lineRead *lineRead
+}
+
+// lineRead is one "line" member om read rather than decoded as an int: what
+// the reviewer actually wrote there, and whether om read an integer out of
+// it. readLine returns it, and the finding holds it until Parse has used it.
+type lineRead struct {
+	text   string // the reviewer's own text: "granted()", "1.5", "null"
+	quoted bool   // written as a quoted number; read as the integer it names
+}
+
+// readLine reads a finding's "line" member and returns the line number it
+// yielded, together with a record of the reviewer's own text when the member
+// was present and not a plain integer. A nil record means an integer — or an
+// absent member: nothing was read past, and nothing is owed to the reader.
+//
+// This is the one member om reads this way, and the failure om-3mn is filed
+// for is why. On 2026-10-08 a deep review of a 400-line shell script ended in
+//
+//	om: execution error: backend: malformed output (4879 bytes): verdict:
+//	parse: json: cannot unmarshal string into Go struct field
+//	Result.findings.1.line of type int
+//
+// because a reviewer with no single line to name writes a symbolic location
+// instead: "line": "granted()", "line": "make_key / cleanup", "line":
+// "Preflight: sudo -v && SUDO_OK=yes". The verdict was otherwise valid and
+// approved the change. Failing the whole review over that costs a landing —
+// the landing worker's retry is an independent re-roll, so the verdict it
+// replaces is not the one the reviewer gave — and buys nothing: which line a
+// finding sits on is not what the review was about.
+//
+// So the member is read, never enforced. An integer is the line. A numeric
+// string such as "1" is read as the integer it names: quoting a number is
+// the same slip of the pen that writes a symbol in the field, and the value
+// is unambiguous. Anything else — a symbol, a float, the JSON null — is read
+// as no line (0, which the schema's omitempty already drops), and the
+// reviewer's text is kept in the finding's detail as a location note, so
+// what the reviewer located is not lost with the field that could not hold
+// it; a string with no text in it is the one value that owes the detail
+// nothing, and it is read as no line like an absent member. Only "line" is
+// read this way: a bad score, verdict or severity still fails the verdict as
+// it did before, and a negative integer is still rejected by Validate.
+func readLine(raw json.RawMessage) (int, *lineRead) {
+	if len(raw) == 0 {
+		return 0, nil
+	}
+	if raw[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			// Unreachable for a document that got this far: the member's
+			// bytes had to be valid JSON for the decode to have reached
+			// this field at all.
+			return 0, &lineRead{text: string(raw)}
+		}
+		if n, err := strconv.Atoi(s); err == nil {
+			return n, &lineRead{text: s, quoted: true}
+		}
+		if s == "" {
+			// An empty string is the one value with no text of its own:
+			// it says there is no line here, which is what om reads it as,
+			// so there is nothing to keep and nothing to report.
+			return 0, nil
+		}
+		return 0, &lineRead{text: s}
+	}
+	if n, err := strconv.Atoi(string(raw)); err == nil {
+		return n, nil
+	}
+	return 0, &lineRead{text: string(raw)}
+}
+
+// withLocation appends the reviewer's own text for a line that is not a line
+// number to a finding's detail, as "(location: <text>)". Parse does this
+// after Validate has run rather than during the decode, so the note can
+// never stand in for a detail the reviewer left out: a finding with no
+// detail still fails as it always has.
+func withLocation(detail, text string) string {
+	return detail + " (location: " + text + ")"
+}
+
+// UnmarshalJSON decodes a finding from the reviewer's document, reading
+// "line" through readLine instead of decoding it as an int. Every other
+// member decodes strictly, exactly as the schema declares it.
+func (f *Finding) UnmarshalJSON(data []byte) error {
+	// The alias drops this method so the rest of the struct decodes into it
+	// the usual way. Its Line field is dropped in favor of the raw one
+	// declared beside it: encoding/json keeps the shallower of two fields
+	// sharing a name, and the embedded alias is the deeper. So readLine is
+	// the only reader of that member, and the int it is declared as never
+	// sees the reviewer's bytes.
+	type finding Finding
+	var raw struct {
+		finding
+		Line json.RawMessage `json:"line"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*f = Finding(raw.finding)
+	f.Line, f.lineRead = readLine(raw.Line)
+	return nil
 }
 
 // findingID derives a stable identifier for a finding from its path and
@@ -91,6 +204,26 @@ type PriorFinding struct {
 	Attempt  int      `json:"attempt,omitempty"`
 }
 
+// UnmarshalJSON decodes a prior finding the way Finding.UnmarshalJSON decodes
+// a finding: "line" is read through readLine rather than decoded as an int,
+// so a --prior-findings file carrying a symbolic location in that field is
+// read rather than rejected outright. A prior finding has no detail to keep
+// that text in, so here the text is dropped and only the line's absence is
+// carried — see readLine on why the field is not enforced in either place.
+func (p *PriorFinding) UnmarshalJSON(data []byte) error {
+	type priorFinding PriorFinding
+	var raw struct {
+		priorFinding
+		Line json.RawMessage `json:"line"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*p = PriorFinding(raw.priorFinding)
+	p.Line, _ = readLine(raw.Line)
+	return nil
+}
+
 // PriorFindingsSummary classifies every id from an --prior-findings input
 // against the current review: still open, fixed, or reintroduced after
 // appearing fixed. Present on Result only when the review was given prior
@@ -101,6 +234,22 @@ type PriorFindingsSummary struct {
 	Regressed  []string `json:"regressed"`
 }
 
+// LineRepairs counts the "line" members Parse read rather than enforced —
+// see readLine. It is a parse diagnostic, not part of the verdict document,
+// and the Result field carrying it never reaches JSON. backend.Run reads it
+// to say on stderr what om did with a verdict it accepted anyway, and to
+// leave the reviewer's own output behind, the same way it announces the
+// trailing-comma repair.
+type LineRepairs struct {
+	// Quoted counts lines the reviewer wrote as a numeric string ("12"),
+	// each read as the integer it names.
+	Quoted int
+	// Located counts lines written as anything else — a symbol, a float,
+	// the JSON null — each read as no line, with the reviewer's text kept
+	// in that finding's detail as "(location: <text>)".
+	Located int
+}
+
 // Result is the full verdict document.
 type Result struct {
 	Score         float64               `json:"score"`
@@ -108,6 +257,13 @@ type Result struct {
 	Summary       string                `json:"summary"`
 	Findings      []Finding             `json:"findings"`
 	PriorFindings *PriorFindingsSummary `json:"prior_findings,omitempty"`
+
+	// LineRepairs is set when Parse read past a "line" the reviewer did not
+	// write as an integer, and nil when every finding's line was an integer
+	// or absent. Nothing in the document is derived from it: it is there so
+	// the caller can report the read, and json:"-" keeps it out of om's own
+	// output, whose schema does not change.
+	LineRepairs *LineRepairs `json:"-"`
 }
 
 // Parse unmarshals a verdict document and validates it against the schema.
@@ -129,6 +285,27 @@ func Parse(data []byte) (*Result, error) {
 	}
 	if err := r.Validate(); err != nil {
 		return nil, err
+	}
+	// The "line" members Finding.UnmarshalJSON read past become a location
+	// note on the finding's detail, and a count the caller can report. This
+	// runs after Validate on purpose: the note is the reviewer's own text,
+	// and appending it any earlier would let it satisfy the required-detail
+	// rule for a finding whose detail was never written.
+	var repairs LineRepairs
+	for i := range r.Findings {
+		read := r.Findings[i].lineRead
+		if read == nil {
+			continue
+		}
+		if read.quoted {
+			repairs.Quoted++
+			continue
+		}
+		repairs.Located++
+		r.Findings[i].Detail = withLocation(r.Findings[i].Detail, read.text)
+	}
+	if repairs != (LineRepairs{}) {
+		r.LineRepairs = &repairs
 	}
 	for i := range r.Findings {
 		r.Findings[i].ID = findingID(r.Findings[i].Path, r.Findings[i].Title)

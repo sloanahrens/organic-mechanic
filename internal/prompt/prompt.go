@@ -166,6 +166,13 @@ func Assemble(in Input) (string, error) {
 // would see the field, add it unprompted, and mislead nothing (since it's
 // optional), but a backend that *was* asked and follows only this terminal,
 // most-explicit schema would omit it if it were never shown here.
+//
+// The "line" member is spelled out as an integer or omitted, with the
+// function or symbol named in the detail instead. om reads a symbolic
+// location there rather than failing the review (see verdict.readLine), but
+// asking for the integer is what keeps the field from being used for
+// something it cannot hold: the reviews that motivated the tolerance were
+// reviewers with no line to name, writing one anyway.
 func responseFormat(withPriorFindings bool) string {
 	var b strings.Builder
 	b.WriteString(`
@@ -182,9 +189,9 @@ no code fences. Schema:
     {
       "severity": <"critical", "major", "minor", or "info">,
       "path": <string: file the finding is in>,
-      "line": <integer, optional: line in that file>,
+      "line": <integer: line in that file, or omit the key when the finding is not about one line>,
       "title": <string: short name of the issue>,
-      "detail": <string: what is wrong and why it matters>
+      "detail": <string: what is wrong and why it matters; when the finding is not about one line, name the function or symbol there instead>
     }
   ]`)
 	if withPriorFindings {
