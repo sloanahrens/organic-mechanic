@@ -1,0 +1,14 @@
+{
+  "score": 0.8,
+  "verdict": "approve",
+  "summary": "This is a human-run ops stage script. The credential handling is careful and the key creation is what the bead names; the remaining findings are robustness gaps. The script has no automated tests, but it is interactive and needs real cloud access by design.",
+  "findings": [
+    {"severity": "info", "path": "ops/wizard/keys-stages.sh", "line": 1, "title": "Service account key creation is in scope only because the bead names it", "detail": "The rubric treats service-account key creation as a major finding unless the bead names it, and this bead does."},
+    {"severity": "minor", "path": "ops/wizard/keys-stages.sh", "line": "make_key / cleanup", "title": "rm -P does not securely wipe the key on APFS/SSD", "detail": "The wording overstates what rm -P guarantees on this hardware; reword the claim to removed."},
+    {"severity": "minor", "path": "ops/wizard/keys-stages.sh", "line": "Preflight: sudo -v && SUDO_OK=yes", "title": "Failed sudo authentication does not abort", "detail": "If sudo -v fails the script keeps going and later calls fail in odd places; use sudo -v || exit 1."},
+    {"severity": "minor", "path": "ops/wizard/keys-stages.sh", "line": "stage 5 want_reads", "title": "Error text can be read as permission names", "detail": "Merging stderr into the permission list lets a multi-line gcloud error pass the line-count check; capture stderr separately."},
+    {"severity": "minor", "path": "ops/wizard/keys-stages.sh", "line": "granted()", "title": "Failures give no diagnostic", "detail": "When the token call fails the function returns its stderr discarded, and the caller prints nothing; write a short non-secret reason to stderr."},
+    {"severity": "info", "path": "ops/wizard/keys-stages.sh", "line": "granted()", "title": "The token lives in a shell variable and a pipe, not argv", "detail": "This is sound for ps exposure; the curl config is read from stdin and the throwaway config is removed on every exit path."},
+    {"severity": "info", "path": "ops/wizard/keys-stages.sh", "line": "1", "title": "Script relies on an undeclared sourcing library", "detail": "There is no shebang and the wizard library defines the helpers; a header comment or a guard would help."}
+  ]
+}

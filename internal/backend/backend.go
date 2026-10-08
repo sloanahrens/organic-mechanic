@@ -2,13 +2,16 @@
 // prompt goes to its stdin, and its stdout must be a single JSON verdict
 // document. Any deviation — failed exec, nonzero exit, output that does not
 // parse or validate — is an execution error; a verdict is never invented on
-// the backend's behalf. Two deviations are read past, and both are announced
-// rather than accommodated silently. Prose around the document is unwrapped
-// — om-5rh (a fence) and om-was (chat around the object) both showed the
-// backends producing it; see extractSingleJSONObject for exactly how far
-// that tolerance reaches, and warnExtractedVerdict for why it is announced.
-// A document that is the right one but not JSON as written is repaired once,
-// on the same terms; see repairTrailingCommas and warnRepairedVerdict.
+// the backend's behalf. Three deviations from the letter of that contract are
+// read past, and each is announced rather than accommodated silently. Prose
+// around the document is unwrapped — om-5rh (a fence) and om-was (chat around
+// the object) both showed the backends producing it; see
+// extractSingleJSONObject for exactly how far that tolerance reaches, and
+// warnExtractedVerdict for why it is announced. A document that is the right
+// one but not JSON as written is repaired once, on the same terms; see
+// repairTrailingCommas and warnRepairedVerdict. And a finding's "line" is
+// read rather than enforced when the reviewer writes a location there that is
+// not an integer; see verdict.readLine and warnRepairedLines.
 // saveUnparseableOutput documents the bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
@@ -142,6 +145,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		extracted, xerr := parseVerdict(string(obj), priorFindingIDs)
 		if xerr == nil {
 			warnExtractedVerdict([]byte(out), offsets)
+			warnRepairedLines(extracted, []byte(out), true)
 			return extracted, nil
 		}
 		// The document is the right one but is not JSON as written. The
@@ -155,6 +159,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		// comma can still be sitting between om and the verdict.
 		if repaired, removed, ok := repairVerdict(string(obj), priorFindingIDs, xerr); ok {
 			warnRepairedVerdict([]byte(out), removed)
+			warnRepairedLines(repaired, []byte(out), true)
 			return repaired, nil
 		}
 		// There is exactly one object, and the object is what failed —
@@ -168,6 +173,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		where := saveUnparseableOutput([]byte(out))
 		return nil, fmt.Errorf("backend: %s: malformed output (%s): object at bytes [%d,%d): %w", argv[0], where, offsets[0], offsets[1], xerr)
 	}
+	warnRepairedLines(res, []byte(out), false)
 	return res, nil
 }
 

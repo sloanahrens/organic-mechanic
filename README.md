@@ -63,9 +63,10 @@ The contract:
 
    `score` is required, in `[0.0, 1.0]`. `verdict` is `"approve"` or
    `"request_changes"`. `severity` is `"critical"`, `"major"`, `"minor"`, or `"info"`;
-   `line` is optional. An empty `findings` array is valid.
+   `line` is optional, and a location written there that is not an integer is read
+   rather than rejected (see below). An empty `findings` array is valid.
 
-   Chat-tuned CLIs do not always comply, so om reads past three deviations instead of
+   Chat-tuned CLIs do not always comply, so om reads past four deviations instead of
    failing them. A single markdown code fence wrapping the whole output is stripped
    silently — nothing had to be guessed. Failing that, an output holding exactly one
    JSON object is accepted with the prose around it ignored, and that one is reported: om
@@ -75,11 +76,16 @@ The contract:
    attempt: a comma before a closing brace or bracket is removed — the trailing comma that
    failed three reviews in the gastown landing worker on 2026-10-03 — om names the number
    of commas on stderr, and the verdict is accepted if the repaired document parses and
-   validates, with the bytes that failed saved as above. Output with no object in it, or
-   with more than one — a second document is not hidden by sitting inside `[...]` — is
-   still an execution error: om never picks a verdict the backend did not give. A failure
-   that survives all of this saves those same bytes before reporting it, and the error
-   names the file and its length, so the answer behind the error can be read rather than
+   validates, with the bytes that failed saved as above. A finding's `line` written as
+   something other than an integer — a symbol like `"granted()"` there because the
+   finding has no single line — is read rather than enforced: a quoted number (`"1"`) is
+   read as that integer, and anything else is read as no line with the reviewer's text
+   kept in the finding's `detail` as `(location: <text>)`; om says what it read on
+   stderr and saves the output as above. Output with no object in it, or with more than
+   one — a second document is not hidden by sitting inside `[...]` — is still an
+   execution error: om never picks a verdict the backend did not give. A failure that
+   survives all of this saves those same bytes before reporting it, and the error names
+   the file and its length, so the answer behind the error can be read rather than
    guessed at.
 
 4. **Exit** — the backend exits 0 on a completed review. A nonzero exit, or stdout

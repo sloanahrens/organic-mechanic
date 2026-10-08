@@ -69,9 +69,9 @@ no code fences. Schema:
     {
       "severity": <"critical", "major", "minor", or "info">,
       "path": <string: file the finding is in>,
-      "line": <integer, optional: line in that file>,
+      "line": <integer: line in that file, or omit the key when the finding is not about one line>,
       "title": <string: short name of the issue>,
-      "detail": <string: what is wrong and why it matters>
+      "detail": <string: what is wrong and why it matters; when the finding is not about one line, name the function or symbol there instead>
     }
   ],
   "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}
