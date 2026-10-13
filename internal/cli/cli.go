@@ -61,6 +61,9 @@ Review options:
                       resolved, unresolved, or regressed
   --prior-head <sha>  sha of the last approved review; only valid with
                       --prior-findings
+  --bead <id>         work item this review belongs to; named in the review
+                      prompt and echoed in the verdict JSON as "bead". Must
+                      match [A-Za-z0-9._-]+ and be at most 64 bytes
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -105,6 +108,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	outFile := fs.String("out", "", "write the JSON verdict to this file")
 	priorFindingsFile := fs.String("prior-findings", "", "JSON array of prior findings to classify")
 	priorHead := fs.String("prior-head", "", "sha of the last approved review")
+	bead := fs.String("bead", "", "work item this review belongs to")
 	if err := fs.Parse(args); err != nil {
 		return failUsage(stderr, err.Error())
 	}
@@ -120,11 +124,17 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	// --head has a default, so its value cannot tell "unset" from "HEAD";
 	// Visit reports only flags that were actually set. An explicit --head
-	// with --branch or --stdin would be silently ignored — reject it.
-	headSet := false
+	// with --branch or --stdin would be silently ignored — reject it. --bead
+	// is read the same way, for the same reason: an empty value means one
+	// thing when the flag was given (a bad id) and another when it was not
+	// (no id at all).
+	headSet, beadSet := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "head" {
+		switch f.Name {
+		case "head":
 			headSet = true
+		case "bead":
+			beadSet = true
 		}
 	})
 	if headSet && *base == "" {
@@ -132,6 +142,15 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if *priorHead != "" && *priorFindingsFile == "" {
 		return failUsage(stderr, "--prior-head is only valid with --prior-findings")
+	}
+	// The bead id is written into the prompt and echoed in the verdict, so it
+	// is validated before anything else runs — no git, no config, no backend.
+	// Only a flag that was actually set is checked: an absent --bead is not
+	// an empty id, it is no id.
+	if beadSet {
+		if err := validateBead(*bead); err != nil {
+			return failConfig(stderr, err)
+		}
 	}
 
 	var priorFindings []verdict.PriorFinding
@@ -262,6 +281,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		PriorFindings: priorFindings,
 		PriorHead:     *priorHead,
 		History:       history,
+		Bead:          *bead,
 	})
 	if err != nil {
 		return fail(stderr, err)
@@ -282,6 +302,13 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The threshold is om's contract, not the backend's opinion: the final
 	// verdict is always derived from score and configured threshold.
 	res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
+
+	// The bead is the caller's, never the reviewer's: Parse is not strict, so
+	// a backend that emits its own "bead" lands in this field, and assigning
+	// unconditionally is what stops a reviewer choosing which work item its
+	// verdict is filed against. It is metadata — the verdict above is already
+	// derived, and nothing below reads it.
+	res.Bead = *bead
 
 	if err := writeJSON(res, *outFile, stdout); err != nil {
 		return fail(stderr, err)
@@ -324,6 +351,31 @@ func validatePriorFindings(findings []verdict.PriorFinding) error {
 	return nil
 }
 
+// validateBead rejects a --bead value that could not name a work item. The
+// value is written verbatim into the review prompt and into the verdict JSON,
+// so the charset is what keeps a caller from putting structure of its own in
+// either: whitespace or punctuation could fabricate a prompt section or break
+// out of the JSON string. [A-Za-z0-9._-] covers the ids the town mints
+// (<prefix>-<base36>) and the 64-byte ceiling bounds what one line of a
+// prompt and one JSON field can carry.
+func validateBead(s string) error {
+	if s == "" {
+		return errors.New("--bead requires a non-empty value")
+	}
+	if len(s) > 64 {
+		return fmt.Errorf("--bead: %d bytes is longer than the 64-byte limit", len(s))
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '-':
+		default:
+			return fmt.Errorf("--bead %q: character %q is not allowed; use A-Za-z0-9._-", s, string(s[i]))
+		}
+	}
+	return nil
+}
+
 // fail reports an execution error and returns the error exit code. The
 // "execution error" wording is load-bearing: it is how a fail-open gate
 // tells infra trouble apart from a request_changes rejection. Every
@@ -336,22 +388,23 @@ func fail(stderr io.Writer, err error) int {
 // failConfig reports a *config.FileError — an unreadable or malformed
 // config file, an unknown field, a conflicting field combination, or an
 // out-of-range value merged from a file — under its own "config error"
-// wording, distinct from fail's generic "execution error". Both still
-// exit 2 and both still fail closed (om-yed: there is no fail-open mode),
-// so this is not a new verdict, only a louder and more durable label on
-// an existing one. The distinction matters to a gate consumer
-// (contrib/gastown/om-gate.sh) because a config file error is
+// wording, distinct from fail's generic "execution error". It also carries a
+// rejected --bead value (validateBead), whose label is a deliberate per-flag
+// choice rather than a rule about flags: the bead id is supplied by a caller
+// that wires it from its own bookkeeping, so a malformed one is a broken id
+// source — the same deterministic, human-must-fix-it failure on every run —
+// not the one-off typo that keeps --timeout 0 on fail's generic wording.
+//
+// Both labels still exit 2 and both still fail closed (om-yed: there is no
+// fail-open mode), so this is not a new verdict, only a louder and more
+// durable label on an existing one. The distinction matters to a gate
+// consumer (contrib/gastown/om-gate.sh) because a config error is
 // deterministic — the same repo, at the same commit, fails the same way
-// on every run until a human fixes the file — and so is worth routing as
+// on every run until a human fixes it — and so is worth routing as
 // its own comment on the MR bead rather than left to read like a transient
 // backend flake. Getting this wrong is how two merges once landed with
 // editorial review silently disabled (om-cix).
 //
-// The boundary is file-sourced vs caller-sourced, not validation vs parse:
-// a flag-triggered validation failure such as --timeout 0 is NOT a config
-// error and keeps fail's generic wording, because it can equally stem from
-// a one-off bad flag rather than the file. config.validate draws that line
-// per field — see its own doc comment.
 // config.Load's own error already names the offending file and field
 // (e.g. `config: parse .om.json: json: unknown field "description"`);
 // this wrapper only adds the label a gate can match on.

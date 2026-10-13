@@ -278,3 +278,87 @@ func TestAssembleSpellsOutLineAsIntegerOrOmitted(t *testing.T) {
 		}
 	}
 }
+
+// TestAssembleWithBeadGolden pins the "Bead" section (om-uq6): one short
+// line naming the work item the change is for, so a reviewer can weigh the
+// change against what it claims to implement.
+func TestAssembleWithBeadGolden(t *testing.T) {
+	got, err := Assemble(Input{
+		Depth:  config.DepthStandard,
+		Rubric: fixtureRubric,
+		Diff:   fixtureDiff,
+		Bead:   "om-uq6",
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	golden := filepath.Join("testdata", "with_bead.golden")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatalf("write golden: %v", err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read golden (run with -update to create): %v", err)
+	}
+	if got != string(want) {
+		t.Errorf("prompt differs from %s\n--- got ---\n%s\n--- want ---\n%s", golden, got, want)
+	}
+}
+
+// TestAssembleWithoutBeadIsUnchanged confirms the section is omitted when no
+// bead is given or the value is blank — the byte-identical default the other
+// goldens depend on (their Bead is unset, so they fail here if this ever
+// starts emitting a header unconditionally).
+func TestAssembleWithoutBeadIsUnchanged(t *testing.T) {
+	plain, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if strings.Contains(plain, "# Bead") {
+		t.Errorf("prompt has a bead section with no bead given:\n%s", plain)
+	}
+	for name, bead := range map[string]string{"empty": "", "blank": " \n\t"} {
+		t.Run(name, func(t *testing.T) {
+			got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff, Bead: bead})
+			if err != nil {
+				t.Fatalf("Assemble: %v", err)
+			}
+			if got != plain {
+				t.Errorf("Bead = %q changed the prompt", bead)
+			}
+		})
+	}
+}
+
+// TestAssembleBeadSectionPlacement pins where the bead line sits: after the
+// repository context block (it is the same kind of framing) and before the
+// prior findings, which are about the work rather than about what the work
+// is. A section landing on the other side of the prior findings would read
+// as part of the classification instructions.
+func TestAssembleBeadSectionPlacement(t *testing.T) {
+	got, err := Assemble(Input{
+		Depth:         config.DepthStandard,
+		Rubric:        fixtureRubric,
+		Context:       "This repo favors small functions.",
+		Diff:          fixtureDiff,
+		Bead:          "om-uq6",
+		PriorFindings: fixturePriorFindings,
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	context := strings.Index(got, "# Repository context")
+	bead := strings.Index(got, "# Bead")
+	prior := strings.Index(got, "# Prior findings")
+	if context < 0 || bead < 0 || prior < 0 {
+		t.Fatalf("section missing (context %d, bead %d, prior %d):\n%s", context, bead, prior, got)
+	}
+	if !(context < bead && bead < prior) {
+		t.Errorf("bead section must sit between repository context and prior findings (%d, %d, %d)", context, bead, prior)
+	}
+	if !strings.Contains(got, "This change is tracked as bead om-uq6.") {
+		t.Errorf("prompt does not name the bead:\n%s", got)
+	}
+}

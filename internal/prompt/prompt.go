@@ -34,6 +34,11 @@ type Input struct {
 	// (internal/histctx), placed inside the trust boundary: it quotes
 	// bead, commit and review text written by agents.
 	History string
+
+	// Bead, when not blank, names the work item this change is for. It is
+	// metadata: the reviewer is told what the change claims to implement,
+	// and nothing in the prompt asks for it back or weighs it in the score.
+	Bead string
 }
 
 // depthInstructions maps each review depth to its effort framing.
@@ -89,6 +94,11 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("\n# Repository context\n\n")
 		b.WriteString(ctx)
 		b.WriteString("\n")
+	}
+
+	if bead := strings.TrimSpace(in.Bead); bead != "" {
+		b.WriteString("\n# Bead\n\n")
+		fmt.Fprintf(&b, "This change is tracked as bead %s.\n", bead)
 	}
 
 	if len(in.PriorFindings) > 0 {

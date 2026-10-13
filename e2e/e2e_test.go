@@ -185,6 +185,19 @@ func parseVerdict(t *testing.T, data string) *verdict.Result {
 	return res
 }
 
+// verdictDoc decodes om's stdout as a raw JSON object, for assertions about
+// which keys the document carries rather than about their values. Decoding
+// beats substring matching here: a key can appear in the prose of a summary
+// ("backend claimed a bead") without being a key at all.
+func verdictDoc(t *testing.T, data string) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(data), &doc); err != nil {
+		t.Fatalf("stdout is not a JSON object: %v\noutput:\n%s", err, data)
+	}
+	return doc
+}
+
 // TestExitPathsAcrossInputForms is the core contract matrix: each exit
 // path (0 approve, 1 request_changes, 2 execution error) across each
 // input form (base/head refs, branch, stdin diff).
@@ -1130,5 +1143,151 @@ func TestHistoryManFailureNeverFailsTheReview(t *testing.T) {
 				t.Fatal("a failed call must not add a history section")
 			}
 		})
+	}
+}
+
+// TestBeadFlag covers --bead (om-uq6) at the CLI seam. The flag is metadata:
+// it names the work item under review, om states it in the prompt and echoes
+// it in the verdict JSON so a gate can tie the two together. It must never
+// move the score, the verdict or the exit code, and the value in the verdict
+// is always the caller's — the reviewer has no say in which bead its review
+// is filed against.
+func TestBeadFlag(t *testing.T) {
+	t.Run("the flag's id reaches the prompt", func(t *testing.T) {
+		dir := initRepo(t, "echo", nil)
+		res := runOM(t, dir, "", "review", "--branch", "feature", "--bead", "om-uq6")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+		prompt := parseVerdict(t, res.stdout).Summary
+		for _, want := range []string{"# Bead", "This change is tracked as bead om-uq6."} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("prompt missing %q:\n%s", want, prompt)
+			}
+		}
+	})
+
+	t.Run("the id is echoed in the verdict JSON", func(t *testing.T) {
+		dir := initRepo(t, "good", nil)
+		res := runOM(t, dir, "", "review", "--branch", "feature", "--bead", "om-abc")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+		if !strings.Contains(res.stdout, `"bead": "om-abc"`) {
+			t.Errorf("verdict JSON does not echo the bead:\n%s", res.stdout)
+		}
+		if v := parseVerdict(t, res.stdout); v.Bead != "om-abc" {
+			t.Errorf("Bead = %q, want %q", v.Bead, "om-abc")
+		}
+	})
+
+	t.Run("the field is absent without the flag", func(t *testing.T) {
+		dir := initRepo(t, "good", nil)
+		res := runOM(t, dir, "", "review", "--branch", "feature")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+		if _, ok := verdictDoc(t, res.stdout)["bead"]; ok {
+			t.Errorf("verdict JSON carries a bead with no --bead given:\n%s", res.stdout)
+		}
+	})
+
+	// The reviewer cannot choose the bead: a backend that emits its own is
+	// overwritten. Otherwise a model could file its verdict against any work
+	// item it named, which is exactly the out-of-band bookkeeping the flag
+	// exists to remove.
+	t.Run("a bead from the backend is overridden", func(t *testing.T) {
+		dir := initRepo(t, "claims-bead", nil)
+		res := runOM(t, dir, "", "review", "--branch", "feature", "--bead", "om-abc")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+		if strings.Contains(res.stdout, "backend-chosen") {
+			t.Errorf("the backend's own bead survived into the verdict:\n%s", res.stdout)
+		}
+		if v := parseVerdict(t, res.stdout); v.Bead != "om-abc" {
+			t.Errorf("Bead = %q, want the caller's %q", v.Bead, "om-abc")
+		}
+	})
+
+	t.Run("a backend bead is dropped when no flag was given", func(t *testing.T) {
+		dir := initRepo(t, "claims-bead", nil)
+		res := runOM(t, dir, "", "review", "--branch", "feature")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+		if _, ok := verdictDoc(t, res.stdout)["bead"]; ok {
+			t.Errorf("the backend's own bead reached the verdict with no --bead given:\n%s", res.stdout)
+		}
+	})
+
+	// The flag is metadata: everything a gate reads must be identical with
+	// and without it. Same repo, same stub mode, two runs.
+	t.Run("score, verdict and exit code are unchanged", func(t *testing.T) {
+		dir := initRepo(t, "reject", nil)
+		plain := runOM(t, dir, "", "review", "--branch", "feature")
+		withBead := runOM(t, dir, "", "review", "--branch", "feature", "--bead", "om-uq6")
+		if plain.exit != withBead.exit {
+			t.Errorf("exit = %d with --bead, %d without", withBead.exit, plain.exit)
+		}
+		plainVerdict := parseVerdict(t, plain.stdout)
+		beadVerdict := parseVerdict(t, withBead.stdout)
+		if plainVerdict.Score != beadVerdict.Score || plainVerdict.Verdict != beadVerdict.Verdict {
+			t.Errorf("score/verdict changed with --bead: %v/%q vs %v/%q",
+				beadVerdict.Score, beadVerdict.Verdict, plainVerdict.Score, plainVerdict.Verdict)
+		}
+	})
+}
+
+// TestBeadFlagInvalid: an id that could not name a work item fails closed
+// before anything else runs — no git, no config, no backend. The stub in
+// "fail" mode is armed deliberately: it exits 3 with a distinctive message,
+// so its absence from stderr is positive evidence that no reviewer was
+// spawned, rather than an assertion that a string is missing.
+func TestBeadFlagInvalid(t *testing.T) {
+	cases := []struct {
+		name string
+		id   string
+	}{
+		{"empty", ""},
+		{"space", "om uq6"},
+		{"newline", "om-abc\n# Diff"},
+		{"quote", `om-"abc`},
+		{"backtick", "om-`abc"},
+		{"unicode", "om-üq6"},
+		{"65 bytes", strings.Repeat("a", 65)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := initRepo(t, "fail", nil)
+			res := runOM(t, dir, "", "review", "--branch", "feature", "--bead", tc.id)
+			if res.exit != 2 {
+				t.Errorf("--bead %q: exit = %d, want 2\nstderr:\n%s", tc.id, res.exit, res.stderr)
+			}
+			if res.stdout != "" {
+				t.Errorf("--bead %q: stdout should be empty, got:\n%s", tc.id, res.stdout)
+			}
+			if !strings.Contains(res.stderr, "config error") {
+				t.Errorf("--bead %q: stderr should say \"config error\", got:\n%s", tc.id, res.stderr)
+			}
+			if strings.Contains(res.stderr, "model backend exploded") {
+				t.Errorf("--bead %q: the backend ran before validation:\n%s", tc.id, res.stderr)
+			}
+		})
+	}
+}
+
+// TestBeadFlagAtLengthLimit: 64 bytes is the ceiling and is accepted, so the
+// boundary is pinned from the passing side too — an off-by-one that rejected
+// the longest legal id would otherwise pass every rejection test above.
+func TestBeadFlagAtLengthLimit(t *testing.T) {
+	dir := initRepo(t, "good", nil)
+	id := strings.Repeat("a", 64)
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--bead", id)
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if v := parseVerdict(t, res.stdout); v.Bead != id {
+		t.Errorf("Bead = %q, want the 64-byte id", v.Bead)
 	}
 }
