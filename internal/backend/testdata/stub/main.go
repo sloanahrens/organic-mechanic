@@ -47,6 +47,11 @@ func main() {
 		fmt.Println(string(out))
 	case "reject":
 		fmt.Println(`{"score":0.30,"verdict":"request_changes","summary":"needs work","findings":[{"severity":"major","path":"greet.go","line":3,"title":"wrong greeting","detail":"the greeting no longer matches the spec"}]}`)
+	case "claims-bead":
+		// Names a work item of its own. The reviewer does not get to choose
+		// which bead its verdict is filed against, so om must echo the
+		// caller's --bead (or nothing) and never this value.
+		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"backend claimed a bead","bead":"backend-chosen","findings":[]}`)
 	case "prior-findings":
 		// Classifies whatever --prior-findings gave it: a canned
 		// resolved/unresolved pair so tests can assert the field arrives

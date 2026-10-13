@@ -40,7 +40,8 @@ The contract:
 1. **Invocation** — om runs the backend argv from config (`"backend": ["prog", "arg", ...]`
    in `.om.json`) directly, without a shell.
 2. **Input** — the fully assembled review prompt is written to the backend's **stdin**
-   (depth instructions, rubric, changed files, unified diff, and the response format).
+   (depth instructions, rubric, repository context, the bead named by `--bead`, changed
+   files, unified diff, and the response format).
 3. **Output** — the backend must write **exactly one JSON verdict document to stdout**
    and nothing else (no prose, no code fences):
 
@@ -65,6 +66,12 @@ The contract:
    `"request_changes"`. `severity` is `"critical"`, `"major"`, `"minor"`, or `"info"`;
    `line` is optional, and a location written there that is not an integer is read
    rather than rejected (see below). An empty `findings` array is valid.
+   `bead` is optional and appears only when the caller passed `--bead <id>`, in
+   which case om echoes the id it was given — the value in the verdict is always
+   the caller's, never anything the backend wrote — so a gate can tie a verdict
+   to its work item without bookkeeping. The flag is metadata: it also names the
+   bead in the prompt's "Bead" section, and never affects the score, the
+   threshold or the verdict.
 
    Chat-tuned CLIs do not always comply, so om reads past four deviations instead of
    failing them. A single markdown code fence wrapping the whole output is stripped

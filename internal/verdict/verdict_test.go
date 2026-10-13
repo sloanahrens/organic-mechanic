@@ -547,3 +547,50 @@ func TestParseMalformedLineFixture(t *testing.T) {
 		}
 	}
 }
+
+// TestBeadRoundTrip covers the "bead" member's two states (om-uq6): present
+// in the document when a caller named a bead, and absent — not `""` — when
+// none did, since an empty-string field would read as a bead named "" to
+// every consumer.
+func TestBeadRoundTrip(t *testing.T) {
+	with := Result{Score: 0.8, Verdict: Approve, Summary: "s", Bead: "om-uq6", Findings: []Finding{}}
+	data, err := json.Marshal(with)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"bead":"om-uq6"`) {
+		t.Errorf("set bead missing from the document: %s", data)
+	}
+	back, err := Parse(data)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if back.Bead != "om-uq6" {
+		t.Errorf("Bead = %q, want %q", back.Bead, "om-uq6")
+	}
+
+	without := Result{Score: 0.8, Verdict: Approve, Summary: "s", Findings: []Finding{}}
+	data, err = json.Marshal(without)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(data), "bead") {
+		t.Errorf("unset bead serialized: %s", data)
+	}
+}
+
+// TestBeadIsInertInValidation pins the metadata-only property (om-uq6): the
+// "bead" member is not part of what makes a verdict document valid. A
+// backend writes whatever it likes there — Parse is not strict — and the
+// document is still a verdict, because nothing about the review depends on
+// the value. cli.go overwrites the field from the caller's flag regardless.
+func TestBeadIsInertInValidation(t *testing.T) {
+	doc := `{"score":0.8,"verdict":"approve","summary":"s","findings":[],"bead":"whatever the reviewer typed"}`
+	r, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if r.Verdict != Approve || r.Score != 0.8 {
+		t.Errorf("verdict = %q, score = %v; the bead member changed the review", r.Verdict, r.Score)
+	}
+}

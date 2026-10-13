@@ -252,9 +252,18 @@ type LineRepairs struct {
 
 // Result is the full verdict document.
 type Result struct {
-	Score         float64               `json:"score"`
-	Verdict       Decision              `json:"verdict"`
-	Summary       string                `json:"summary"`
+	Score   float64  `json:"score"`
+	Verdict Decision `json:"verdict"`
+	Summary string   `json:"summary"`
+
+	// Bead is the work item the caller said this review belongs to (om's
+	// --bead flag), echoed so a gate can tie a verdict to its bead without
+	// out-of-band bookkeeping. It is metadata and nothing more: never
+	// consulted by Derive, never read from the backend's output — cli.go
+	// assigns it after the backend returns, overwriting whatever a reviewer
+	// wrote there.
+	Bead string `json:"bead,omitempty"`
+
 	Findings      []Finding             `json:"findings"`
 	PriorFindings *PriorFindingsSummary `json:"prior_findings,omitempty"`
 

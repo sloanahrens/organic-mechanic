@@ -54,7 +54,7 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
 - **Core command**: `om review` against a base/head ref pair, a branch, or a diff on
   stdin. Depth flag mirrors gastown's `review_depth` vocabulary (quick/standard/deep).
 - **Verdict schema** (the CLI contract, JSON):
-  `{score: 0.0–1.0, verdict: "approve"|"request_changes", summary, findings: [{id, severity, path, line?, title, detail}], prior_findings?: {resolved, unresolved, regressed}}`.
+  `{score: 0.0–1.0, verdict: "approve"|"request_changes", summary, findings: [{id, severity, path, line?, title, detail}], prior_findings?: {resolved, unresolved, regressed}, bead?: <id>}`.
   Verdict = score ≥ threshold. Threshold configurable, default 0.60 (gastown's
   aggregation "OK" line). `findings[].id` is derived by om (first 12 hex of
   sha256(path|title)), stable across runs, never supplied by the backend.
@@ -70,6 +70,16 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   An empty or null `--prior-findings` file (nothing carried over from the last
   rejection) is equivalent to omitting the flag: no classification is asked for
   or required. A resubmit's convergence check reads `prior_findings`.
+  `bead` echoes an `--bead <id>` input (`om review … --bead om-uq6`): om names
+  the work item in the prompt, as its own short section after the repository
+  context, and repeats the id in the verdict document so a gate can tie a
+  verdict to its bead with no out-of-band bookkeeping. It is metadata only —
+  the score, the threshold and the derived verdict never see it — and it is
+  always the caller's value: om assigns the field after the backend returns,
+  so a reviewer that emits a `bead` of its own cannot move it. With no flag
+  the field is absent and the prompt is byte-identical to today's. An id that
+  could not name a work item — empty, over 64 bytes, or outside `[A-Za-z0-9._-]`
+  — fails closed before any git, config or backend work.
 - **Exit codes**: 0 approve, 1 request_changes, 2 execution error. Exit 2 always fails
   closed: an unobtainable verdict is never an approval (om-yed), and a stalled merge
   queue is the accepted tradeoff over an unreviewed merge. This is the fail-open/
@@ -80,7 +90,10 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   closed identically: `contrib/gastown/om-gate.sh` uses the label to route a dedicated
   config-error comment to the MR bead. The boundary is file-sourced vs caller-sourced, not
   validation vs parse: a value rejected because a *flag* is out of range keeps the generic
-  "execution error" wording.
+  "execution error" wording — a one-off bad flag is what that label is not for. A rejected
+  `--bead` is the deliberate exception, labeled "config error": the id is wired in by a
+  caller from its own bookkeeping, so a malformed one is a broken id source that fails the
+  same way on every run rather than a typo.
 - **Reviewer backend**: a configured exec-able command — prompt in, structured response
   out. Default backend: the claude CLI. The backend contract is documented so any local
   model behind any CLI is one config entry (agent-agnostic per the map). No backend
