@@ -138,13 +138,13 @@ func renderHit(h hit) string {
 	var b strings.Builder
 	// Every field on the hit's line is flattened and unfenced, not only the
 	// title: kind, via and provenance come from the same untrusted answer.
-	field := func(s string) string { return oneLine(unfence(s)) }
+	field := func(s string) string { return oneLine(Unfence(s)) }
 	label := field(h.Kind)
 	if h.Via != "" {
 		label += ", " + field(h.Via)
 	}
 	fmt.Fprintf(&b, "- [%s] %s — %s\n", label, field(h.Title), field(where(h)))
-	for _, line := range strings.Split(strings.TrimSpace(unfence(h.Body)), "\n") {
+	for _, line := range strings.Split(strings.TrimSpace(Unfence(h.Body)), "\n") {
 		if line = strings.TrimRight(line, " \t\r"); line != "" {
 			b.WriteString("  " + line + "\n")
 		}
@@ -183,9 +183,12 @@ func short(sha string) string {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// unfence breaks every run of Fence's character long enough to close the
-// block, so hit text cannot end the fenced history early.
-func unfence(s string) string {
+// Unfence breaks every run of Fence's character long enough to close the
+// block, so untrusted text cannot end a fenced section early. It is exported
+// because the prompt fences more than history: the criteria section om builds
+// from a caller's file is fenced the same way, and one implementation of the
+// escaping is what keeps a change to it from reopening the hole in one place.
+func Unfence(s string) string {
 	for strings.Contains(s, "~~~") {
 		s = strings.ReplaceAll(s, "~~~", "~ ~")
 	}

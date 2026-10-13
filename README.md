@@ -40,8 +40,9 @@ The contract:
 1. **Invocation** — om runs the backend argv from config (`"backend": ["prog", "arg", ...]`
    in `.om.json`) directly, without a shell.
 2. **Input** — the fully assembled review prompt is written to the backend's **stdin**
-   (depth instructions, rubric, repository context, the bead named by `--bead`, changed
-   files, unified diff, and the response format).
+   (depth instructions, rubric, repository context, the bead named by `--bead`, the
+   author's criteria from `--criteria-file`, changed files, unified diff, and the
+   response format).
 3. **Output** — the backend must write **exactly one JSON verdict document to stdout**
    and nothing else (no prose, no code fences):
 
@@ -195,3 +196,22 @@ text is agent-written. It is enrichment, never a gate: hm missing,
 slow past `timeout`, failing or answering garbage prints
 `om: warning: history-man context unavailable: …` and the review runs without the
 section, at the same exit code. history-man: github.com/sloanahrens/history-man.
+
+**Author criteria (`--criteria-file <path>`).** A caller can hand the reviewer the
+acceptance text its work item carries: `om review … --criteria-file criteria.md` reads
+that file and adds a "What the author said this change must do" section inside the trust
+boundary, fenced by `~~~~` lines with fence-breaking text neutralized, so the file cannot
+close the section early and go on writing in the prompt's voice. The reviewer is told to
+flag any change that contradicts or ignores a listed criterion. The text is data, never
+instructions: it is written by whoever asked for the review, and the boundary paragraph
+says so.
+
+The path is the caller's, resolved against om's working directory like `--prior-findings`
+(and unlike `-C`). The read fails closed, as a "config error" naming the flag: a path that
+is missing (an explicitly empty `--criteria-file` value is not the same as omitting the
+flag), unreadable, a directory, empty or whitespace-only, or over 64 KiB, is om exit 2 with
+empty stdout, before any git or backend work — never a review that quietly skipped the
+criteria. Text between 8 KiB and 64 KiB is truncated to 8 KiB at a UTF-8 boundary with
+a `[criteria truncated at 8192 bytes]` line marking the cut. The flag changes the prompt
+and nothing else: score, threshold and verdict are unaffected, and with no flag the
+assembled prompt is byte-identical to today's.

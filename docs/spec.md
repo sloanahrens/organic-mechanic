@@ -111,6 +111,22 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   forwarding them would make one configured argv resolve differently per caller. A
   deployment that credentials the reviewer through the environment declares it in the
   argv (`["env", "KEY=...", "claude", ...]`); om warns when a withheld variable is set.
+- **Author criteria (`--criteria-file <path>`)**: the caller can hand the reviewer the
+  acceptance text its work item carries. om reads the file and adds a "What the author said
+  this change must do" section inside the trust boundary, fenced by `~~~~` lines with
+  fence-breaking runs neutralized (a criteria file containing the fence cannot close the
+  section early and write in the prompt's own voice), plus one sentence telling the reviewer
+  to flag any change that contradicts or ignores a listed criterion. The text is data, never
+  instructions: it is written by whoever invoked om, and the trust-boundary paragraph names
+  it as untrusted alongside the diff (and the history, when both are present). The path is
+  the caller's, resolved against om's cwd like `--prior-findings` and unlike `-C`, and its
+  read fails closed before any git, config or backend work — a "config error" (exit 2, empty
+  stdout) naming the flag — when the path is missing (an explicitly empty flag value counts,
+  and is not the same as omitting the flag), unreadable, a directory, empty or
+  whitespace-only, or over a 64 KiB hard limit; text between 8 KiB and 64 KiB is truncated to
+  8 KiB at a UTF-8 boundary with a visible marker line. Both constants are named in one place
+  (internal/cli). The flag touches the prompt only: score, threshold and verdict derivation
+  never see it, and with no flag the prompt is byte-identical to today's.
 - **Rubric/config**: per-repo config file at the repo root, user-level fallback. Carries
   rubric (review criteria and their weight), threshold, depth default, timeout. The
   backend command is operator configuration — user file or `--backend` only — because

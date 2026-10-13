@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sloanahrens/organic-mechanic/internal/backend"
 	"github.com/sloanahrens/organic-mechanic/internal/config"
@@ -34,6 +35,21 @@ const (
 	ExitRequestChanges = 1
 	ExitError          = 2
 )
+
+// The --criteria-file size caps, named together because the truncation
+// threshold only means anything against the hard limit: text is cut at the
+// first, and a file over the second is refused outright. 64 KiB is the point
+// where a caller is handing over a document rather than the acceptance lines
+// for one change; the prompt carries what fits and says so.
+const (
+	criteriaTruncateBytes = 8 << 10
+	criteriaMaxBytes      = 64 << 10
+)
+
+// criteriaTruncatedMarker is the line left in place of the text cut at
+// criteriaTruncateBytes, so the reviewer can see the criteria it reads are
+// partial rather than trusting a silently shortened file as the whole of it.
+var criteriaTruncatedMarker = fmt.Sprintf("[criteria truncated at %d bytes]", criteriaTruncateBytes)
 
 const usage = `om — editorial reviewer
 
@@ -64,6 +80,10 @@ Review options:
   --bead <id>         work item this review belongs to; named in the review
                       prompt and echoed in the verdict JSON as "bead". Must
                       match [A-Za-z0-9._-]+ and be at most 64 bytes
+  --criteria-file <path>
+                      file of acceptance criteria the change's author wrote;
+                      given to the reviewer as untrusted text, truncated past
+                      8 KiB, and refused over 64 KiB
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -109,6 +129,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	priorFindingsFile := fs.String("prior-findings", "", "JSON array of prior findings to classify")
 	priorHead := fs.String("prior-head", "", "sha of the last approved review")
 	bead := fs.String("bead", "", "work item this review belongs to")
+	criteriaFile := fs.String("criteria-file", "", "file of acceptance criteria the change's author wrote")
 	if err := fs.Parse(args); err != nil {
 		return failUsage(stderr, err.Error())
 	}
@@ -127,14 +148,19 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// with --branch or --stdin would be silently ignored — reject it. --bead
 	// is read the same way, for the same reason: an empty value means one
 	// thing when the flag was given (a bad id) and another when it was not
-	// (no id at all).
-	headSet, beadSet := false, false
+	// (no id at all). --criteria-file too: a caller that passed an empty path
+	// — an unset shell variable, the shape this arrives in when a gate wires
+	// it from its own bookkeeping — must be told, not quietly reviewed
+	// without the criteria it asked to have weighed.
+	headSet, beadSet, criteriaSet := false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "head":
 			headSet = true
 		case "bead":
 			beadSet = true
+		case "criteria-file":
+			criteriaSet = true
 		}
 	})
 	if headSet && *base == "" {
@@ -151,6 +177,19 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if err := validateBead(*bead); err != nil {
 			return failConfig(stderr, err)
 		}
+	}
+	// The criteria text is caller-supplied like --prior-findings, and read
+	// here — after flag validation, before any git or backend work — so a bad
+	// path fails closed on every run rather than reviewing without the
+	// criteria the caller asked to have weighed (failConfig; see its comment
+	// for why a broken input source gets the config-error label).
+	var criteria string
+	if criteriaSet {
+		text, err := readCriteriaFile(*criteriaFile)
+		if err != nil {
+			return failConfig(stderr, err)
+		}
+		criteria = text
 	}
 
 	var priorFindings []verdict.PriorFinding
@@ -281,6 +320,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		PriorFindings: priorFindings,
 		PriorHead:     *priorHead,
 		History:       history,
+		Criteria:      criteria,
 		Bead:          *bead,
 	})
 	if err != nil {
@@ -374,6 +414,66 @@ func validateBead(s string) error {
 		}
 	}
 	return nil
+}
+
+// readCriteriaFile reads the --criteria-file path into the text the prompt
+// carries as the author's acceptance criteria. The path is resolved against
+// om's own working directory, like --prior-findings and unlike -C: the file
+// belongs to whoever invoked om, not to the checkout under review.
+//
+// Every problem is an error for failConfig rather than a review that goes
+// ahead without the criteria: the file is caller-supplied, so a missing,
+// unreadable, directory, empty, whitespace-only or oversized path is a broken
+// invocation that fails the same way on every run — the determinism that earns
+// the config-error label (see failConfig) — and quietly reviewing an
+// unweighed change is the one outcome a caller who asked for the criteria
+// cannot be told about afterwards.
+func readCriteriaFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("--criteria-file: %w", err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("--criteria-file: %w", err)
+	}
+	// A directory opens fine; reading it is an error whose text differs by
+	// platform, so name the flag and the reason instead.
+	if info.IsDir() {
+		return "", fmt.Errorf("--criteria-file: %s is a directory, not a file", path)
+	}
+	// Bound the read, not just the file's reported size: the size came from a
+	// separate stat and the file can grow past it in between, while what the
+	// prompt can carry is fixed. Reading the limit plus one byte is what tells
+	// "exactly at the limit" from "over it".
+	data, err := io.ReadAll(io.LimitReader(f, criteriaMaxBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("--criteria-file: %w", err)
+	}
+	if len(data) > criteriaMaxBytes {
+		return "", fmt.Errorf("--criteria-file: %s is larger than the %d-byte limit", path, criteriaMaxBytes)
+	}
+	text := string(data)
+	if strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("--criteria-file: %s is empty", path)
+	}
+	if len(text) > criteriaTruncateBytes {
+		text = cutUTF8(text, criteriaTruncateBytes) + "\n" + criteriaTruncatedMarker + "\n"
+	}
+	return text, nil
+}
+
+// cutUTF8 shortens s to at most n bytes without splitting a rune, so a
+// truncated criteria text never ends in half a character.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // fail reports an execution error and returns the error exit code. The
