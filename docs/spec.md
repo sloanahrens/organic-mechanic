@@ -70,6 +70,22 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   An empty or null `--prior-findings` file (nothing carried over from the last
   rejection) is equivalent to omitting the flag: no classification is asked for
   or required. A resubmit's convergence check reads `prior_findings`.
+  A file naming at least one finding makes the run a **rework round** — round 2
+  or later of the same work, from a rejected head as well as an approved one —
+  and a rework round is scored on what is still open: the prior findings left
+  unresolved or regressed, plus any new major or critical finding. A finding
+  that matches no prior finding is new to the round, and a new finding that is
+  not major or critical is reported at severity `info` rather than scored: it
+  is listed for the author, never charged (om-b1h — a diff already free of
+  majors otherwise re-earns 0.76-0.78 against a 0.8 bar for as many rounds as
+  the reviewer finds fresh minors, so the three-attempt cap escalates work that
+  is in fact converging). A prior finding counts whatever its severity. Matching
+  is by the derived id with a path-and-title fallback, so a reworded title does
+  not read as a new finding; a prior finding matching no current finding is
+  still classified in exactly one bucket rather than dropped. The score itself
+  is never recomputed: the rule reaches the reviewer as prompt text, and om
+  records the severity the rule implies. Round 1 — no prior findings named —
+  behaves exactly as before, prompt and verdict byte-identical.
   `bead` echoes an `--bead <id>` input (`om review … --bead om-uq6`): om names
   the work item in the prompt, as its own short section after the repository
   context, and repeats the id in the verdict document so a gate can tie a

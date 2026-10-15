@@ -29,6 +29,17 @@ above into one of three arrays:
 
   "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}
 
+This is a rework round, and it is scored on what is still open: the
+prior findings you leave unresolved or regressed, plus any major or
+critical finding you raise now. A prior finding counts whatever its
+severity; a finding you raise now that is not major or critical is new
+to this round, and is recorded at severity "info" — listed for the
+author, never counted against the score. Report such a finding anyway,
+at the severity you judge it to have: it is worth the author's
+attention, it is just not what this round is grading. The change
+converges when its outstanding majors are fixed, not when its list of
+minor observations is empty.
+
 # Changed files
 
 - greet.go

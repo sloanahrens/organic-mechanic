@@ -525,3 +525,54 @@ func TestAssembleBeadSectionPlacement(t *testing.T) {
 		t.Errorf("prompt does not name the bead:\n%s", got)
 	}
 }
+
+// TestAssembleReworkRoundInstruction pins the rework round's scoring rule
+// (om-b1h) in the prompt: with prior findings this is round 2 or later, and
+// the round is scored on what is still open — prior findings left unresolved
+// or regressed, plus new major or critical findings — while a new finding
+// that is not major or critical is recorded as info, and is still worth
+// reporting. The instruction reaches the reviewer's score only by being
+// stated here: om records the severity the rule implies (see
+// verdict.ApplyReworkRound) but never recomputes the reviewer's number.
+func TestAssembleReworkRoundInstruction(t *testing.T) {
+	with, err := Assemble(Input{
+		Depth:         config.DepthStandard,
+		Rubric:        fixtureRubric,
+		Diff:          fixtureDiff,
+		PriorFindings: fixturePriorFindings,
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	flat := oneLine(with)
+	for _, want := range []string{
+		"This is a rework round, and it is scored on what is still open",
+		"the prior findings you leave unresolved or regressed, plus any major or critical finding you raise now",
+		"A prior finding counts whatever its severity",
+		`is recorded at severity "info"`,
+		"never counted against the score",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("prompt does not contain %q:\n%s", want, with)
+		}
+	}
+	// The rule is stated to the reviewer, so it has to sit in the prior
+	// findings section — the one part of the prompt that exists only in a
+	// rework round — and not float off on its own.
+	section := strings.Index(with, "# Prior findings")
+	rework := strings.Index(with, "This is a rework round")
+	files := strings.Index(with, "# Changed files")
+	if section < 0 || !(section < rework && rework < files) {
+		t.Errorf("the rework round rule must sit in the prior findings section (%d, %d, %d)", section, rework, files)
+	}
+
+	// Round 1 has no prior findings and so no rework rule: the goldens pin
+	// the whole prompt, and this pins the rule's absence by name.
+	plain, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if strings.Contains(plain, "rework round") {
+		t.Errorf("prompt states the rework round rule with no prior findings:\n%s", plain)
+	}
+}

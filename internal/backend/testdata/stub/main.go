@@ -57,6 +57,20 @@ func main() {
 		// resolved/unresolved pair so tests can assert the field arrives
 		// non-null without needing real classification logic here.
 		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"prior findings classified","findings":[],"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":["bbbbbbbbbbbb"],"regressed":[]}}`)
+	case "rework":
+		// A rework round's answer (om-b1h): one finding the earlier round
+		// also raised — same path and title, so om matches it to the prior
+		// finding regardless of the id the prior file carries — one new
+		// major, and one new minor, which om records as info rather than
+		// scoring. The classification is canned for the two ids the rework
+		// tests put in their --prior-findings file, one of which names no
+		// finding here at all: an unmatched prior finding is still classified,
+		// never dropped.
+		fmt.Println(`{"score":0.82,"verdict":"approve","summary":"rework round","findings":[` +
+			`{"severity":"minor","path":"greet.go","title":"wrong greeting","detail":"still not fixed"},` +
+			`{"severity":"major","path":"b.go","title":"new major","detail":"a real bug"},` +
+			`{"severity":"minor","path":"c.go","title":"new nit","detail":"a fresh nit"}` +
+			`],"prior_findings":{"resolved":["bbbbbbbbbbbb"],"unresolved":["aaaaaaaaaaaa"],"regressed":[]}}`)
 	case "fenced":
 		// A chat-tuned backend wrapping the verdict in a ```json fence
 		// (deepseek-v4-pro did this live, om-5rh). Must parse.
