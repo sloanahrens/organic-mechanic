@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -592,5 +593,190 @@ func TestBeadIsInertInValidation(t *testing.T) {
 	}
 	if r.Verdict != Approve || r.Score != 0.8 {
 		t.Errorf("verdict = %q, score = %v; the bead member changed the review", r.Verdict, r.Score)
+	}
+}
+
+// priorFor builds a prior finding the way a --prior-findings file carries
+// one: id, severity, path and title, with the id the caller names.
+func priorFor(id string, sev Severity, path, title string) PriorFinding {
+	return PriorFinding{ID: id, Severity: sev, Path: path, Title: title}
+}
+
+// TestApplyReworkRound is the table for the rework-round rule (om-b1h): a
+// finding the prior round did not raise is new to this round, and a new
+// finding that is not major or critical is recorded at severity info.
+//
+// Each row pins one arm of the rule, so the table doubles as a mutation
+// check: the arms are the "new" test, the id match, the path-and-title
+// fallback, the severity test, and the round-1 no-op. Dropping any one of
+// them fails the row named beside it — the fallback row and the id row fail
+// whichever single match arm is removed, the major row fails a rule that
+// downgrades every new finding, the matched rows fail one that downgrades
+// every finding, the info row fails one that rewrites severities wholesale,
+// and the round-1 row fails a missing guard.
+func TestApplyReworkRound(t *testing.T) {
+	// Prior findings as a rework round actually receives them: an id derived
+	// from a path and title om has already emitted, plus one whose finder
+	// was reworded, so the two match arms are both exercised.
+	greetID := findingID("greet.go", "wrong greeting")
+	prior := []PriorFinding{
+		priorFor(greetID, SeverityMinor, "greet.go", "wrong greeting"),
+		priorFor("bbbbbbbbbbbb", SeverityMinor, "gone.go", "no longer raised"),
+	}
+	// renamedID is a finding whose prior id matches while its path and title
+	// moved — the shape the id arm exists for.
+	const renamedID = "deadbeef1234"
+
+	cases := []struct {
+		name     string
+		prior    []PriorFinding
+		findings []Finding
+		want     []Severity
+		pinsArm  string
+	}{
+		{
+			name:  "a new minor finding is recorded as info",
+			prior: prior,
+			findings: []Finding{
+				{ID: findingID("c.go", "a fresh nit"), Severity: SeverityMinor, Path: "c.go", Title: "a fresh nit"},
+			},
+			want:    []Severity{SeverityInfo},
+			pinsArm: "the new-plus-minor rule itself",
+		},
+		{
+			name:  "a new major finding is scored as it always was",
+			prior: prior,
+			findings: []Finding{
+				{ID: findingID("b.go", "a real bug"), Severity: SeverityMajor, Path: "b.go", Title: "a real bug"},
+			},
+			want:    []Severity{SeverityMajor},
+			pinsArm: "the severity test — a rule that lowers every new finding fails here",
+		},
+		{
+			name:  "a new critical finding is scored as it always was",
+			prior: prior,
+			findings: []Finding{
+				{ID: findingID("b.go", "data loss"), Severity: SeverityCritical, Path: "b.go", Title: "data loss"},
+			},
+			want:    []Severity{SeverityCritical},
+			pinsArm: "the severity test, above major",
+		},
+		{
+			name:  "a new info finding is left as info",
+			prior: prior,
+			findings: []Finding{
+				{ID: findingID("d.go", "aside"), Severity: SeverityInfo, Path: "d.go", Title: "aside"},
+			},
+			want:    []Severity{SeverityInfo},
+			pinsArm: "the severity test — a rule that rewrote every finding's severity fails on the rows that keep one",
+		},
+		{
+			name:  "a prior finding matched by id keeps its severity",
+			prior: prior,
+			findings: []Finding{
+				{ID: greetID, Severity: SeverityMinor, Path: "greet.go", Title: "wrong greeting"},
+			},
+			want:    []Severity{SeverityMinor},
+			pinsArm: "the id match and the not-new test",
+		},
+		{
+			name: "a prior finding matched by path and title keeps its severity",
+			prior: []PriorFinding{
+				// A stale id: the finder reworded the title, so the id om
+				// derives now is not the one the prior file carries.
+				priorFor("cccccccccccc", SeverityMinor, "greet.go", "wrong greeting"),
+			},
+			findings: []Finding{
+				{ID: findingID("greet.go", "wrong greeting"), Severity: SeverityMinor, Path: "greet.go", Title: "wrong greeting"},
+			},
+			want:    []Severity{SeverityMinor},
+			pinsArm: "the path-and-title fallback — without it this row's minor reads as new and becomes info",
+		},
+		{
+			name: "an id match carries a finding whose path and title moved",
+			prior: []PriorFinding{
+				priorFor(renamedID, SeverityMinor, "greet.go", "wrong greeting"),
+			},
+			findings: []Finding{
+				{ID: renamedID, Severity: SeverityMinor, Path: "greeting/greet.go", Title: "Greet ignores empty names"},
+			},
+			want:    []Severity{SeverityMinor},
+			pinsArm: "the id match — with only the fallback arm this row's minor becomes info",
+		},
+		{
+			name:  "an unmatched prior finding is not new to the round",
+			prior: prior,
+			findings: []Finding{
+				// The second prior finding names no current finding: it was
+				// resolved (or is outstanding and unreported). Either way it
+				// is a prior finding, not a fresh one, and the current round
+				// is not charged twice for it.
+				{ID: findingID("gentle.go", "unrelated"), Severity: SeverityMinor, Path: "gentle.go", Title: "unrelated"},
+			},
+			want:    []Severity{SeverityInfo},
+			pinsArm: "that only the current finding's own match decides newness",
+		},
+		{
+			name:  "round 1, with no prior findings, is a no-op",
+			prior: nil,
+			findings: []Finding{
+				{ID: findingID("c.go", "a fresh nit"), Severity: SeverityMinor, Path: "c.go", Title: "a fresh nit"},
+				{ID: findingID("b.go", "a real bug"), Severity: SeverityMajor, Path: "b.go", Title: "a real bug"},
+			},
+			want:    []Severity{SeverityMinor, SeverityMajor},
+			pinsArm: "the empty-prior guard — every finding is new in round 1, so without it round 1 would report its minors as info",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Result{Score: 0.8, Verdict: Approve, Summary: "s", Findings: tc.findings}
+			r.ApplyReworkRound(tc.prior)
+			got := make([]Severity, len(r.Findings))
+			for i := range r.Findings {
+				got[i] = r.Findings[i].Severity
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("severities = %v, want %v (arm: %s)", got, tc.want, tc.pinsArm)
+			}
+		})
+	}
+}
+
+// TestApplyReworkRoundTouchesNothingElse pins what the rule does not do: the
+// score is the reviewer's number and om never recomputes it, the finding's
+// own fields are the reviewer's, and the prior_findings classification is
+// carried through untouched — a prior finding that matches no current
+// finding is still classified in exactly one bucket rather than dropped
+// (om-b1h).
+func TestApplyReworkRoundTouchesNothingElse(t *testing.T) {
+	doc := `{"score":0.82,"verdict":"approve","summary":"rework","findings":[` +
+		`{"severity":"minor","path":"greet.go","line":3,"title":"wrong greeting","detail":"still not fixed"},` +
+		`{"severity":"minor","path":"c.go","title":"a fresh nit","detail":"a fresh nit"}` +
+		`],"prior_findings":{"resolved":["bbbbbbbbbbbb"],"unresolved":["aaaaaaaaaaaa"],"regressed":[]}}`
+	r, err := ParseWithPriorFindings([]byte(doc), []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"})
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings: %v", err)
+	}
+	before := r.PriorFindings
+	kept := r.Findings[1]
+	r.ApplyReworkRound([]PriorFinding{
+		priorFor("aaaaaaaaaaaa", SeverityMinor, "greet.go", "wrong greeting"),
+		priorFor("bbbbbbbbbbbb", SeverityMinor, "gone.go", "no longer raised"),
+	})
+
+	if r.Score != 0.82 {
+		t.Errorf("Score = %v, want the reviewer's 0.82: the score is never recomputed here", r.Score)
+	}
+	if r.PriorFindings != before {
+		t.Errorf("PriorFindings = %+v, want the parsed summary untouched", r.PriorFindings)
+	}
+	if want := (PriorFindingsSummary{Resolved: []string{"bbbbbbbbbbbb"}, Unresolved: []string{"aaaaaaaaaaaa"}, Regressed: []string{}}); !reflect.DeepEqual(*r.PriorFindings, want) {
+		t.Errorf("PriorFindings = %+v, want %+v (both ids still classified)", *r.PriorFindings, want)
+	}
+	if got := r.Findings[1]; got.Severity != SeverityInfo || got.Path != kept.Path || got.Title != kept.Title || got.Detail != kept.Detail {
+		t.Errorf("findings[1] = %+v, want only the severity changed from %+v", got, kept)
+	}
+	if got := r.Findings[0].Severity; got != SeverityMinor {
+		t.Errorf("findings[0] severity = %q, want the prior finding's minor kept", got)
 	}
 }

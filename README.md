@@ -215,3 +215,24 @@ criteria. Text between 8 KiB and 64 KiB is truncated to 8 KiB at a UTF-8 boundar
 a `[criteria truncated at 8192 bytes]` line marking the cut. The flag changes the prompt
 and nothing else: score, threshold and verdict are unaffected, and with no flag the
 assembled prompt is byte-identical to today's.
+
+**Rework rounds (`--prior-findings`).** A caller that carries the previous round's
+findings forward — `om review … --prior-findings prior.json`, from a rejected head as
+well as from an approved one — gets a *rework round*, round 2 or later of the same work.
+The reviewer is asked to classify each carried-over finding as resolved, unresolved or
+regressed (required and complete once the file names one: an unclassified id is malformed
+output, exit 2), and the round is scored on what is still open: the prior findings left
+unresolved or regressed, plus any new major or critical finding. A finding the earlier
+round did not raise is new to this round, and a new finding that is not major or critical
+is reported at severity `info` — listed for the author, never counted against the score.
+A prior finding counts whatever its severity, so an unfixed minor still costs; the round
+converges when its outstanding majors are fixed, not when its list of fresh observations
+is empty.
+
+om matches a finding to a carried-over one by the id it derives, with a path-and-title
+fallback, so a finding whose title was reworded is still recognized as the same finding
+rather than re-charged as new. The score stays the reviewer's own number: om states the
+round's scoring rule in the prompt and records the severity that rule implies, and never
+recomputes the score. A file naming no findings (an empty array, or the flag unused) is
+round 1, where every finding is new by construction and nothing is rewritten — the prompt
+and the verdict for round 1 are byte-identical to before.

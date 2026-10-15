@@ -338,6 +338,76 @@ func Parse(data []byte) (*Result, error) {
 	return &r, nil
 }
 
+// ApplyReworkRound applies om's rework-round rule to r: a finding the prior
+// round did not raise is new to this round, and a new finding that is not
+// major or critical is reported at severity info — listed for the author,
+// never scored. Call it when the review was handed at least one prior
+// finding (round 2 of the same work, whether the previous round rejected the
+// head or approved it); an empty prior list is round 1, where every finding
+// is new by construction and the rule does not exist, so it is a no-op.
+//
+// Why the rule exists. In om's own stored verdicts the majors decide the
+// verdict and each minor costs about 0.02, while a re-review of a diff that
+// is already free of majors raises a fresh batch of about five minors every
+// round (gt-hcbft 6, 6, 3; gt-icmdq 6, 6, 5; gt-t9w60 6, 6): a rework round
+// that scores them sits at 0.76-0.78 against a 0.8 bar round after round,
+// monotone but slow enough that the three-attempt cap escalates work that is
+// in fact converging (om-b1h). So a rework round is scored on what is still
+// open: the prior findings left unresolved or regressed, plus any new major
+// or critical finding. A prior finding stays scored whatever its severity —
+// an unfixed minor is outstanding work, not a fresh observation.
+//
+// The score itself is never recomputed here: it is the reviewer's number,
+// and om only tells the reviewer (in the prompt) what a rework round weighs.
+// What om owns, and what this applies, is the severity the verdict reports:
+// a reviewer that scores by the rule but still writes the new minor as
+// "minor" would otherwise emit a document whose findings contradict its
+// score. Nothing else about the finding changes — the detail, the path and
+// the line are the reviewer's own — and the prior_findings classification is
+// untouched, so every id from the input is still reported in exactly one
+// bucket (ParseWithPriorFindings enforces that; nothing is dropped here).
+func (r *Result) ApplyReworkRound(prior []PriorFinding) {
+	if len(prior) == 0 {
+		return
+	}
+	for i := range r.Findings {
+		if matchesPriorFinding(r.Findings[i], prior) {
+			continue
+		}
+		if r.Findings[i].Severity == SeverityMinor {
+			r.Findings[i].Severity = SeverityInfo
+		}
+	}
+}
+
+// matchesPriorFinding reports whether f is one of the prior findings: either
+// the id om derives for a finding (findingID, the fingerprint a resubmit
+// names it by) or, failing that, the path and title that id is derived from.
+//
+// The fallback is what carries a finding across an id change. The id a
+// verdict emits is derived, not carried: a prior finding whose title was
+// reworded, or the second of two findings that shared a path and title in
+// the earlier round (whose id took a "-2" suffix), would match no id at all,
+// and reading that as "new" would let a rework round quietly re-score a
+// finding it has already charged the author for. Matching on the id first
+// keeps a finding's identity when the path or title moved under it.
+//
+// Only a finding that matches nothing here is new; a prior finding that
+// matches no current finding is not this function's business — it is
+// classified resolved, unresolved or regressed by the reviewer, and the
+// completeness check requires it to appear in one of those buckets.
+func matchesPriorFinding(f Finding, prior []PriorFinding) bool {
+	for _, p := range prior {
+		if f.ID != "" && p.ID != "" && f.ID == p.ID {
+			return true
+		}
+		if f.Path == p.Path && f.Title == p.Title {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseWithPriorFindings behaves like Parse but additionally requires
 // PriorFindings to be present and complete: every id in priorIDs must be
 // classified into exactly one of resolved/unresolved/regressed, and no

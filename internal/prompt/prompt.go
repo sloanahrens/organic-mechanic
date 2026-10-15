@@ -24,9 +24,13 @@ type Input struct {
 	Diff    *gitdiff.Result
 
 	// PriorFindings, when non-empty, asks the reviewer to classify each
-	// entry as resolved, unresolved, or regressed. PriorHead, when set,
-	// names the sha of the last approved review so the reviewer looks at
-	// what changed since then first.
+	// entry as resolved, unresolved, or regressed. It also makes this a
+	// rework round — round 2 or later of the same work — so the section
+	// states the round's scoring rule: a finding new to this round that is
+	// not major or critical is recorded as info and does not lower the score
+	// (om-b1h; the rule itself is applied in verdict.ApplyReworkRound).
+	// PriorHead, when set, names the sha of the last approved review so the
+	// reviewer looks at what changed since then first.
 	PriorFindings []verdict.PriorFinding
 	PriorHead     string
 
@@ -126,6 +130,23 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("\nAdd a \"prior_findings\" object to your JSON response classifying every id\n")
 		b.WriteString("above into one of three arrays:\n\n")
 		b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}` + "\n")
+
+		// Round 2 and later is scored on what is still open, not on what a
+		// fresh pass notices: see verdict.ApplyReworkRound for the rule and
+		// om-b1h for the measurements behind it. om cannot recompute the
+		// reviewer's score, so the rule reaches the number only by being
+		// stated here; what om does enforce mechanically is the severity a
+		// new minor is reported at.
+		b.WriteString("\nThis is a rework round, and it is scored on what is still open: the\n")
+		b.WriteString("prior findings you leave unresolved or regressed, plus any major or\n")
+		b.WriteString("critical finding you raise now. A prior finding counts whatever its\n")
+		b.WriteString("severity; a finding you raise now that is not major or critical is new\n")
+		b.WriteString("to this round, and is recorded at severity \"info\" — listed for the\n")
+		b.WriteString("author, never counted against the score. Report such a finding anyway,\n")
+		b.WriteString("at the severity you judge it to have: it is worth the author's\n")
+		b.WriteString("attention, it is just not what this round is grading. The change\n")
+		b.WriteString("converges when its outstanding majors are fixed, not when its list of\n")
+		b.WriteString("minor observations is empty.\n")
 	}
 
 	b.WriteString("\n# Changed files\n\n")

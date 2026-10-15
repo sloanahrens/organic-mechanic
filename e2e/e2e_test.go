@@ -622,6 +622,112 @@ func TestPriorFindingsEntryValidation(t *testing.T) {
 	}
 }
 
+// reworkPriorFindings is the --prior-findings file the rework round tests
+// hand om: one finding the stub's "rework" answer raises again (matched by
+// path and title, since the id carried here is not the one om derives) and
+// one that names nothing in that answer at all.
+const reworkPriorFindings = `[` +
+	`{"id":"aaaaaaaaaaaa","severity":"minor","path":"greet.go","title":"wrong greeting","attempt":1},` +
+	`{"id":"bbbbbbbbbbbb","severity":"minor","path":"gone.go","title":"no longer raised","attempt":1}` +
+	`]`
+
+// writePriorFindings stages the rework round's carried-over findings and
+// returns the file's path.
+func writePriorFindings(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "prior.json")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// findingByTitle indexes a verdict's findings by title, so an assertion about
+// one finding does not depend on the order the backend wrote them in.
+func findingByTitle(t *testing.T, v *verdict.Result) map[string]verdict.Finding {
+	t.Helper()
+	byTitle := make(map[string]verdict.Finding, len(v.Findings))
+	for _, f := range v.Findings {
+		byTitle[f.Title] = f
+	}
+	return byTitle
+}
+
+// TestReworkRoundReportsNewMinorsAsInfo is the round-2 contract end to end
+// (om-b1h): with --prior-findings from a rejected head, a finding the earlier
+// round did not raise is new to this round, and a new minor is reported as
+// info rather than scored — while a new major keeps its severity, a prior
+// finding still raised keeps the severity it is charged at, and the
+// classification of every carried-over id survives. The stub's "rework"
+// answer raises all three shapes in one document, so this pins the rule
+// against a real om binary rather than against the rule's own unit table.
+func TestReworkRoundReportsNewMinorsAsInfo(t *testing.T) {
+	dir := initRepo(t, "rework", nil)
+	findingsPath := writePriorFindings(t, reworkPriorFindings)
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	v := parseVerdict(t, res.stdout)
+	byTitle := findingByTitle(t, v)
+
+	if got := byTitle["new nit"].Severity; got != verdict.SeverityInfo {
+		t.Errorf("a new minor finding is reported as %q, want %q — a rework round lists it, never scores it", got, verdict.SeverityInfo)
+	}
+	if got := byTitle["new major"].Severity; got != verdict.SeverityMajor {
+		t.Errorf("a new major finding is reported as %q, want %q — a new major is still scored", got, verdict.SeverityMajor)
+	}
+	if got := byTitle["wrong greeting"].Severity; got != verdict.SeverityMinor {
+		t.Errorf("a prior finding still raised is reported as %q, want %q — an unfixed minor is outstanding work", got, verdict.SeverityMinor)
+	}
+	// The reviewer's score is its own number: om records the severity the
+	// round's rule implies rather than recomputing what the round is worth.
+	if v.Score != 0.82 {
+		t.Errorf("score = %v, want the backend's 0.82 passed through", v.Score)
+	}
+	if v.PriorFindings == nil || len(v.PriorFindings.Unresolved) != 1 || v.PriorFindings.Unresolved[0] != "aaaaaaaaaaaa" {
+		t.Errorf("PriorFindings = %+v, want aaaaaaaaaaaa unresolved", v.PriorFindings)
+	}
+	if v.PriorFindings == nil || len(v.PriorFindings.Resolved) != 1 || v.PriorFindings.Resolved[0] != "bbbbbbbbbbbb" {
+		t.Errorf("PriorFindings = %+v, want bbbbbbbbbbbb resolved — a carried-over id that matches no finding is still classified", v.PriorFindings)
+	}
+	if !strings.Contains(res.stderr, `[info] c.go — new nit`) {
+		t.Errorf("human-readable output should report the new minor as info, got:\n%s", res.stderr)
+	}
+}
+
+// TestPriorFindingsDocumentedInHelp: gastown feature-detects flags from om's
+// help text, so a caller that can pass a rejected round's findings is one
+// that can see in the usage that it may. The rework round's consequence for
+// the score is the part worth naming there: a caller reading only the flag's
+// one-line description otherwise learns that findings are carried over and
+// nothing about what carrying them does.
+func TestPriorFindingsDocumentedInHelp(t *testing.T) {
+	res := runOM(t, t.TempDir(), "", "review", "--help")
+	for _, want := range []string{"--prior-findings <file>", "rework round", "info"} {
+		if !strings.Contains(res.stderr, want) {
+			t.Errorf("usage does not mention %q:\n%s", want, res.stderr)
+		}
+	}
+}
+
+// TestRoundOneKeepsNewMinors is the other side of the rule: the same answer
+// with no --prior-findings is round 1, where nothing is new *relative to an
+// earlier round* and every finding keeps the severity it was given. The
+// rework rule is keyed on prior findings being carried in, not on the
+// backend's output, which carries a prior_findings object either way.
+func TestRoundOneKeepsNewMinors(t *testing.T) {
+	dir := initRepo(t, "rework", nil)
+	res := runOM(t, dir, "", "review", "--branch", "feature")
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	}
+	v := parseVerdict(t, res.stdout)
+	if got := findingByTitle(t, v)["new nit"].Severity; got != verdict.SeverityMinor {
+		t.Errorf("round 1 reports its minor as %q, want %q — round 1 behaves exactly as it did before", got, verdict.SeverityMinor)
+	}
+}
+
 // TestDepthFlag: a valid depth is accepted; an invalid one is an
 // execution error before any backend runs.
 func TestDepthFlag(t *testing.T) {

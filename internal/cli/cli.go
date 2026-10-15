@@ -74,7 +74,11 @@ Review options:
   --out <file>        write the JSON verdict to a file instead of stdout
   --prior-findings <file>
                       JSON array of prior findings to classify as
-                      resolved, unresolved, or regressed
+                      resolved, unresolved, or regressed; naming at
+                      least one makes this a rework round, which is
+                      scored on unresolved, regressed and new
+                      major/critical findings only — a new minor
+                      finding is reported as info
   --prior-head <sha>  sha of the last approved review; only valid with
                       --prior-findings
   --bead <id>         work item this review belongs to; named in the review
@@ -342,6 +346,18 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The threshold is om's contract, not the backend's opinion: the final
 	// verdict is always derived from score and configured threshold.
 	res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
+
+	// With prior findings this is a rework round, and a finding new to it
+	// that is not major or critical is reported as info rather than scored —
+	// the difference between a review that converges and one that reopens on
+	// each round's fresh minors (om-b1h). The score is left exactly as the
+	// reviewer gave it: what om can enforce here is the severity its verdict
+	// reports, and the round's scoring rule reaches the reviewer as prompt
+	// text. A file naming no prior findings is round 1, and this does
+	// nothing.
+	if len(priorFindings) > 0 {
+		res.ApplyReworkRound(priorFindings)
+	}
 
 	// The bead is the caller's, never the reviewer's: Parse is not strict, so
 	// a backend that emits its own "bead" lands in this field, and assigning
