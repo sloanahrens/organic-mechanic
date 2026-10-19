@@ -41,7 +41,8 @@ The contract:
    in `.om.json`) directly, without a shell.
 2. **Input** — the fully assembled review prompt is written to the backend's **stdin**
    (depth instructions, rubric, repository context, the bead named by `--bead`, the
-   author's criteria from `--criteria-file`, changed files, unified diff, and the
+   author's criteria from `--criteria-file`, changed files, the commit messages of a
+   ref range, unified diff, and the
    response format).
 3. **Output** — the backend must write **exactly one JSON verdict document to stdout**
    and nothing else (no prose, no code fences):
@@ -177,6 +178,7 @@ file (bad JSON, unknown fields, invalid values) is an error.
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |
 | `context` | Free-prose repo context, inline, injected into the review prompt as its own section | empty (section omitted) |
 | `context_file` | Same, as a path to a file (e.g. `docs/REVIEW-CONTEXT.md`), always resolved relative to the repo root | empty (section omitted) |
+| `commit_log_max_bytes` | Positive byte budget for the "Commit messages" section described below | `8192` |
 | `history_man` | **Operator config only** (ignored, with a warning, in `.om.json`: it names a program om runs). `{"binary": "hm", "timeout": 30, "max_chars": 12000}`; any field may be left out. Enables the "Related history" section below | absent (off) |
 
 `context` and `context_file` are two forms of the same setting — set at most one per
@@ -215,6 +217,19 @@ criteria. Text between 8 KiB and 64 KiB is truncated to 8 KiB at a UTF-8 boundar
 a `[criteria truncated at 8192 bytes]` line marking the cut. The flag changes the prompt
 and nothing else: score, threshold and verdict are unaffected, and with no flag the
 assembled prompt is byte-identical to today's.
+
+**Commit messages.** A review of a ref range (`--base`/`--head`, or `--branch`) lists
+the commits in `base..head`, oldest first, as a "Commit messages" section: each commit's
+short sha and subject, with its body indented beneath. The reviewer is told that an
+explanation given there satisfies a rubric item that asks for a change to be explained
+(a `go.mod` bump, a deleted file) when it matches the diff, so a commit body can answer
+what a rubric would otherwise flag on every rework round. The section is fenced by
+`~~~~` lines and sits inside the trust boundary, since commit text is agent-written.
+`commit_log_max_bytes` caps it (a soft cap: a note line may follow): a longer range keeps
+the newest commits whole and says how many earlier ones it left out, and a single commit
+over the cap is cut at a UTF-8 boundary with a note. A diff read from `--stdin` has no
+commits, so it gets no section and its prompt is byte-identical to before. The section
+changes the prompt only; score, threshold and verdict are unaffected.
 
 **Rework rounds (`--prior-findings`).** A caller that carries the previous round's
 findings forward — `om review … --prior-findings prior.json`, from a rejected head as

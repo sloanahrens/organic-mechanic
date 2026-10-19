@@ -36,6 +36,10 @@ const RepoFileName = ".om.json"
 // enough that a hung reviewer cannot stall a merge gate indefinitely.
 const DefaultTimeoutSeconds = 300
 
+// DefaultCommitLogMaxBytes bounds the "Commit messages" section of the
+// review prompt when no config says otherwise (om-t2t).
+const DefaultCommitLogMaxBytes = 8 * 1024
+
 // Depth selects how much effort a review spends.
 type Depth string
 
@@ -114,6 +118,10 @@ type Config struct {
 	// both. Empty means the section is omitted, the unchanged default
 	// behavior.
 	Context string
+	// CommitLogMaxBytes caps the rendered commit messages of the reviewed
+	// range in the prompt (file key "commit_log_max_bytes"). A range whose
+	// messages exceed it keeps the newest commits whole and says so.
+	CommitLogMaxBytes int
 
 	// contextFile and contextFileSrc track a still-unresolved context_file
 	// setting from the highest-precedence source merged so far. Resolution
@@ -209,6 +217,8 @@ func Default() *Config {
 		},
 		Depth:          DepthStandard,
 		TimeoutSeconds: DefaultTimeoutSeconds,
+
+		CommitLogMaxBytes: DefaultCommitLogMaxBytes,
 	}
 }
 
@@ -338,6 +348,8 @@ type fileConfig struct {
 	Context     *string         `json:"context"`
 	ContextFile *string         `json:"context_file"`
 	HistoryMan  *historyManFile `json:"history_man"`
+
+	CommitLogMaxBytes *int `json:"commit_log_max_bytes"`
 }
 
 // Load resolves configuration for the repo rooted at repoRoot, applying
@@ -489,6 +501,9 @@ func mergeFile(cfg *Config, path string, allowBackend bool) error {
 	if fc.Timeout != nil {
 		cfg.TimeoutSeconds = *fc.Timeout
 	}
+	if fc.CommitLogMaxBytes != nil {
+		cfg.CommitLogMaxBytes = *fc.CommitLogMaxBytes
+	}
 	if fc.Context != nil && fc.ContextFile != nil {
 		return &FileError{fmt.Errorf("config: %s: cannot set both context and context_file", path)}
 	}
@@ -600,6 +615,9 @@ func (c *Config) validate(ov Overrides) error {
 			return &FileError{err}
 		}
 		return err
+	}
+	if c.CommitLogMaxBytes <= 0 {
+		return &FileError{fmt.Errorf("config: commit_log_max_bytes %d must be a positive number of bytes", c.CommitLogMaxBytes)}
 	}
 	hasFailOpenBranch := false
 	hasAlarmingBranch := false

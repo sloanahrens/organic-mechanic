@@ -339,3 +339,89 @@ func TestFromRefsBinaryFile(t *testing.T) {
 		t.Errorf("Files = %v, want [blob.bin]", res.Files)
 	}
 }
+
+func TestFromRefsCommitsOldestFirstWithBodies(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "a.txt", "one\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "add a", "-m", "First paragraph.\n\nSecond paragraph (om-t2t).")
+	writeFile(t, dir, "b.txt", "two\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "add b")
+
+	res, err := FromRefs(dir, "HEAD~2", "HEAD")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	if len(res.Commits) != 2 {
+		t.Fatalf("Commits = %+v, want 2", res.Commits)
+	}
+	first, second := res.Commits[0], res.Commits[1]
+	if first.Subject != "add a" || first.Body != "First paragraph.\n\nSecond paragraph (om-t2t)." {
+		t.Errorf("first commit = %+v", first)
+	}
+	if second.Subject != "add b" || second.Body != "" {
+		t.Errorf("second commit = %+v, want subject only", second)
+	}
+	if first.SHA == "" || first.SHA == second.SHA {
+		t.Errorf("shas = %q, %q; want distinct and non-empty", first.SHA, second.SHA)
+	}
+}
+
+func TestFromBranchCommitsStopAtMergeBase(t *testing.T) {
+	dir := initRepo(t)
+	git(t, dir, "checkout", "-b", "feature")
+	writeFile(t, dir, "a.txt", "one\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "feature work", "-m", "why")
+	git(t, dir, "checkout", "main")
+	writeFile(t, dir, "m.txt", "main\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "main moved on")
+
+	res, err := FromBranch(dir, "feature")
+	if err != nil {
+		t.Fatalf("FromBranch: %v", err)
+	}
+	if len(res.Commits) != 1 || res.Commits[0].Subject != "feature work" || res.Commits[0].Body != "why" {
+		t.Errorf("Commits = %+v, want only the branch's own commit", res.Commits)
+	}
+}
+
+func TestFromRefsEmptyRangeHasNoCommits(t *testing.T) {
+	dir := initRepo(t)
+	res, err := FromRefs(dir, "HEAD", "HEAD")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	if len(res.Commits) != 0 {
+		t.Errorf("Commits = %+v, want none", res.Commits)
+	}
+}
+
+func TestFromReaderHasNoCommits(t *testing.T) {
+	res, err := FromReader(strings.NewReader("diff --git a/x b/x\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Commits != nil {
+		t.Errorf("Commits = %+v, want nil: a stream carries no history", res.Commits)
+	}
+}
+
+// parseLog is the fake-git seam: it takes git's output as a string, so the
+// record framing is tested without running git.
+func TestParseLog(t *testing.T) {
+	out := "aaa1111\x1fadd x\x1fbody line\n\nmore\n\x1e\nbbb2222\x1fno body\x1f\x1e\n"
+	got := parseLog(out)
+	want := []Commit{
+		{SHA: "aaa1111", Subject: "add x", Body: "body line\n\nmore"},
+		{SHA: "bbb2222", Subject: "no body"},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("parseLog = %+v, want %+v", got, want)
+	}
+	if got := parseLog(""); len(got) != 0 {
+		t.Errorf("parseLog(\"\") = %+v, want none", got)
+	}
+}
