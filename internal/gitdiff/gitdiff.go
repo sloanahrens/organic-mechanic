@@ -17,6 +17,20 @@ import (
 type Result struct {
 	Text  string   // unified diff text
 	Files []string // changed file paths (new path for renames)
+
+	// Commits lists the commits in base..head, oldest first. Only a result
+	// extracted from a ref range has them; a diff read from a stream has no
+	// history behind it, so the prompt omits the commit-message section
+	// (om-t2t).
+	Commits []Commit
+}
+
+// Commit is one commit of the reviewed range: what its author wrote to
+// explain it.
+type Commit struct {
+	SHA     string // abbreviated sha
+	Subject string
+	Body    string // message after the subject line, trimmed; may be empty
 }
 
 // runGit executes git in dir with deterministic diff settings and returns
@@ -59,7 +73,51 @@ func extract(dir, base, head string) (*Result, error) {
 			files = append(files, f)
 		}
 	}
-	return &Result{Text: text, Files: files}, nil
+	commits, err := commitLog(dir, base, head)
+	if err != nil {
+		return nil, err
+	}
+	return &Result{Text: text, Files: files, Commits: commits}, nil
+}
+
+// Field and record separators for the git log format below. Control
+// characters, because no commit message carries them in practice and a
+// printable delimiter could be typed into one.
+const (
+	logFieldSep  = "\x1f"
+	logRecordSep = "\x1e"
+)
+
+// commitLog lists the commits in base..head, oldest first.
+func commitLog(dir, base, head string) ([]Commit, error) {
+	out, err := runGit(dir, "log", "--reverse", "--no-color",
+		"--format=%h%x1f%s%x1f%b%x1e", base+".."+head, "--")
+	if err != nil {
+		return nil, err
+	}
+	return parseLog(out), nil
+}
+
+// parseLog splits commitLog's output into commits. A record is
+// "sha<US>subject<US>body<RS>"; git adds a newline between records, which
+// the trims below absorb.
+func parseLog(out string) []Commit {
+	var commits []Commit
+	for rec := range strings.SplitSeq(out, logRecordSep) {
+		if strings.TrimSpace(rec) == "" {
+			continue
+		}
+		fields := strings.SplitN(rec, logFieldSep, 3)
+		c := Commit{SHA: strings.TrimSpace(fields[0])}
+		if len(fields) > 1 {
+			c.Subject = strings.TrimSpace(fields[1])
+		}
+		if len(fields) > 2 {
+			c.Body = strings.TrimSpace(fields[2])
+		}
+		commits = append(commits, c)
+	}
+	return commits
 }
 
 // FromRefs extracts the diff between two explicit revisions.

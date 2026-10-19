@@ -326,6 +326,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		History:       history,
 		Criteria:      criteria,
 		Bead:          *bead,
+
+		CommitLogMaxBytes: cfg.CommitLogMaxBytes,
 	})
 	if err != nil {
 		return fail(stderr, err)

@@ -1076,3 +1076,29 @@ func TestHistoryManRejectsNonPositiveLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestCommitLogMaxBytes(t *testing.T) {
+	userDir := t.TempDir()
+	repoRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", userDir)
+
+	got, err := Load(repoRoot, Overrides{})
+	if err != nil || got.CommitLogMaxBytes != 8192 {
+		t.Fatalf("default: CommitLogMaxBytes = %v, err %v; want 8192", got, err)
+	}
+
+	writeFile(t, filepath.Join(repoRoot, RepoFileName), `{"commit_log_max_bytes": 2048}`)
+	got, err = Load(repoRoot, Overrides{})
+	if err != nil || got.CommitLogMaxBytes != 2048 {
+		t.Fatalf("repo file: CommitLogMaxBytes = %v, err %v; want 2048", got, err)
+	}
+
+	for _, bad := range []string{`{"commit_log_max_bytes": 0}`, `{"commit_log_max_bytes": -1}`} {
+		writeFile(t, filepath.Join(repoRoot, RepoFileName), bad)
+		_, err = Load(repoRoot, Overrides{})
+		var fileErr *FileError
+		if !errors.As(err, &fileErr) || !strings.Contains(err.Error(), "commit_log_max_bytes") {
+			t.Errorf("%s: err = %v, want a FileError naming commit_log_max_bytes", bad, err)
+		}
+	}
+}
