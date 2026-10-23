@@ -143,6 +143,21 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   8 KiB at a UTF-8 boundary with a visible marker line. Both constants are named in one place
   (internal/cli). The flag touches the prompt only: score, threshold and verdict derivation
   never see it, and with no flag the prompt is byte-identical to today's.
+- **Recorded decisions (`--context-file <path>`)**: the caller can hand the reviewer the
+  decisions and accepted risks the work's owner has already recorded, so a design decision a
+  human made stops coming back as an unresolved finding round after round (dv-honu.7 was
+  rejected three times for a mounted cloud key its approved design accepted). om reads the
+  file and adds a "Decisions and accepted risks" section inside the trust boundary, fenced by
+  `~~~~` lines with fence-breaking runs neutralized, and tells the reviewer that a finding
+  which only restates one of them is reported at severity `info` with a detail beginning
+  `accepted: <short quote>` — never major, critical or minor — while a finding about anything
+  the record does not cover keeps its severity. The flag copies `--criteria-file` end to end:
+  caller-relative path, the same 64 KiB hard limit and 8 KiB truncation at a UTF-8 boundary
+  with a visible marker, and the same fail-closed "config error" naming the flag on any read
+  problem. It feeds the prompt only: score, threshold, verdict derivation and the
+  `--prior-findings` handling never see it, and with no flag the prompt is byte-identical to
+  today's. `om version` is stamped from the source commit at build time, so this lands with
+  no separate version number to bump.
 - **Rubric/config**: per-repo config file at the repo root, user-level fallback. Carries
   rubric (review criteria and their weight), threshold, depth default, timeout. The
   backend command is operator configuration — user file or `--backend` only — because

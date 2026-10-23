@@ -41,8 +41,9 @@ The contract:
    in `.om.json`) directly, without a shell.
 2. **Input** — the fully assembled review prompt is written to the backend's **stdin**
    (depth instructions, rubric, repository context, the bead named by `--bead`, the
-   author's criteria from `--criteria-file`, changed files, the commit messages of a
-   ref range, unified diff, and the
+   author's criteria from `--criteria-file`, the recorded decisions and accepted risks
+   from `--context-file`, changed files, the commit messages of a ref range, unified
+   diff, and the
    response format).
 3. **Output** — the backend must write **exactly one JSON verdict document to stdout**
    and nothing else (no prose, no code fences):
@@ -217,6 +218,26 @@ criteria. Text between 8 KiB and 64 KiB is truncated to 8 KiB at a UTF-8 boundar
 a `[criteria truncated at 8192 bytes]` line marking the cut. The flag changes the prompt
 and nothing else: score, threshold and verdict are unaffected, and with no flag the
 assembled prompt is byte-identical to today's.
+
+**Recorded decisions and accepted risks (`--context-file <path>`).** A caller can tell the
+reviewer what the work's owner has already decided and which risks they have accepted:
+`om review … --context-file context.md` reads that file and adds a "Decisions and accepted
+risks" section inside the trust boundary, fenced by `~~~~` lines with fence-breaking text
+neutralized like the criteria. The reviewer is told these are recorded decisions: a finding
+that only restates one of them is reported at severity `info` with a detail beginning
+`accepted: <short quote of the recorded wording>`, never as major, critical or minor, and a
+finding about anything the record does not cover keeps the severity the reviewer judges.
+That is what stops a design decision a human already accepted — the dv-honu.7 case: a
+production key mounted into a container whose only program is the pinned app — from coming
+back as an unresolved finding round after round.
+
+The flag is the criteria file's twin: the same caller-relative path (resolved against om's
+working directory, not `-C`), the same fail-closed read (missing, an explicitly empty value,
+unreadable, a directory, empty or whitespace-only, or over 64 KiB is a "config error" naming
+the flag, before any git or backend work), and the same 8 KiB truncation at a UTF-8 boundary
+with a `[context truncated at 8192 bytes]` line marking the cut. It changes the prompt and
+nothing else: score, threshold, verdict derivation and the `--prior-findings` handling never
+see it, and with no flag the assembled prompt is byte-identical to today's.
 
 **Commit messages.** A review of a ref range (`--base`/`--head`, or `--branch`) lists
 the commits in `base..head`, oldest first, as a "Commit messages" section: each commit's

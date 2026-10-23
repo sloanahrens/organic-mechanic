@@ -36,20 +36,29 @@ const (
 	ExitError          = 2
 )
 
-// The --criteria-file size caps, named together because the truncation
-// threshold only means anything against the hard limit: text is cut at the
-// first, and a file over the second is refused outright. 64 KiB is the point
-// where a caller is handing over a document rather than the acceptance lines
-// for one change; the prompt carries what fits and says so.
+// The size caps shared by the caller-supplied text files (--criteria-file and
+// --context-file), named together because the truncation threshold only means
+// anything against the hard limit: text is cut at the first, and a file over
+// the second is refused outright. 64 KiB is the point where a caller is
+// handing over a document rather than the acceptance lines for one change;
+// the prompt carries what fits and says so.
 const (
 	criteriaTruncateBytes = 8 << 10
 	criteriaMaxBytes      = 64 << 10
 )
 
-// criteriaTruncatedMarker is the line left in place of the text cut at
-// criteriaTruncateBytes, so the reviewer can see the criteria it reads are
-// partial rather than trusting a silently shortened file as the whole of it.
-var criteriaTruncatedMarker = fmt.Sprintf("[criteria truncated at %d bytes]", criteriaTruncateBytes)
+// The truncation markers are the lines left in place of the text cut at
+// criteriaTruncateBytes, so the reviewer can see the text it reads is partial
+// rather than trusting a silently shortened file as the whole of it. Each
+// names its own input, so a prompt carrying both tells which was cut.
+var (
+	criteriaTruncatedMarker = truncatedMarker("criteria")
+	contextTruncatedMarker  = truncatedMarker("context")
+)
+
+func truncatedMarker(name string) string {
+	return fmt.Sprintf("[%s truncated at %d bytes]", name, criteriaTruncateBytes)
+}
 
 const usage = `om — editorial reviewer
 
@@ -88,6 +97,11 @@ Review options:
                       file of acceptance criteria the change's author wrote;
                       given to the reviewer as untrusted text, truncated past
                       8 KiB, and refused over 64 KiB
+  --context-file <path>
+                      file of decisions and accepted risks recorded by the
+                      work's owner; a finding that only restates one of them
+                      is reported as info. Given to the reviewer as untrusted
+                      text, truncated past 8 KiB, and refused over 64 KiB
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -134,6 +148,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	priorHead := fs.String("prior-head", "", "sha of the last approved review")
 	bead := fs.String("bead", "", "work item this review belongs to")
 	criteriaFile := fs.String("criteria-file", "", "file of acceptance criteria the change's author wrote")
+	contextFile := fs.String("context-file", "", "file of decisions and accepted risks recorded by the work's owner")
 	if err := fs.Parse(args); err != nil {
 		return failUsage(stderr, err.Error())
 	}
@@ -152,11 +167,11 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// with --branch or --stdin would be silently ignored — reject it. --bead
 	// is read the same way, for the same reason: an empty value means one
 	// thing when the flag was given (a bad id) and another when it was not
-	// (no id at all). --criteria-file too: a caller that passed an empty path
-	// — an unset shell variable, the shape this arrives in when a gate wires
-	// it from its own bookkeeping — must be told, not quietly reviewed
-	// without the criteria it asked to have weighed.
-	headSet, beadSet, criteriaSet := false, false, false
+	// (no id at all). --criteria-file and --context-file too: a caller that
+	// passed an empty path — an unset shell variable, the shape this arrives
+	// in when a gate wires it from its own bookkeeping — must be told, not
+	// quietly reviewed without the text it asked to have weighed.
+	headSet, beadSet, criteriaSet, contextSet := false, false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "head":
@@ -165,6 +180,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			beadSet = true
 		case "criteria-file":
 			criteriaSet = true
+		case "context-file":
+			contextSet = true
 		}
 	})
 	if headSet && *base == "" {
@@ -194,6 +211,18 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return failConfig(stderr, err)
 		}
 		criteria = text
+	}
+	// The recorded decisions and accepted risks are read on the same path and
+	// for the same reason: a caller that wired --context-file asked for the
+	// reviewer to weigh it, so a broken path is a broken invocation, not a
+	// review that quietly skipped the record.
+	var decisions string
+	if contextSet {
+		text, err := readContextFile(*contextFile)
+		if err != nil {
+			return failConfig(stderr, err)
+		}
+		decisions = text
 	}
 
 	var priorFindings []verdict.PriorFinding
@@ -325,6 +354,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		PriorHead:     *priorHead,
 		History:       history,
 		Criteria:      criteria,
+		Decisions:     decisions,
 		Bead:          *bead,
 
 		CommitLogMaxBytes: cfg.CommitLogMaxBytes,
@@ -435,31 +465,46 @@ func validateBead(s string) error {
 }
 
 // readCriteriaFile reads the --criteria-file path into the text the prompt
-// carries as the author's acceptance criteria. The path is resolved against
-// om's own working directory, like --prior-findings and unlike -C: the file
-// belongs to whoever invoked om, not to the checkout under review.
+// carries as the author's acceptance criteria. See readInputFile.
+func readCriteriaFile(path string) (string, error) {
+	return readInputFile("--criteria-file", criteriaTruncatedMarker, path)
+}
+
+// readContextFile reads the --context-file path into the text the prompt
+// carries as the decisions and accepted risks recorded by the work's owner.
+// It is read, capped and fenced exactly like --criteria-file: the two are the
+// same kind of input, and a second set of caps would be a second rule to keep
+// in step.
+func readContextFile(path string) (string, error) {
+	return readInputFile("--context-file", contextTruncatedMarker, path)
+}
+
+// readInputFile reads a caller-supplied text file into the text the prompt
+// carries. The path is resolved against om's own working directory, like
+// --prior-findings and unlike -C: the file belongs to whoever invoked om, not
+// to the checkout under review.
 //
 // Every problem is an error for failConfig rather than a review that goes
-// ahead without the criteria: the file is caller-supplied, so a missing,
+// ahead without the text: the file is caller-supplied, so a missing,
 // unreadable, directory, empty, whitespace-only or oversized path is a broken
 // invocation that fails the same way on every run — the determinism that earns
-// the config-error label (see failConfig) — and quietly reviewing an
-// unweighed change is the one outcome a caller who asked for the criteria
-// cannot be told about afterwards.
-func readCriteriaFile(path string) (string, error) {
+// the config-error label (see failConfig) — and quietly reviewing without the
+// input a caller asked to have weighed is the one outcome that caller cannot
+// be told about afterwards.
+func readInputFile(flagName, cutMarker string, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("--criteria-file: %w", err)
+		return "", fmt.Errorf("%s: %w", flagName, err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", fmt.Errorf("--criteria-file: %w", err)
+		return "", fmt.Errorf("%s: %w", flagName, err)
 	}
 	// A directory opens fine; reading it is an error whose text differs by
 	// platform, so name the flag and the reason instead.
 	if info.IsDir() {
-		return "", fmt.Errorf("--criteria-file: %s is a directory, not a file", path)
+		return "", fmt.Errorf("%s: %s is a directory, not a file", flagName, path)
 	}
 	// Bound the read, not just the file's reported size: the size came from a
 	// separate stat and the file can grow past it in between, while what the
@@ -467,17 +512,17 @@ func readCriteriaFile(path string) (string, error) {
 	// "exactly at the limit" from "over it".
 	data, err := io.ReadAll(io.LimitReader(f, criteriaMaxBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("--criteria-file: %w", err)
+		return "", fmt.Errorf("%s: %w", flagName, err)
 	}
 	if len(data) > criteriaMaxBytes {
-		return "", fmt.Errorf("--criteria-file: %s is larger than the %d-byte limit", path, criteriaMaxBytes)
+		return "", fmt.Errorf("%s: %s is larger than the %d-byte limit", flagName, path, criteriaMaxBytes)
 	}
 	text := string(data)
 	if strings.TrimSpace(text) == "" {
-		return "", fmt.Errorf("--criteria-file: %s is empty", path)
+		return "", fmt.Errorf("%s: %s is empty", flagName, path)
 	}
 	if len(text) > criteriaTruncateBytes {
-		text = cutUTF8(text, criteriaTruncateBytes) + "\n" + criteriaTruncatedMarker + "\n"
+		text = cutUTF8(text, criteriaTruncateBytes) + "\n" + cutMarker + "\n"
 	}
 	return text, nil
 }

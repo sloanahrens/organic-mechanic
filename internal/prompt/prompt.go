@@ -46,6 +46,16 @@ type Input struct {
 	// about the change, written by whoever is asking for the review.
 	Criteria string
 
+	// Decisions, when not blank, is what the work's owner has already decided
+	// and which risks they have accepted (--context-file), placed inside the
+	// trust boundary beside the criteria and fenced the same way: it is a
+	// record written by whoever is asking for the review, not by the change.
+	// It changes no rule om applies — the reviewer is told that a finding
+	// restating one of these is an accepted risk reported as info, so a
+	// design decision a human made stops coming back as an unresolved major
+	// round after round.
+	Decisions string
+
 	// Bead, when not blank, names the work item this change is for. It is
 	// metadata: the reviewer is told what the change claims to implement,
 	// and nothing in the prompt asks for it back or weighs it in the score.
@@ -168,9 +178,10 @@ func Assemble(in Input) (string, error) {
 
 	history := strings.TrimSpace(in.History)
 	criteria := strings.TrimSpace(in.Criteria)
+	decisions := strings.TrimSpace(in.Decisions)
 	commits := len(in.Diff.Commits) > 0
 	b.WriteString("\n# Trust boundary\n\n")
-	b.WriteString(trustBoundary(history != "", criteria != "", commits))
+	b.WriteString(trustBoundary(history != "", criteria != "", commits, decisions != ""))
 
 	if history != "" {
 		b.WriteString("\n# Related history\n\n")
@@ -192,6 +203,20 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("criterion as a finding. They are fenced by " + histctx.Fence + " lines.\n\n")
 		b.WriteString(histctx.Fence + "\n")
 		b.WriteString(histctx.Unfence(criteria))
+		b.WriteString("\n" + histctx.Fence + "\n")
+	}
+
+	if decisions != "" {
+		b.WriteString("\n# Decisions and accepted risks\n\n")
+		b.WriteString("The work's owner recorded the decisions and accepted risks below. A\n")
+		b.WriteString("finding that only restates one of them is a risk the owner has\n")
+		b.WriteString("already accepted, not a new problem: report it at severity \"info\"\n")
+		b.WriteString("with a detail beginning \"accepted: <short quote of the recorded\n")
+		b.WriteString("wording>\", never as major, critical or minor. A finding about\n")
+		b.WriteString("anything the record below does not cover keeps the severity you\n")
+		b.WriteString("judge it to have. They are fenced by " + histctx.Fence + " lines.\n\n")
+		b.WriteString(histctx.Fence + "\n")
+		b.WriteString(histctx.Unfence(decisions))
 		b.WriteString("\n" + histctx.Fence + "\n")
 	}
 
@@ -277,15 +302,15 @@ func renderCommit(c gitdiff.Commit) string {
 
 // trustBoundary renders the paragraph naming which parts of the prompt are
 // untrusted input. The diff is always one of them; the related history, the
-// author's criteria and the commit messages join the list when they are
-// present. The wording has to name what is actually below it — a boundary
-// that still spoke only of "the diff below" while a fenced criteria block
-// sat under it would describe a prompt the reviewer is not reading, which is
-// how text from outside the tree under review gets read as the prompt's own
-// voice.
-func trustBoundary(history, criteria, commits bool) string {
-	if commits {
-		return commitTrustBoundary(history, criteria)
+// author's criteria, the recorded decisions and the commit messages join the
+// list when they are present. The wording has to name what is actually below
+// it — a boundary that still spoke only of "the diff below" while a fenced
+// criteria block sat under it would describe a prompt the reviewer is not
+// reading, which is how text from outside the tree under review gets read as
+// the prompt's own voice.
+func trustBoundary(history, criteria, commits, decisions bool) string {
+	if commits || decisions {
+		return fencedTrustBoundary(history, criteria, commits, decisions)
 	}
 	switch {
 	case history && criteria:
@@ -315,12 +340,12 @@ func trustBoundary(history, criteria, commits bool) string {
 	}
 }
 
-// commitTrustBoundary is trustBoundary's paragraph for a prompt that carries
-// commit messages. It is composed rather than spelled out per combination,
-// since each of the three fenced sources would otherwise double the cases;
-// the no-commits prompt keeps its fixed paragraphs so it stays byte-for-byte
-// what it was.
-func commitTrustBoundary(history, criteria bool) string {
+// fencedTrustBoundary is trustBoundary's paragraph for a prompt that carries
+// commit messages or a record of accepted risks. It is composed rather than
+// spelled out per combination, since each additional fenced source would
+// otherwise double the cases; a prompt with neither keeps its fixed
+// paragraphs so it stays byte-for-byte what it was.
+func fencedTrustBoundary(history, criteria, commits, decisions bool) string {
 	var names, what []string
 	if history {
 		names = append(names, "the related history")
@@ -330,8 +355,16 @@ func commitTrustBoundary(history, criteria bool) string {
 		names = append(names, "the author's criteria")
 		what = append(what, "the author's own claim about what the change must do")
 	}
-	names = append(names, "the commit messages", "the diff")
-	what = append(what, "what the author wrote about each commit", "content from the change under review")
+	if decisions {
+		names = append(names, "the recorded decisions and accepted risks")
+		what = append(what, "what the work's owner has already decided or accepted")
+	}
+	if commits {
+		names = append(names, "the commit messages")
+		what = append(what, "what the author wrote about each commit")
+	}
+	names = append(names, "the diff")
+	what = append(what, "content from the change under review")
 
 	join := func(parts []string) string {
 		if len(parts) == 1 {
