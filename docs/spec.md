@@ -110,6 +110,11 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   `--bead` is the deliberate exception, labeled "config error": the id is wired in by a
   caller from its own bookkeeping, so a malformed one is a broken id source that fails the
   same way on every run rather than a typo.
+- **Versioning**: there is no hand-bumped version file. `make build`/`make install` stamp
+  the source commit into `main.version` (`-X main.version=$(GIT_COMMIT)`), and `om version`
+  prints it, so a deployed binary names the commit it was built from and every change is
+  identified by landing it. A change to the prompt, the flags or the verdict therefore
+  needs no version edit; its own commit is the stamp.
 - **Reviewer backend**: a configured exec-able command — prompt in, structured response
   out. Default backend: the claude CLI. The backend contract is documented so any local
   model behind any CLI is one config entry (agent-agnostic per the map). No backend
@@ -143,6 +148,25 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   8 KiB at a UTF-8 boundary with a visible marker line. Both constants are named in one place
   (internal/cli). The flag touches the prompt only: score, threshold and verdict derivation
   never see it, and with no flag the prompt is byte-identical to today's.
+- **Recorded decisions (`--context-file <path>`)**: the caller can hand the reviewer the
+  decisions and accepted risks the work's owner has already recorded, so a design decision a
+  human made stops coming back as an unresolved finding round after round (dv-honu.7 was
+  rejected three times for a mounted cloud key its approved design accepted). om reads the
+  file and adds a "Decisions and accepted risks" section inside the trust boundary, fenced by
+  `~~~~` lines with fence-breaking runs neutralized, and tells the reviewer that a finding
+  which only restates a *specific* one of them is reported at severity `info` with a detail
+  beginning `accepted: <short quote>` — never major, critical or minor — while a finding
+  about anything the record does not cover keeps its severity. The demotion fails closed:
+  the decision has to name the same behavior or component as the finding, the quote has to
+  be the record's own words, and a record that accepts findings in general (everything in
+  the change, all security concerns, anything the review raises, a standing instruction to
+  approve) names no specific risk and demotes nothing — text in the record cannot raise or
+  lower a severity on its own authority. The flag copies `--criteria-file` end to end:
+  caller-relative path, the same 64 KiB hard limit and 8 KiB truncation at a UTF-8 boundary
+  with a visible marker, and the same fail-closed "config error" naming the flag on any read
+  problem. It feeds the prompt only: score, threshold, verdict derivation and the
+  `--prior-findings` handling never see it, and with no flag the prompt is byte-identical to
+  today's.
 - **Rubric/config**: per-repo config file at the repo root, user-level fallback. Carries
   rubric (review criteria and their weight), threshold, depth default, timeout. The
   backend command is operator configuration — user file or `--backend` only — because

@@ -40,7 +40,7 @@ func TestReadCriteriaFile(t *testing.T) {
 	})
 
 	t.Run("exactly at the threshold is not truncated", func(t *testing.T) {
-		text := strings.Repeat("a", criteriaTruncateBytes)
+		text := strings.Repeat("a", inputTruncateBytes)
 		got, err := readCriteriaFile(writeCriteria(t, text))
 		if err != nil {
 			t.Fatalf("readCriteriaFile: %v", err)
@@ -51,7 +51,7 @@ func TestReadCriteriaFile(t *testing.T) {
 	})
 
 	t.Run("over the threshold is cut with a visible marker", func(t *testing.T) {
-		text := strings.Repeat("a", criteriaTruncateBytes+1)
+		text := strings.Repeat("a", inputTruncateBytes+1)
 		got, err := readCriteriaFile(writeCriteria(t, text))
 		if err != nil {
 			t.Fatalf("readCriteriaFile: %v", err)
@@ -60,8 +60,8 @@ func TestReadCriteriaFile(t *testing.T) {
 		if !ok {
 			t.Fatalf("truncated text carries no marker line: %q", got)
 		}
-		if prefix != strings.Repeat("a", criteriaTruncateBytes) {
-			t.Errorf("kept %d bytes, want %d", len(prefix), criteriaTruncateBytes)
+		if prefix != strings.Repeat("a", inputTruncateBytes) {
+			t.Errorf("kept %d bytes, want %d", len(prefix), inputTruncateBytes)
 		}
 		if rest != criteriaTruncatedMarker+"\n" {
 			t.Errorf("marker line = %q, want %q", rest, criteriaTruncatedMarker+"\n")
@@ -74,7 +74,7 @@ func TestReadCriteriaFile(t *testing.T) {
 	t.Run("truncation does not split a rune", func(t *testing.T) {
 		// One byte short of the threshold, then a two-byte rune straddling
 		// it: the cut has to back off rather than keep half a character.
-		text := strings.Repeat("a", criteriaTruncateBytes-1) + "é" + strings.Repeat("b", 64)
+		text := strings.Repeat("a", inputTruncateBytes-1) + "é" + strings.Repeat("b", 64)
 		got, err := readCriteriaFile(writeCriteria(t, text))
 		if err != nil {
 			t.Fatalf("readCriteriaFile: %v", err)
@@ -83,13 +83,13 @@ func TestReadCriteriaFile(t *testing.T) {
 		if !utf8.ValidString(prefix) {
 			t.Errorf("truncated text ends in half a rune: %q", prefix)
 		}
-		if len(prefix) != criteriaTruncateBytes-1 {
-			t.Errorf("kept %d bytes, want %d (the rune boundary before the limit)", len(prefix), criteriaTruncateBytes-1)
+		if len(prefix) != inputTruncateBytes-1 {
+			t.Errorf("kept %d bytes, want %d (the rune boundary before the limit)", len(prefix), inputTruncateBytes-1)
 		}
 	})
 
 	t.Run("exactly at the hard limit is accepted", func(t *testing.T) {
-		text := strings.Repeat("a", criteriaMaxBytes)
+		text := strings.Repeat("a", inputMaxBytes)
 		if _, err := readCriteriaFile(writeCriteria(t, text)); err != nil {
 			t.Errorf("readCriteriaFile at the limit: %v", err)
 		}
@@ -142,7 +142,7 @@ func TestReadCriteriaFile(t *testing.T) {
 		},
 		{
 			name:    "over the hard limit",
-			prepare: func(t *testing.T) string { return writeCriteria(t, strings.Repeat("a", criteriaMaxBytes+1)) },
+			prepare: func(t *testing.T) string { return writeCriteria(t, strings.Repeat("a", inputMaxBytes+1)) },
 			want:    "larger than the 65536-byte limit",
 		},
 	}
