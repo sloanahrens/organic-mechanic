@@ -71,35 +71,6 @@ func main() {
 			`{"severity":"major","path":"b.go","title":"new major","detail":"a real bug"},` +
 			`{"severity":"minor","path":"c.go","title":"new nit","detail":"a fresh nit"}` +
 			`],"prior_findings":{"resolved":["bbbbbbbbbbbb"],"unresolved":["aaaaaaaaaaaa"],"regressed":[]}}`)
-	case "accepted-risks":
-		// A fake reviewer that follows the "Decisions and accepted risks"
-		// instruction only when the prompt actually carries it: with both the
-		// rule and the recorded text present, the covered objection comes
-		// back as info with an accepted note while the uncovered one keeps
-		// its severity; without them neither is covered, so both stay major.
-		// The e2e test is answered from the prompt om built, not from a
-		// canned reply.
-		covered := strings.Contains(string(prompt), `report it at severity "info"`) &&
-			strings.Contains(string(prompt), "ACCEPTED-RISK-MARKER")
-		sev, detail := "major", "the key is mounted into the container"
-		if covered {
-			sev = "info"
-			detail = `accepted: "ACCEPTED-RISK-MARKER: the production key is mounted into the container"`
-		}
-		out, err := json.Marshal(map[string]any{
-			"score":   0.9,
-			"verdict": "approve",
-			"summary": "accepted risks",
-			"findings": []map[string]any{
-				{"severity": sev, "path": "greet.go", "title": "key mounted into the container", "detail": detail},
-				{"severity": "major", "path": "greet.go", "title": "unrelated bug", "detail": "a real bug"},
-			},
-		})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "stub: marshal:", err)
-			os.Exit(1)
-		}
-		fmt.Println(string(out))
 	case "fenced":
 		// A chat-tuned backend wrapping the verdict in a ```json fence
 		// (deepseek-v4-pro did this live, om-5rh). Must parse.

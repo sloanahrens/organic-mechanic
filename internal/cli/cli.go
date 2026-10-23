@@ -43,12 +43,12 @@ const (
 // handing over a document rather than the acceptance lines for one change;
 // the prompt carries what fits and says so.
 const (
-	criteriaTruncateBytes = 8 << 10
-	criteriaMaxBytes      = 64 << 10
+	inputTruncateBytes = 8 << 10
+	inputMaxBytes      = 64 << 10
 )
 
 // The truncation markers are the lines left in place of the text cut at
-// criteriaTruncateBytes, so the reviewer can see the text it reads is partial
+// inputTruncateBytes, so the reviewer can see the text it reads is partial
 // rather than trusting a silently shortened file as the whole of it. Each
 // names its own input, so a prompt carrying both tells which was cut.
 var (
@@ -57,7 +57,7 @@ var (
 )
 
 func truncatedMarker(name string) string {
-	return fmt.Sprintf("[%s truncated at %d bytes]", name, criteriaTruncateBytes)
+	return fmt.Sprintf("[%s truncated at %d bytes]", name, inputTruncateBytes)
 }
 
 const usage = `om — editorial reviewer
@@ -99,9 +99,11 @@ Review options:
                       8 KiB, and refused over 64 KiB
   --context-file <path>
                       file of decisions and accepted risks recorded by the
-                      work's owner; a finding that only restates one of them
-                      is reported as info. Given to the reviewer as untrusted
-                      text, truncated past 8 KiB, and refused over 64 KiB
+                      work's owner; a finding that only restates a specific
+                      one of them is reported as info, while a blanket
+                      acceptance demotes nothing. Given to the reviewer as
+                      untrusted text, truncated past 8 KiB, and refused over
+                      64 KiB
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -510,19 +512,19 @@ func readInputFile(flagName, cutMarker string, path string) (string, error) {
 	// separate stat and the file can grow past it in between, while what the
 	// prompt can carry is fixed. Reading the limit plus one byte is what tells
 	// "exactly at the limit" from "over it".
-	data, err := io.ReadAll(io.LimitReader(f, criteriaMaxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, inputMaxBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", flagName, err)
 	}
-	if len(data) > criteriaMaxBytes {
-		return "", fmt.Errorf("%s: %s is larger than the %d-byte limit", flagName, path, criteriaMaxBytes)
+	if len(data) > inputMaxBytes {
+		return "", fmt.Errorf("%s: %s is larger than the %d-byte limit", flagName, path, inputMaxBytes)
 	}
 	text := string(data)
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("%s: %s is empty", flagName, path)
 	}
-	if len(text) > criteriaTruncateBytes {
-		text = cutUTF8(text, criteriaTruncateBytes) + "\n" + cutMarker + "\n"
+	if len(text) > inputTruncateBytes {
+		text = cutUTF8(text, inputTruncateBytes) + "\n" + cutMarker + "\n"
 	}
 	return text, nil
 }
