@@ -37,6 +37,11 @@
       "name": "alarming-branch",
       "weight": 3,
       "guidance": "Any check, guard, probe or alarm needs a test that drives its failing branch and asserts the alarm is observable: coverage of the passing path is not evidence, and a check whose failure is indistinguishable from its success is not a check. Scope is code whose purpose is to detect or report a condition — doctor checks, gates, probes, alarms, escalation paths, liveness tests, and the counters feeding them; a change reporting no verdict is out of scope, so this is not a coverage mandate. Can this check's failing branch produce the same value as its succeeding branch? If so it is not shippable; if you cannot tell, the test that answers it is missing. Rejected example: a doctor check returning OK when its probe cannot run, tested only on the healthy verdict — a broken probe reads exactly like a clean town. A confirmed finding blocks on its own; name the missing assertion."
+    },
+    {
+      "name": "scripts-are-debt",
+      "weight": 2,
+      "guidance": "Do not add a shell, Python or other script when the logic is testable Go. MAJOR: a new script that holds logic (branches, loops, parsing, state) beyond a thin exec wrapper, Makefile or CI glue, a bootstrap that must run before Go exists, or a file the platform dictates (launchd plist, hook entry, Dockerfile); the finding says 'port to Go with unit tests behind an Exec seam'. MINOR: a new bats or stub-harness test for such a script, or new logic added to an existing script. Never flag deleting or shrinking a script, or a Go package that execs a program through an Exec seam. The bead must state the reason for any new script; none stated is itself a finding."
     }
   ]
 }
