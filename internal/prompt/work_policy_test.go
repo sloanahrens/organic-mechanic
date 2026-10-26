@@ -1,6 +1,8 @@
 package prompt
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,7 +34,7 @@ func TestAssembleWorkItemAndPolicy(t *testing.T) {
 	for _, want := range []string{
 		"\n# Work item\n\n",
 		"\n# Town policy\n\n",
-		"Code the work item puts out of scope is\nnot a finding.",
+		"Code the work item puts out of scope is\nnot a finding, unless the diff itself causes a correctness, security or\ndata-loss defect in it:",
 		"the work item",
 		"the town policy",
 	} {
@@ -60,7 +62,7 @@ func TestAssembleWorkItemAndPolicy(t *testing.T) {
 	if !strings.Contains(words, "the town policy") || !strings.Contains(words, "the work item") {
 		t.Errorf("trust boundary does not name the work item and the town policy: %q", words)
 	}
-	if !strings.Contains(words, "Code the work item puts out of scope is not a finding.") {
+	if !strings.Contains(words, "Code the work item puts out of scope is not a finding unless the diff causes a correctness, security or data-loss defect in it.") {
 		t.Errorf("trust boundary does not say out-of-scope code is not a finding: %q", words)
 	}
 	if !strings.Contains(got, fixturePolicy) {
@@ -91,6 +93,23 @@ func TestAssembleWorkItemFenceCannotClose(t *testing.T) {
 	added := strings.Count(got, fenceLine) - strings.Count(base, fenceLine)
 	if added != 2 {
 		t.Errorf("the work item added %d fence lines, want 2 (its own open and close)", added)
+	}
+}
+
+// TestAssembleWithoutWorkOrPolicyIsTheStandardGolden pins the no-flags prompt:
+// Assemble with neither new input must equal testdata/standard.golden, the same
+// file TestAssembleGolden checks, so a change to the default prompt shows here.
+func TestAssembleWithoutWorkOrPolicyIsTheStandardGolden(t *testing.T) {
+	got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff, Work: "", Policy: "  \n"})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	want, err := os.ReadFile(filepath.Join("testdata", "standard.golden"))
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	if got != string(want) {
+		t.Errorf("the no-flags prompt differs from testdata/standard.golden")
 	}
 }
 

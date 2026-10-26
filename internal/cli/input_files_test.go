@@ -166,6 +166,36 @@ func TestReadPolicyFile(t *testing.T) {
 			t.Errorf("err = %v, want a --policy-file error", err)
 		}
 	})
+
+	t.Run("empty fails closed", func(t *testing.T) {
+		_, err := readPolicyFile(writeInput(t, ""))
+		if err == nil || !strings.Contains(err.Error(), "is empty") {
+			t.Errorf("err = %v, want an is-empty error", err)
+		}
+	})
+
+	t.Run("whitespace only fails closed", func(t *testing.T) {
+		_, err := readPolicyFile(writeInput(t, "  \n\t\n"))
+		if err == nil || !strings.Contains(err.Error(), "is empty") {
+			t.Errorf("err = %v, want an is-empty error", err)
+		}
+	})
+}
+
+// TestRunReviewRefusesAMissingBeadFile drives the whole review command with a
+// --bead-file that does not exist: the run must exit as a config error and say
+// which flag failed, so a caller that asked for the work item is never given a
+// review that quietly skipped it.
+func TestRunReviewRefusesAMissingBeadFile(t *testing.T) {
+	var stdout, stderr strings.Builder
+	missing := filepath.Join(t.TempDir(), "no-such-bead.md")
+	code := runReview([]string{"--stdin", "--bead-file", missing}, strings.NewReader(""), &stdout, &stderr)
+	if code != ExitError {
+		t.Errorf("exit = %d, want %d (config error)", code, ExitError)
+	}
+	if !strings.Contains(stderr.String(), "--bead-file") {
+		t.Errorf("stderr does not name --bead-file: %q", stderr.String())
+	}
 }
 
 // TestUsageListsInputFiles checks that the two new flags appear in the help
