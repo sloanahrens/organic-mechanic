@@ -124,6 +124,13 @@ Review options:
                       file of the town's fixed review policy. Given to the
                       reviewer as untrusted text, truncated past 8 KiB, and
                       refused over 64 KiB
+  --round <n>         number of this review round of the work (1 or more)
+  --rounds-file <path>
+                      JSON array of the earlier rounds: {round, head, findings:
+                      [{id, text, outcome}]}, outcome one of fixed, accepted,
+                      rebutted, open. Given to the reviewer as untrusted text;
+                      the newest rounds are kept past 16 KiB, and a file over
+                      64 KiB is refused
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -173,6 +180,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	contextFile := fs.String("context-file", "", "file of decisions and accepted risks recorded by the work's owner")
 	beadFile := fs.String("bead-file", "", "file of the work item: its goal, constraints, scope and decision comments")
 	policyFile := fs.String("policy-file", "", "file of the town's fixed review policy")
+	round := fs.Int("round", 0, "number of this review round of the work (1 or more)")
+	roundsFile := fs.String("rounds-file", "", "JSON array of the earlier rounds' findings and their outcomes")
 	if err := fs.Parse(args); err != nil {
 		return failUsage(stderr, err.Error())
 	}
@@ -197,6 +206,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// quietly reviewed without the text it asked to have weighed.
 	headSet, beadSet, criteriaSet, contextSet := false, false, false, false
 	beadFileSet, policyFileSet := false, false
+	roundSet, roundsFileSet := false, false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "head":
@@ -211,6 +221,10 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			beadFileSet = true
 		case "policy-file":
 			policyFileSet = true
+		case "round":
+			roundSet = true
+		case "rounds-file":
+			roundsFileSet = true
 		}
 	})
 	if headSet && *base == "" {
@@ -272,6 +286,25 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return failConfig(stderr, err)
 		}
 		policy = text
+	}
+
+	// The round number and the earlier rounds are read the same way: a given
+	// flag asked for them to be weighed, so a bad value or file fails the run.
+	// Neither given leaves the prompt as it was.
+	var roundNumber int
+	var rounds []verdict.Round
+	if roundSet {
+		if *round < 1 {
+			return failConfig(stderr, fmt.Errorf("--round must be 1 or more, got %d", *round))
+		}
+		roundNumber = *round
+	}
+	if roundsFileSet {
+		parsed, err := readRoundsFile(*roundsFile)
+		if err != nil {
+			return failConfig(stderr, err)
+		}
+		rounds = parsed
 	}
 
 	var priorFindings []verdict.PriorFinding
@@ -406,6 +439,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Decisions:     decisions,
 		Work:          work,
 		Policy:        policy,
+		Round:         roundNumber,
+		Rounds:        rounds,
 		Bead:          *bead,
 
 		CommitLogMaxBytes: cfg.CommitLogMaxBytes,
@@ -549,30 +584,9 @@ func readInputFile(flagName, cutMarker string, path string) (string, error) {
 // readInputFileCapped is readInputFile with the cut point given: the text is
 // cut at truncateBytes and refused over inputMaxBytes.
 func readInputFileCapped(flagName, cutMarker string, truncateBytes int, path string) (string, error) {
-	f, err := os.Open(path)
+	data, err := readBoundedFile(flagName, path)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", flagName, err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", flagName, err)
-	}
-	// A directory opens fine; reading it is an error whose text differs by
-	// platform, so name the flag and the reason instead.
-	if info.IsDir() {
-		return "", fmt.Errorf("%s: %s is a directory, not a file", flagName, path)
-	}
-	// Bound the read, not just the file's reported size: the size came from a
-	// separate stat and the file can grow past it in between, while what the
-	// prompt can carry is fixed. Reading the limit plus one byte is what tells
-	// "exactly at the limit" from "over it".
-	data, err := io.ReadAll(io.LimitReader(f, inputMaxBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", flagName, err)
-	}
-	if len(data) > inputMaxBytes {
-		return "", fmt.Errorf("%s: %s is larger than the %d-byte limit", flagName, path, inputMaxBytes)
+		return "", err
 	}
 	text := string(data)
 	if strings.TrimSpace(text) == "" {
@@ -582,6 +596,55 @@ func readInputFileCapped(flagName, cutMarker string, truncateBytes int, path str
 		text = cutUTF8(text, truncateBytes) + "\n" + cutMarker + "\n"
 	}
 	return text, nil
+}
+
+// readBoundedFile reads a caller-supplied file whole, refusing one that is a
+// directory or over inputMaxBytes. Every error names the flag. The read is
+// bounded, not just the file's reported size: the size came from a separate
+// stat and the file can grow past it in between. Reading the limit plus one
+// byte is what tells "exactly at the limit" from "over it".
+func readBoundedFile(flagName, path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", flagName, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", flagName, err)
+	}
+	// A directory opens fine; reading it is an error whose text differs by
+	// platform, so name the flag and the reason instead.
+	if info.IsDir() {
+		return nil, fmt.Errorf("%s: %s is a directory, not a file", flagName, path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, inputMaxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", flagName, err)
+	}
+	if len(data) > inputMaxBytes {
+		return nil, fmt.Errorf("%s: %s is larger than the %d-byte limit", flagName, path, inputMaxBytes)
+	}
+	return data, nil
+}
+
+// readRoundsFile reads the --rounds-file path into the earlier rounds. It is
+// refused over inputMaxBytes and never truncated: cutting a JSON document would
+// hand the reviewer a different document. The cap for what the prompt carries
+// is applied when the prompt is rendered, which keeps the newest rounds.
+func readRoundsFile(path string) ([]verdict.Round, error) {
+	data, err := readBoundedFile("--rounds-file", path)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return nil, fmt.Errorf("--rounds-file: %s is empty", path)
+	}
+	rounds, err := verdict.ParseRounds(data)
+	if err != nil {
+		return nil, fmt.Errorf("--rounds-file: %w", err)
+	}
+	return rounds, nil
 }
 
 // readBeadFile reads the --bead-file path into the work item text the prompt
