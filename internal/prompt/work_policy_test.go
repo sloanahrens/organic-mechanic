@@ -49,6 +49,20 @@ func TestAssembleWorkItemAndPolicy(t *testing.T) {
 	if !strings.Contains(got, fixtureWork) {
 		t.Errorf("the work item text is not carried whole")
 	}
+	// The trust boundary paragraph runs to the next section heading. It wraps
+	// its lines, so compare on words.
+	start := strings.Index(got, "# Trust boundary")
+	boundary := got[start:]
+	if end := strings.Index(boundary[2:], "\n# "); end >= 0 {
+		boundary = boundary[:end+2]
+	}
+	words := strings.Join(strings.Fields(boundary), " ")
+	if !strings.Contains(words, "the town policy") || !strings.Contains(words, "the work item") {
+		t.Errorf("trust boundary does not name the work item and the town policy: %q", words)
+	}
+	if !strings.Contains(words, "Code the work item puts out of scope is not a finding.") {
+		t.Errorf("trust boundary does not say out-of-scope code is not a finding: %q", words)
+	}
 	if !strings.Contains(got, fixturePolicy) {
 		t.Errorf("the policy text is not carried whole")
 	}
