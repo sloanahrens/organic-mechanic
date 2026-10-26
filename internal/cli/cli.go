@@ -54,11 +54,23 @@ const (
 var (
 	criteriaTruncatedMarker = truncatedMarker("criteria")
 	contextTruncatedMarker  = truncatedMarker("context")
+	workTruncatedMarker     = truncatedMarkerAt("work", workTruncateBytes)
+	policyTruncatedMarker   = truncatedMarker("policy")
 )
 
 func truncatedMarker(name string) string {
-	return fmt.Sprintf("[%s truncated at %d bytes]", name, inputTruncateBytes)
+	return truncatedMarkerAt(name, inputTruncateBytes)
 }
+
+func truncatedMarkerAt(name string, n int) string {
+	return fmt.Sprintf("[%s truncated at %d bytes]", name, n)
+}
+
+// The work item (--bead-file) is a document, not acceptance lines, so it keeps
+// more of its text before it is cut. It is refused over the same 64 KiB as the
+// other caller-supplied files. The town policy (--policy-file) shares the 8 KiB
+// cut of --criteria-file and --context-file.
+const workTruncateBytes = 16 << 10
 
 const usage = `om — editorial reviewer
 
@@ -104,6 +116,14 @@ Review options:
                       acceptance demotes nothing. Given to the reviewer as
                       untrusted text, truncated past 8 KiB, and refused over
                       64 KiB
+  --bead-file <path>  file of the work item: the bead's goal, constraints,
+                      out-of-scope limits and decision comments. Given to the
+                      reviewer as untrusted text, truncated past 16 KiB, and
+                      refused over 64 KiB; out-of-scope code is not a finding
+  --policy-file <path>
+                      file of the town's fixed review policy. Given to the
+                      reviewer as untrusted text, truncated past 8 KiB, and
+                      refused over 64 KiB
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -151,6 +171,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	bead := fs.String("bead", "", "work item this review belongs to")
 	criteriaFile := fs.String("criteria-file", "", "file of acceptance criteria the change's author wrote")
 	contextFile := fs.String("context-file", "", "file of decisions and accepted risks recorded by the work's owner")
+	beadFile := fs.String("bead-file", "", "file of the work item: its goal, constraints, scope and decision comments")
+	policyFile := fs.String("policy-file", "", "file of the town's fixed review policy")
 	if err := fs.Parse(args); err != nil {
 		return failUsage(stderr, err.Error())
 	}
@@ -174,6 +196,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// in when a gate wires it from its own bookkeeping — must be told, not
 	// quietly reviewed without the text it asked to have weighed.
 	headSet, beadSet, criteriaSet, contextSet := false, false, false, false
+	beadFileSet, policyFileSet := false, false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "head":
@@ -184,6 +207,10 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			criteriaSet = true
 		case "context-file":
 			contextSet = true
+		case "bead-file":
+			beadFileSet = true
+		case "policy-file":
+			policyFileSet = true
 		}
 	})
 	if headSet && *base == "" {
@@ -225,6 +252,26 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return failConfig(stderr, err)
 		}
 		decisions = text
+	}
+
+	// The work item and the town policy are read on the same path as the
+	// criteria and the record: a flag that was given asked for the text to be
+	// weighed, so a broken path fails the invocation. Neither flag given leaves
+	// the prompt exactly as it was.
+	var work, policy string
+	if beadFileSet {
+		text, err := readBeadFile(*beadFile)
+		if err != nil {
+			return failConfig(stderr, err)
+		}
+		work = text
+	}
+	if policyFileSet {
+		text, err := readPolicyFile(*policyFile)
+		if err != nil {
+			return failConfig(stderr, err)
+		}
+		policy = text
 	}
 
 	var priorFindings []verdict.PriorFinding
@@ -357,6 +404,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		History:       history,
 		Criteria:      criteria,
 		Decisions:     decisions,
+		Work:          work,
+		Policy:        policy,
 		Bead:          *bead,
 
 		CommitLogMaxBytes: cfg.CommitLogMaxBytes,
@@ -494,6 +543,12 @@ func readContextFile(path string) (string, error) {
 // input a caller asked to have weighed is the one outcome that caller cannot
 // be told about afterwards.
 func readInputFile(flagName, cutMarker string, path string) (string, error) {
+	return readInputFileCapped(flagName, cutMarker, inputTruncateBytes, path)
+}
+
+// readInputFileCapped is readInputFile with the cut point given: the text is
+// cut at truncateBytes and refused over inputMaxBytes.
+func readInputFileCapped(flagName, cutMarker string, truncateBytes int, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", flagName, err)
@@ -523,10 +578,23 @@ func readInputFile(flagName, cutMarker string, path string) (string, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("%s: %s is empty", flagName, path)
 	}
-	if len(text) > inputTruncateBytes {
-		text = cutUTF8(text, inputTruncateBytes) + "\n" + cutMarker + "\n"
+	if len(text) > truncateBytes {
+		text = cutUTF8(text, truncateBytes) + "\n" + cutMarker + "\n"
 	}
 	return text, nil
+}
+
+// readBeadFile reads the --bead-file path into the work item text the prompt
+// carries: the bead's goal, constraints, scope and decision comments. The cut
+// is workTruncateBytes; a file over inputMaxBytes is refused.
+func readBeadFile(path string) (string, error) {
+	return readInputFileCapped("--bead-file", workTruncatedMarker, workTruncateBytes, path)
+}
+
+// readPolicyFile reads the --policy-file path into the town policy text the
+// prompt carries. It is read, capped and fenced like --criteria-file.
+func readPolicyFile(path string) (string, error) {
+	return readInputFile("--policy-file", policyTruncatedMarker, path)
 }
 
 // cutUTF8 shortens s to at most n bytes without splitting a rune, so a
