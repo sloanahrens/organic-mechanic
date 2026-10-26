@@ -46,6 +46,21 @@ func TestParseRounds(t *testing.T) {
 			input:   `[{"round":1,"head":"a","findings":[{"id":"F1","text":"x","outcome":"maybe"}]}]`,
 			wantErr: `unknown outcome "maybe"`,
 		},
+		{
+			name:    "an unknown key is refused, not ignored",
+			input:   `[{"round":1,"head":"a","findngs":[]}]`,
+			wantErr: "unknown field",
+		},
+		{
+			name:    "an unknown key inside a finding is refused",
+			input:   `[{"round":1,"head":"a","findings":[{"id":"F1","text":"x","outcome":"open","severty":"major"}]}]`,
+			wantErr: "unknown field",
+		},
+		{
+			name:    "trailing data after the array is refused",
+			input:   `[] []`,
+			wantErr: "trailing data",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

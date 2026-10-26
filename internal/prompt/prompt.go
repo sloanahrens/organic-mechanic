@@ -366,6 +366,12 @@ func renderCommit(c gitdiff.Commit) string {
 	return b.String()
 }
 
+// sources says which untrusted sources a prompt carries, so the trust boundary
+// paragraph can name exactly those.
+type sources struct {
+	history, criteria, commits, decisions, work, policy, rounds bool
+}
+
 // trustBoundary renders the paragraph naming which parts of the prompt are
 // untrusted input. The diff is always one of them; the related history, the
 // author's criteria, the recorded decisions and the commit messages join the
@@ -374,12 +380,6 @@ func renderCommit(c gitdiff.Commit) string {
 // criteria block sat under it would describe a prompt the reviewer is not
 // reading, which is how text from outside the tree under review gets read as
 // the prompt's own voice.
-// sources says which untrusted sources a prompt carries, so the trust boundary
-// paragraph can name exactly those.
-type sources struct {
-	history, criteria, commits, decisions, work, policy, rounds bool
-}
-
 func trustBoundary(s sources) string {
 	if s.commits || s.decisions || s.work || s.policy || s.rounds {
 		return fencedTrustBoundary(s)

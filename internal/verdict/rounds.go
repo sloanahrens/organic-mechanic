@@ -1,6 +1,7 @@
 package verdict
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 )
@@ -33,12 +34,19 @@ type Round struct {
 }
 
 // ParseRounds decodes and validates a --rounds-file: a JSON array of rounds.
-// Every round number is at least 1 and appears once, every finding has an id,
-// and every outcome is one of the four RoundOutcome values.
+// A key it does not know is an error, not ignored, so a misspelt "outcome" or
+// "findings" cannot pass as a missing field. Every round number is at least 1
+// and appears once, every finding has an id, and every outcome is one of the
+// four RoundOutcome values.
 func ParseRounds(data []byte) ([]Round, error) {
 	var rounds []Round
-	if err := json.Unmarshal(data, &rounds); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rounds); err != nil {
 		return nil, err
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("trailing data after the rounds array")
 	}
 	seen := make(map[int]bool, len(rounds))
 	for i, r := range rounds {

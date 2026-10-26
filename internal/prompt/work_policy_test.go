@@ -53,12 +53,7 @@ func TestAssembleWorkItemAndPolicy(t *testing.T) {
 	}
 	// The trust boundary paragraph runs to the next section heading. It wraps
 	// its lines, so compare on words.
-	start := strings.Index(got, "# Trust boundary")
-	boundary := got[start:]
-	if end := strings.Index(boundary[2:], "\n# "); end >= 0 {
-		boundary = boundary[:end+2]
-	}
-	words := strings.Join(strings.Fields(boundary), " ")
+	words := trustBoundaryParagraph(got)
 	if !strings.Contains(words, "the town policy") || !strings.Contains(words, "the work item") {
 		t.Errorf("trust boundary does not name the work item and the town policy: %q", words)
 	}

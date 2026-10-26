@@ -52,6 +52,26 @@ func main() {
 		// which bead its verdict is filed against, so om must echo the
 		// caller's --bead (or nothing) and never this value.
 		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"backend claimed a bead","bead":"backend-chosen","findings":[]}`)
+	case "echo-prior":
+		// The echo mode's prompt in the summary, plus a classification of the
+		// one prior finding the e2e test gives it (aaaaaaaaaaaa, resolved), so a
+		// test can read the prompt om assembled and still get a valid verdict.
+		out, err := json.Marshal(map[string]any{
+			"score":    0.9,
+			"verdict":  "approve",
+			"summary":  string(prompt),
+			"findings": []any{},
+			"prior_findings": map[string]any{
+				"resolved":   []string{"aaaaaaaaaaaa"},
+				"unresolved": []string{},
+				"regressed":  []string{},
+			},
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub: marshal:", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(out))
 	case "prior-findings":
 		// Classifies whatever --prior-findings gave it: a canned
 		// resolved/unresolved pair so tests can assert the field arrives
