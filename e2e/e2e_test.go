@@ -559,24 +559,65 @@ func TestPriorFindingsRequired(t *testing.T) {
 	}
 }
 
-// TestPriorFindingsIncompleteClassification: a backend that classifies an
-// id outside the given set (or leaves one unclassified) fails the run
-// instead of the extra/missing id silently reading as resolved-by-omission
-// on the resubmit consumer's side (om-59p, major finding #2). The stub's
-// "prior-findings" mode always emits bbbbbbbbbbbb as unresolved regardless
-// of input; giving it only aaaaaaaaaaaa makes that id unknown.
-func TestPriorFindingsIncompleteClassification(t *testing.T) {
+// TestPriorFindingsUnknownRef: the stub's "prior-findings" mode always emits
+// bbbbbbbbbbbb as unresolved regardless of input. Giving it only
+// aaaaaaaaaaaa makes that id unknown, and an unknown id is a loose reference
+// — the review keeps its verdict, the id is warned about on stderr, and the
+// emitted classification holds only the id om was given (om-j82). Before the
+// fix the whole review failed with exit 2 and no verdict at all.
+func TestPriorFindingsUnknownRef(t *testing.T) {
 	dir := initRepo(t, "prior-findings", nil)
 	findingsPath := filepath.Join(t.TempDir(), "prior.json")
 	if err := os.WriteFile(findingsPath, []byte(`[{"id":"aaaaaaaaaaaa","severity":"major","path":"greet.go","title":"wrong greeting"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(t.TempDir(), "verdict.json")
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath, "--out", outPath)
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (a verdict)\nstderr:\n%s", res.exit, res.stderr)
+	}
+	if want := `id "bbbbbbbbbbbb" is not among the prior findings given`; !strings.Contains(res.stderr, want) {
+		t.Errorf("stderr should contain %q, got:\n%s", want, res.stderr)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read --out file: %v", err)
+	}
+	v := parseVerdict(t, string(data))
+	if v.PriorFindings == nil {
+		t.Fatal("prior_findings is null/absent, want populated")
+	}
+	if got := v.PriorFindings.Resolved; len(got) != 1 || got[0] != "aaaaaaaaaaaa" {
+		t.Errorf("Resolved = %v, want [aaaaaaaaaaaa]: the unknown id must not reach the emitted classification", got)
+	}
+	if len(v.PriorFindings.Unresolved) != 0 {
+		t.Errorf("Unresolved = %v, want empty: the unknown id is dropped", v.PriorFindings.Unresolved)
+	}
+}
+
+// TestPriorFindingsIncompleteClassification: a backend that leaves a given
+// id unclassified still fails the run, so the omitted id never reads as
+// resolved-by-omission on the resubmit consumer's side (om-59p, major
+// finding #2). The stub's "prior-findings" mode classifies only
+// aaaaaaaaaaaa and bbbbbbbbbbbb, so a third id in the file stays
+// unclassified.
+func TestPriorFindingsIncompleteClassification(t *testing.T) {
+	dir := initRepo(t, "prior-findings", nil)
+	findingsPath := filepath.Join(t.TempDir(), "prior.json")
+	findings := `[` +
+		`{"id":"aaaaaaaaaaaa","severity":"major","path":"greet.go","title":"wrong greeting"},` +
+		`{"id":"bbbbbbbbbbbb","severity":"minor","path":"README.md","title":"docs drift"},` +
+		`{"id":"cccccccccccc","severity":"minor","path":"b.go","title":"never classified"}` +
+		`]`
+	if err := os.WriteFile(findingsPath, []byte(findings), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
 	if res.exit != 2 {
 		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
 	}
-	if !strings.Contains(res.stderr, "prior_findings") {
-		t.Errorf("stderr should mention prior_findings, got:\n%s", res.stderr)
+	if !strings.Contains(res.stderr, "was not classified") {
+		t.Errorf("stderr should name the unclassified id, got:\n%s", res.stderr)
 	}
 }
 
