@@ -66,7 +66,11 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   `prior_findings` classifies ids from an `--prior-findings <file>` input
   (`om review --prior-findings <file> [--prior-head <sha>]`) and, once that file
   names at least one finding, is required in the response and must completely
-  classify exactly those ids — no id omitted, none unknown, none in two buckets.
+  classify every given id — no id omitted, none in two buckets. An id a bucket
+  names that was not among the given findings is dropped from the
+  classification and reported as an unknown reference, and the verdict still
+  stands: a reviewer citing an id it was not shown costs an `om: verdict:`
+  warning on stderr, never the verdict itself (om-j82).
   An empty or null `--prior-findings` file (nothing carried over from the last
   rejection) is equivalent to omitting the flag: no classification is asked for
   or required. A resubmit's convergence check reads `prior_findings`.

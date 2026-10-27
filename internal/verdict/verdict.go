@@ -273,6 +273,15 @@ type Result struct {
 	// the caller can report the read, and json:"-" keeps it out of om's own
 	// output, whose schema does not change.
 	LineRepairs *LineRepairs `json:"-"`
+
+	// UnknownPriorRefs lists the prior-finding ids the reviewer classified
+	// that it was not given, in prior_findings order and without repeats.
+	// Like LineRepairs it is a diagnostic, not part of the document:
+	// json:"-" keeps om's output schema unchanged, and backend.Run reports
+	// each id on stderr. The classification om emits holds only the ids it
+	// was given — the unknown ones are dropped from their bucket — so a
+	// reviewer citing an id from memory costs a warning, not the verdict.
+	UnknownPriorRefs []string `json:"-"`
 }
 
 // Parse unmarshals a verdict document and validates it against the schema.
@@ -410,12 +419,19 @@ func matchesPriorFinding(f Finding, prior []PriorFinding) bool {
 
 // ParseWithPriorFindings behaves like Parse but additionally requires
 // PriorFindings to be present and complete: every id in priorIDs must be
-// classified into exactly one of resolved/unresolved/regressed, and no
-// unknown id may appear. Call it when the review was given
-// --prior-findings: a backend that ignores the classification instruction
-// — whether by omitting prior_findings entirely or by emitting an empty or
-// partial classification — has not honored the contract, so the run fails
-// instead of a resubmit reading an unclassified id as resolved-by-omission.
+// classified into exactly one of resolved/unresolved/regressed. Call it when
+// the review was given --prior-findings: a backend that ignores the
+// classification instruction — whether by omitting prior_findings entirely or
+// by emitting an empty or partial classification — has not honored the
+// contract, so the run fails instead of a resubmit reading an unclassified
+// id as resolved-by-omission.
+//
+// An id outside priorIDs is a different mistake: the reviewer cited a
+// finding it was not shown, which is a loose reference rather than a broken
+// contract. It is dropped from its bucket and recorded on
+// Result.UnknownPriorRefs, and the verdict still stands — failing the run
+// there left the landing worker with no verdict at all on a green merged
+// tree (gt-b9j3o.10 round 3, om-j82).
 func ParseWithPriorFindings(data []byte, priorIDs []string) (*Result, error) {
 	r, err := Parse(data)
 	if err != nil {
@@ -424,47 +440,59 @@ func ParseWithPriorFindings(data []byte, priorIDs []string) (*Result, error) {
 	if r.PriorFindings == nil {
 		return nil, errors.New("verdict: prior_findings is required when --prior-findings was given")
 	}
-	if err := r.PriorFindings.validate(priorIDs); err != nil {
+	unknown, err := r.PriorFindings.validate(priorIDs)
+	if err != nil {
 		return nil, err
 	}
+	r.UnknownPriorRefs = unknown
 	return r, nil
 }
 
 // validate checks that resolved/unresolved/regressed together classify
 // exactly priorIDs: every id appears in exactly one bucket, and no id
-// outside priorIDs appears in any bucket.
-func (p *PriorFindingsSummary) validate(priorIDs []string) error {
+// appears in two. An id outside priorIDs is removed from its bucket and
+// returned, in first-seen order and without repeats, for the caller to
+// record; it is not an error — see ParseWithPriorFindings.
+func (p *PriorFindingsSummary) validate(priorIDs []string) (unknown []string, err error) {
 	want := make(map[string]bool, len(priorIDs))
 	for _, id := range priorIDs {
 		want[id] = true
 	}
 	type bucket struct {
 		name string
-		ids  []string
+		ids  *[]string
 	}
 	buckets := []bucket{
-		{"resolved", p.Resolved},
-		{"unresolved", p.Unresolved},
-		{"regressed", p.Regressed},
+		{"resolved", &p.Resolved},
+		{"unresolved", &p.Unresolved},
+		{"regressed", &p.Regressed},
 	}
 	seenIn := make(map[string]string, len(want))
+	unknownSeen := make(map[string]bool)
 	for _, b := range buckets {
-		for _, id := range b.ids {
+		kept := (*b.ids)[:0]
+		for _, id := range *b.ids {
 			if prev, ok := seenIn[id]; ok {
-				return fmt.Errorf("verdict: prior_findings: id %q classified in both %q and %q", id, prev, b.name)
+				return nil, fmt.Errorf("verdict: prior_findings: id %q classified in both %q and %q", id, prev, b.name)
+			}
+			if !want[id] {
+				if !unknownSeen[id] {
+					unknownSeen[id] = true
+					unknown = append(unknown, id)
+				}
+				continue
 			}
 			seenIn[id] = b.name
-			if !want[id] {
-				return fmt.Errorf("verdict: prior_findings: id %q is not among the prior findings given", id)
-			}
+			kept = append(kept, id)
 		}
+		*b.ids = kept
 	}
 	for id := range want {
 		if _, ok := seenIn[id]; !ok {
-			return fmt.Errorf("verdict: prior_findings: id %q was not classified", id)
+			return nil, fmt.Errorf("verdict: prior_findings: id %q was not classified", id)
 		}
 	}
-	return nil
+	return unknown, nil
 }
 
 // Validate checks the result against the schema rules: score within

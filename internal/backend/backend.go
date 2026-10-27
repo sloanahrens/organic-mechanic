@@ -145,7 +145,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		extracted, xerr := parseVerdict(string(obj), priorFindingIDs)
 		if xerr == nil {
 			warnExtractedVerdict([]byte(out), offsets)
-			warnRepairedLines(extracted, []byte(out), true)
+			warnAcceptedVerdict(extracted, []byte(out), true)
 			return extracted, nil
 		}
 		// The document is the right one but is not JSON as written. The
@@ -159,7 +159,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		// comma can still be sitting between om and the verdict.
 		if repaired, removed, ok := repairVerdict(string(obj), priorFindingIDs, xerr); ok {
 			warnRepairedVerdict([]byte(out), removed)
-			warnRepairedLines(repaired, []byte(out), true)
+			warnAcceptedVerdict(repaired, []byte(out), true)
 			return repaired, nil
 		}
 		// There is exactly one object, and the object is what failed —
@@ -173,8 +173,22 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		where := saveUnparseableOutput([]byte(out))
 		return nil, fmt.Errorf("backend: %s: malformed output (%s): object at bytes [%d,%d): %w", argv[0], where, offsets[0], offsets[1], xerr)
 	}
-	warnRepairedLines(res, []byte(out), false)
+	warnAcceptedVerdict(res, []byte(out), false)
 	return res, nil
+}
+
+// warnAcceptedVerdict reports the diagnostics Parse recorded on a verdict om
+// accepted anyway — the "line" values it read past and the prior-finding ids
+// the reviewer cited without being given them. Both are side channels: the
+// verdict stands, so each path that returns one runs this once, and without
+// it the tolerance would be invisible. saved means an earlier announcement on
+// this path already wrote the backend's output under the shared name; see
+// warnRepairedLines.
+func warnAcceptedVerdict(res *verdict.Result, raw []byte, saved bool) {
+	warnRepairedLines(res, raw, saved)
+	for _, id := range res.UnknownPriorRefs {
+		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: id %q is not among the prior findings given; recorded as an unknown reference\n", id)
+	}
 }
 
 // parseVerdict reads out under whichever contract the caller asked for:
