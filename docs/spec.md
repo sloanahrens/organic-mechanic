@@ -64,13 +64,19 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   one verdict); the first occurrence keeps the bare hash, so cross-run
   stability holds for the common one-finding-per-path+title case.
   `prior_findings` classifies ids from an `--prior-findings <file>` input
-  (`om review --prior-findings <file> [--prior-head <sha>]`) and, once that file
-  names at least one finding, is required in the response and must completely
-  classify every given id — no id omitted, none in two buckets. An id a bucket
-  names that was not among the given findings is dropped from the
-  classification and reported as an unknown reference, and the verdict still
-  stands: a reviewer citing an id it was not shown costs an `om: verdict:`
-  warning on stderr, never the verdict itself (om-j82).
+  (`om review --prior-findings <file> [--prior-head <sha>]`). Once that file
+  names at least one finding, a classification the response carries must
+  completely cover the given ids — no id omitted, none in two buckets — and a
+  partial or empty one fails the run, so an unclassified id never reads as
+  resolved-by-omission. A response that carries no `prior_findings` member at
+  all is filled instead: every given id is recorded `unresolved`, the fill is
+  announced on stderr as an `om: verdict:` warning, and the verdict is kept
+  (om-sv4 — failing there left the landing worker with no verdict at all on a
+  green tree). The fill is never `resolved`. An id a bucket names that was
+  not among the given findings
+  is dropped from the classification and reported as an unknown reference, and
+  the verdict still stands: a reviewer citing an id it was not shown costs an
+  `om: verdict:` warning on stderr, never the verdict itself (om-j82).
   An empty or null `--prior-findings` file (nothing carried over from the last
   rejection) is equivalent to omitting the flag: no classification is asked for
   or required. A resubmit's convergence check reads `prior_findings`.

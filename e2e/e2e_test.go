@@ -540,22 +540,39 @@ func TestPriorFindingsFlag(t *testing.T) {
 	}
 }
 
-// TestPriorFindingsRequired: once --prior-findings is given with at least
-// one entry, a backend response that omits prior_findings is malformed
-// output, not a silent pass — the classification was requested, not
-// optional.
-func TestPriorFindingsRequired(t *testing.T) {
+// TestPriorFindingsOmitted: once --prior-findings is given with at least
+// one entry, a backend response that omits prior_findings still yields a
+// verdict (om-sv4). The classification is filled from the input, every id
+// unresolved, and the fill is reported on stderr — a reviewer's omission
+// cost the landing worker a whole review cycle and no verdict at all before
+// the fix (gt-b9j3o.6).
+func TestPriorFindingsOmitted(t *testing.T) {
 	dir := initRepo(t, "good", nil)
 	findingsPath := filepath.Join(t.TempDir(), "prior.json")
 	if err := os.WriteFile(findingsPath, []byte(`[{"id":"aaaaaaaaaaaa","severity":"major","path":"greet.go","title":"wrong greeting"}]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
-	if res.exit != 2 {
-		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	outPath := filepath.Join(t.TempDir(), "verdict.json")
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath, "--out", outPath)
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (a verdict)\nstderr:\n%s", res.exit, res.stderr)
 	}
-	if !strings.Contains(res.stderr, "prior_findings") {
-		t.Errorf("stderr should mention prior_findings, got:\n%s", res.stderr)
+	if want := "no classification in the response; 1 given id(s) recorded as unresolved"; !strings.Contains(res.stderr, want) {
+		t.Errorf("stderr should contain %q, got:\n%s", want, res.stderr)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read --out file: %v", err)
+	}
+	v := parseVerdict(t, string(data))
+	if v.PriorFindings == nil {
+		t.Fatal("prior_findings is null/absent, want the filled classification")
+	}
+	if got := v.PriorFindings.Unresolved; len(got) != 1 || got[0] != "aaaaaaaaaaaa" {
+		t.Errorf("Unresolved = %v, want [aaaaaaaaaaaa]", got)
+	}
+	if len(v.PriorFindings.Resolved) != 0 {
+		t.Errorf("Resolved = %v, want empty: an omitted classification never reads as fixed", v.PriorFindings.Resolved)
 	}
 }
 

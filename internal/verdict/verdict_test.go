@@ -239,22 +239,23 @@ func TestFindingIDDisambiguation(t *testing.T) {
 }
 
 // TestParseWithPriorFindings covers the contract backend.Run relies on:
-// a response missing prior_findings fails when required, and passes it
-// through unchanged when it completely classifies the given ids.
+// a classification the response carries passes through unchanged when it
+// completely covers the given ids, and a response missing the member
+// entirely yields a verdict whose classification om filled.
 func TestParseWithPriorFindings(t *testing.T) {
 	withPrior := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],` +
 		`"prior_findings":{"resolved":["a"],"unresolved":[],"regressed":[]}}`
 	withoutPrior := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[]}`
 
-	if _, err := ParseWithPriorFindings([]byte(withoutPrior), []string{"a"}); err == nil || !strings.Contains(err.Error(), "prior_findings") {
-		t.Errorf("ParseWithPriorFindings without the field: err = %v, want error mentioning prior_findings", err)
-	}
 	r, err := ParseWithPriorFindings([]byte(withPrior), []string{"a"})
 	if err != nil {
 		t.Fatalf("ParseWithPriorFindings: %v", err)
 	}
 	if r.PriorFindings == nil || len(r.PriorFindings.Resolved) != 1 {
 		t.Errorf("PriorFindings = %+v, want one resolved", r.PriorFindings)
+	}
+	if r.PriorFindingsOmitted {
+		t.Error("PriorFindingsOmitted = true for a classification the reviewer wrote")
 	}
 	if len(r.UnknownPriorRefs) != 0 {
 		t.Errorf("UnknownPriorRefs = %v, want none for a classification of only the given ids", r.UnknownPriorRefs)
@@ -263,6 +264,54 @@ func TestParseWithPriorFindings(t *testing.T) {
 	// Plain Parse never requires the field.
 	if _, err := Parse([]byte(withoutPrior)); err != nil {
 		t.Errorf("Parse without prior_findings: %v, want no error", err)
+	}
+}
+
+// TestParseWithPriorFindingsOmitted covers om-sv4: a rework round whose
+// verdict carries no prior_findings member keeps its verdict, with the
+// classification filled from the ids om gave — all unresolved, never
+// resolved — and the fill recorded so the caller can report it. Failing the
+// run instead left the landing worker with no verdict at all on a green
+// tree; reading the omission as anything but unresolved would let an id om
+// was told nothing about read as fixed.
+func TestParseWithPriorFindingsOmitted(t *testing.T) {
+	doc := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[]}`
+	r, err := ParseWithPriorFindings([]byte(doc), []string{"a", "b"})
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings without the field: %v, want a verdict", err)
+	}
+	if !r.PriorFindingsOmitted {
+		t.Error("PriorFindingsOmitted = false, want true")
+	}
+	if r.PriorFindings == nil {
+		t.Fatal("PriorFindings = nil, want the classification om filled")
+	}
+	if want := []string{"a", "b"}; !slices.Equal(r.PriorFindings.Unresolved, want) {
+		t.Errorf("Unresolved = %v, want every given id %v", r.PriorFindings.Unresolved, want)
+	}
+	if len(r.PriorFindings.Resolved) != 0 || len(r.PriorFindings.Regressed) != 0 {
+		t.Errorf("PriorFindings = %+v, want nothing resolved or regressed", r.PriorFindings)
+	}
+	// The fill is a diagnostic, not new document content: the emitted JSON
+	// still carries the three arrays and nothing about how they got there.
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !strings.Contains(string(data), `"prior_findings":{"resolved":[],"unresolved":["a","b"],"regressed":[]}`) {
+		t.Errorf("marshaled verdict = %s, want the filled classification", data)
+	}
+	if strings.Contains(string(data), "omitted") {
+		t.Errorf("marshaled verdict carries the diagnostic: %s", data)
+	}
+
+	// Round 1 — no ids given — has nothing to fill and nothing to flag.
+	r, err = ParseWithPriorFindings([]byte(doc), nil)
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings with no ids: %v", err)
+	}
+	if r.PriorFindings != nil || r.PriorFindingsOmitted {
+		t.Errorf("round 1 result = %+v, want no classification and no fill flagged", r)
 	}
 }
 

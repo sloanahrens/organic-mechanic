@@ -757,14 +757,58 @@ func parseExtractionWarning(t *testing.T, stderr string) (first, last int, ok bo
 	return first, last, true
 }
 
-// TestRunRequiresPriorFindings covers the requirePriorFindings contract: a
-// response that omits prior_findings is malformed output once the caller
-// asked for classification, but the same response is fine when it didn't.
-func TestRunRequiresPriorFindings(t *testing.T) {
+// TestRunFillsOmittedPriorFindings covers om-sv4 at the call site: a rework
+// round whose response carries no prior_findings yields a verdict, the
+// classification is filled with every given id unresolved, and Run announces
+// the fill on stderr so the tolerance is never silent. Without the
+// announcement the reviewer's omission would be invisible; without the fill
+// the run would fail on a green tree exactly as gt-b9j3o.6 did.
+func TestRunFillsOmittedPriorFindings(t *testing.T) {
 	priorIDs := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
-	if _, err := Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", priorIDs); err == nil || !strings.Contains(err.Error(), "prior_findings") {
-		t.Fatalf("Run with priorFindingIDs set on a response without it: err = %v, want error mentioning prior_findings", err)
+	var res *verdict.Result
+	stderr := captureStderr(t, func() {
+		var err error
+		res, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", priorIDs)
+		if err != nil {
+			t.Fatalf("Run with priorFindingIDs on a response without prior_findings: %v, want a verdict", err)
+		}
+	})
+	if !res.PriorFindingsOmitted {
+		t.Error("PriorFindingsOmitted = false, want true")
 	}
+	if res.PriorFindings == nil {
+		t.Fatal("PriorFindings = nil, want the filled classification")
+	}
+	if want := priorIDs; !slices.Equal(res.PriorFindings.Unresolved, want) {
+		t.Errorf("Unresolved = %v, want every given id %v", res.PriorFindings.Unresolved, want)
+	}
+	if want := "no classification in the response; 2 given id(s) recorded as unresolved"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+	}
+
+	// The same response with no prior ids asked for is round 1: nothing is
+	// filled and nothing is announced.
+	var plain *verdict.Result
+	stderr = captureStderr(t, func() {
+		var err error
+		plain, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", nil)
+		if err != nil {
+			t.Fatalf("Run without priorFindingIDs: %v", err)
+		}
+	})
+	if plain.PriorFindings != nil || plain.PriorFindingsOmitted {
+		t.Errorf("round 1 result = %+v, want no classification and no fill flagged", plain)
+	}
+	if strings.Contains(stderr, "prior_findings") {
+		t.Errorf("stderr = %q, want no prior_findings notice in round 1", stderr)
+	}
+}
+
+// TestRunPriorFindingsClassification covers the other half of the
+// contract: a classification the backend does write passes through with its
+// buckets intact.
+func TestRunPriorFindingsClassification(t *testing.T) {
+	priorIDs := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
 	res, err := Run(context.Background(), []string{stubPath, "prior-findings"}, t.TempDir(), "prompt", priorIDs)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
