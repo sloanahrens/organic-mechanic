@@ -264,10 +264,13 @@ changes the prompt only; score, threshold and verdict are unaffected.
 findings forward — `om review … --prior-findings prior.json`, from a rejected head as
 well as from an approved one — gets a *rework round*, round 2 or later of the same work.
 The reviewer is asked to classify each carried-over finding as resolved, unresolved or
-regressed (required and complete once the file names one: an unclassified id is malformed
-output, exit 2), and the round is scored on what is still open: the prior findings left
-unresolved or regressed, plus any new major or critical finding. A finding the earlier
-round did not raise is new to this round, and a new finding that is not major or critical
+regressed. Once the file names one, a classification that leaves a given id out is
+malformed output (exit 2), so an id is never read as resolved by omission; a response with
+no `prior_findings` member at all is instead filled with every id unresolved, announced on
+stderr, and its verdict kept (om-sv4). The round is scored on what is still open: the
+prior findings left unresolved or regressed, plus any new major or critical finding. A
+finding the earlier round did not raise is new to this round, and a new finding that is
+not major or critical
 is reported at severity `info` — listed for the author, never counted against the score.
 A prior finding counts whatever its severity, so an unfixed minor still costs; the round
 converges when its outstanding majors are fixed, not when its list of fresh observations

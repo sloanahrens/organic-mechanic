@@ -282,6 +282,17 @@ type Result struct {
 	// was given — the unknown ones are dropped from their bucket — so a
 	// reviewer citing an id from memory costs a warning, not the verdict.
 	UnknownPriorRefs []string `json:"-"`
+
+	// PriorFindingsOmitted is set when the review was given prior findings
+	// and the response carried no prior_findings member at all, so om filled
+	// the classification itself: every given id recorded unresolved. Like
+	// the other diagnostics it never reaches the document's JSON, and
+	// backend.Run reports the fill on stderr. A reviewer that skips the
+	// whole member has still returned a verdict, and failing the run over it
+	// cost a full review cycle on a green tree (gt-b9j3o.6, om-sv4); filling
+	// every id unresolved is the reading that can never approve work by
+	// omission.
+	PriorFindingsOmitted bool `json:"-"`
 }
 
 // Parse unmarshals a verdict document and validates it against the schema.
@@ -418,13 +429,20 @@ func matchesPriorFinding(f Finding, prior []PriorFinding) bool {
 }
 
 // ParseWithPriorFindings behaves like Parse but additionally requires
-// PriorFindings to be present and complete: every id in priorIDs must be
-// classified into exactly one of resolved/unresolved/regressed. Call it when
-// the review was given --prior-findings: a backend that ignores the
-// classification instruction — whether by omitting prior_findings entirely or
-// by emitting an empty or partial classification — has not honored the
-// contract, so the run fails instead of a resubmit reading an unclassified
-// id as resolved-by-omission.
+// PriorFindings to be complete: a classification the reviewer did write must
+// put every id in priorIDs in exactly one of resolved/unresolved/regressed,
+// so a resubmit never reads an unclassified id as resolved-by-omission. Call
+// it when the review was given --prior-findings. An empty or partial
+// classification has not honored that contract and fails the run.
+//
+// A response carrying no prior_findings member at all is filled instead:
+// every id in priorIDs is recorded unresolved and Result.PriorFindingsOmitted
+// is set, so the caller reports the fill rather than failing over work whose
+// review is otherwise complete. The reviewer omitted the classification on a
+// verdict that otherwise stands, and failing there cost the landing worker a
+// whole review cycle with no verdict at all (gt-b9j3o.6, om-sv4). Unresolved
+// is the fill because it is the only bucket a missing answer supports: an id
+// om was told nothing about can never read as fixed.
 //
 // An id outside priorIDs is a different mistake: the reviewer cited a
 // finding it was not shown, which is a loose reference rather than a broken
@@ -437,8 +455,18 @@ func ParseWithPriorFindings(data []byte, priorIDs []string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	// No ids means nothing was asked for — the empty --prior-findings file
+	// that is equivalent to round 1 — so Parse's contract is the whole one.
+	if len(priorIDs) == 0 {
+		return r, nil
+	}
 	if r.PriorFindings == nil {
-		return nil, errors.New("verdict: prior_findings is required when --prior-findings was given")
+		r.PriorFindings = &PriorFindingsSummary{
+			Resolved:   []string{},
+			Unresolved: append([]string{}, priorIDs...),
+			Regressed:  []string{},
+		}
+		r.PriorFindingsOmitted = true
 	}
 	unknown, err := r.PriorFindings.validate(priorIDs)
 	if err != nil {

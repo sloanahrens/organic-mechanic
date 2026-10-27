@@ -2,16 +2,19 @@
 // prompt goes to its stdin, and its stdout must be a single JSON verdict
 // document. Any deviation — failed exec, nonzero exit, output that does not
 // parse or validate — is an execution error; a verdict is never invented on
-// the backend's behalf. Three deviations from the letter of that contract are
+// the backend's behalf. Four deviations from the letter of that contract are
 // read past, and each is announced rather than accommodated silently. Prose
 // around the document is unwrapped — om-5rh (a fence) and om-was (chat around
 // the object) both showed the backends producing it; see
 // extractSingleJSONObject for exactly how far that tolerance reaches, and
 // warnExtractedVerdict for why it is announced. A document that is the right
 // one but not JSON as written is repaired once, on the same terms; see
-// repairTrailingCommas and warnRepairedVerdict. And a finding's "line" is
-// read rather than enforced when the reviewer writes a location there that is
-// not an integer; see verdict.readLine and warnRepairedLines.
+// repairTrailingCommas and warnRepairedVerdict. A finding's "line" is read
+// rather than enforced when the reviewer writes a location there that is not
+// an integer; see verdict.readLine and warnRepairedLines. And a rework round
+// whose verdict carries no prior_findings member is filled from the ids the
+// caller gave, every one unresolved; see verdict.ParseWithPriorFindings and
+// warnAcceptedVerdict.
 // saveUnparseableOutput documents the bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
@@ -55,11 +58,14 @@ const (
 // Run executes the backend argv in dir, writes prompt to its stdin, and
 // parses its stdout as a verdict document. When priorFindingIDs is
 // non-empty (the caller supplied --prior-findings with at least one
-// entry), a response that omits prior_findings, or that does not classify
-// exactly those ids, is treated as malformed output — the classification
-// the prompt asked for is not optional once requested. An empty
-// priorFindingIDs behaves like Parse: nothing was asked, so nothing is
-// required.
+// entry), a classification the response does carry must cover exactly those
+// ids; one that leaves an id out is malformed output, because the prompt
+// asked for a complete classification once requested. A response that
+// carries no prior_findings at all is filled instead — every given id
+// recorded unresolved and reported on stderr — so a reviewer's omission
+// costs a warning, not the verdict (om-sv4; see
+// verdict.ParseWithPriorFindings). An empty priorFindingIDs behaves like
+// Parse: nothing was asked, so nothing is required.
 //
 // dir is the checkout under review, and the backend process is rooted
 // there. That argument is load-bearing for any reviewer that reads files:
@@ -186,6 +192,9 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 // warnRepairedLines.
 func warnAcceptedVerdict(res *verdict.Result, raw []byte, saved bool) {
 	warnRepairedLines(res, raw, saved)
+	if res.PriorFindingsOmitted {
+		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: no classification in the response; %d given id(s) recorded as unresolved\n", len(res.PriorFindings.Unresolved))
+	}
 	for _, id := range res.UnknownPriorRefs {
 		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: id %q is not among the prior findings given; recorded as an unknown reference\n", id)
 	}
