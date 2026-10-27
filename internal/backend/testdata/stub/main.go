@@ -77,6 +77,12 @@ func main() {
 		// resolved/unresolved pair so tests can assert the field arrives
 		// non-null without needing real classification logic here.
 		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"prior findings classified","findings":[],"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":["bbbbbbbbbbbb"],"regressed":[]}}`)
+	case "unknown-prior":
+		// Classifies the one id it was given plus one it was not, the shape
+		// that used to fail the whole review with no verdict (om-j82). om
+		// must still return a verdict, warn about the extra id, and emit a
+		// classification holding only the id it was given.
+		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"unknown prior ref","findings":[],"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":["cccccccccccc"],"regressed":[]}}`)
 	case "rework":
 		// A rework round's answer (om-b1h): one finding the earlier round
 		// also raised — same path and title, so om matches it to the prior

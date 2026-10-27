@@ -777,6 +777,31 @@ func TestRunRequiresPriorFindings(t *testing.T) {
 	}
 }
 
+// TestRunUnknownPriorRef covers om-j82 at the call site: a response that
+// classifies an id outside the --prior-findings it was given yields a
+// verdict instead of an execution error, the id is recorded on the result,
+// and Run announces it on stderr. Without the announcement the dropped
+// reference would vanish; without the recording the caller could not see it.
+func TestRunUnknownPriorRef(t *testing.T) {
+	var res *verdict.Result
+	stderr := captureStderr(t, func() {
+		var err error
+		res, err = Run(context.Background(), []string{stubPath, "unknown-prior"}, t.TempDir(), "prompt", []string{"aaaaaaaaaaaa"})
+		if err != nil {
+			t.Fatalf("Run: %v, want a verdict", err)
+		}
+	})
+	if want := []string{"cccccccccccc"}; !slices.Equal(res.UnknownPriorRefs, want) {
+		t.Errorf("UnknownPriorRefs = %v, want %v", res.UnknownPriorRefs, want)
+	}
+	if want := []string{"aaaaaaaaaaaa"}; !slices.Equal(res.PriorFindings.Resolved, want) {
+		t.Errorf("Resolved = %v, want only the given id %v", res.PriorFindings.Resolved, want)
+	}
+	if want := `id "cccccccccccc" is not among the prior findings given`; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+	}
+}
+
 // TestRunBadOutput covers the malformed-output contract: whatever the
 // backend writes, if it is not a single valid verdict document the run is
 // an execution error and no verdict is returned. These are the shapes that

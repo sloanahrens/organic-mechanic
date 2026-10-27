@@ -256,6 +256,9 @@ func TestParseWithPriorFindings(t *testing.T) {
 	if r.PriorFindings == nil || len(r.PriorFindings.Resolved) != 1 {
 		t.Errorf("PriorFindings = %+v, want one resolved", r.PriorFindings)
 	}
+	if len(r.UnknownPriorRefs) != 0 {
+		t.Errorf("UnknownPriorRefs = %v, want none for a classification of only the given ids", r.UnknownPriorRefs)
+	}
 
 	// Plain Parse never requires the field.
 	if _, err := Parse([]byte(withoutPrior)); err != nil {
@@ -266,8 +269,8 @@ func TestParseWithPriorFindings(t *testing.T) {
 // TestParseWithPriorFindingsCompleteness covers the classification
 // completeness check (om-59p rework): an empty or partial classification
 // must fail closed rather than let an unclassified id read as
-// resolved-by-omission, and an id outside the given set must be rejected
-// as unknown rather than silently accepted.
+// resolved-by-omission. An id outside the given set is not a completeness
+// failure — see TestParseWithPriorFindingsUnknownRef.
 func TestParseWithPriorFindingsCompleteness(t *testing.T) {
 	doc := func(priorFindings string) string {
 		return `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],"prior_findings":` + priorFindings + `}`
@@ -297,12 +300,6 @@ func TestParseWithPriorFindingsCompleteness(t *testing.T) {
 			wantErr:       "classified in both",
 		},
 		{
-			name:          "unknown id not among the given findings",
-			priorFindings: `{"resolved":["a","z"],"unresolved":[],"regressed":[]}`,
-			ids:           []string{"a"},
-			wantErr:       `"z" is not among`,
-		},
-		{
 			name:          "complete and exact classification passes",
 			priorFindings: `{"resolved":["a"],"unresolved":["b"],"regressed":[]}`,
 			ids:           []string{"a", "b"},
@@ -322,6 +319,39 @@ func TestParseWithPriorFindingsCompleteness(t *testing.T) {
 				t.Errorf("ParseWithPriorFindings error = %v, want containing %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestParseWithPriorFindingsUnknownRef covers om-j82: a verdict that
+// classifies an id it was not given is a loose reference, not a broken
+// contract. The run still yields a verdict, the unknown id is recorded on
+// the result, and the emitted classification holds only the ids om was
+// given, so a resubmit reading prior_findings never sees one that was not
+// in its input.
+func TestParseWithPriorFindingsUnknownRef(t *testing.T) {
+	doc := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],` +
+		`"prior_findings":{"resolved":["a","z"],"unresolved":[],"regressed":[]}}`
+	r, err := ParseWithPriorFindings([]byte(doc), []string{"a"})
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings with an unknown id: %v, want a verdict", err)
+	}
+	if want := []string{"z"}; !slices.Equal(r.UnknownPriorRefs, want) {
+		t.Errorf("UnknownPriorRefs = %v, want %v", r.UnknownPriorRefs, want)
+	}
+	if want := []string{"a"}; !slices.Equal(r.PriorFindings.Resolved, want) {
+		t.Errorf("Resolved = %v, want %v: the unknown id must be dropped from the bucket", r.PriorFindings.Resolved, want)
+	}
+
+	// The same unknown id in two buckets is one reference: it is recorded
+	// once, and it is not a double-classification of an id om was given.
+	dup := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],` +
+		`"prior_findings":{"resolved":["a","z"],"unresolved":["z"],"regressed":[]}}`
+	r, err = ParseWithPriorFindings([]byte(dup), []string{"a"})
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings with the unknown id in two buckets: %v, want a verdict", err)
+	}
+	if want := []string{"z"}; !slices.Equal(r.UnknownPriorRefs, want) {
+		t.Errorf("UnknownPriorRefs = %v, want %v (recorded once)", r.UnknownPriorRefs, want)
 	}
 }
 
