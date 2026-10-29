@@ -2,7 +2,7 @@
 
 `om` — an editorial code reviewer. Point it at a branch or diff and it returns a
 structured verdict: score, findings, approve/request_changes, exit code carrying the
-result. Designed to gate a Gas Town refinery via a formula overlay, so request_changes
+result. Designed to gate Gas Town landings via a formula overlay, so request_changes
 rides the existing send-back loop; equally usable standalone or as a CI step.
 
 **Legacy:** Gas Town's refinery gate flow is retired — see the [Status block](contrib/gastown/README.md#status-legacy-flow) for how landings are gated today.

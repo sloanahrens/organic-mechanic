@@ -200,7 +200,10 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   context related to the diff and includes results in the review prompt; when absent, om
   runs identically without it. The query contract belongs to history-man's spec.
 - **CI**: GitHub Actions on PR — test + lint jobs on the self-hosted runner; om added as
-  its own check once M1 lands (story 13).
+  its own check once M1 lands (story 13). The landing gate runs on Forgejo:
+  `.forgejo/workflows/gate.yml` runs `make gate` (lint, then test) on every push to the
+  candidate `land/**` branch, and its result is the required status context on `main`
+  (docs/landing.md).
 
 ## Testing Decisions
 
@@ -212,8 +215,12 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   cases). Golden files for assembled prompts per depth.
 - Good tests here assert external behavior (output JSON, exit codes, files written),
   never internals. Table-driven Go tests, standard library + minimal deps.
-- The gastown overlay is not tested in om's repo; it consumes the CLI contract, and its
-  proving ground is the dogfood milestone (om gating its own rig).
+- The gastown overlay is tested in om's repo: `contrib/gastown/deploy_test.go` drives
+  `deploy.sh`'s state classification, exit codes and pre-deploy guards against throwaway
+  source and rig trees, and `contrib/gastown/om_gate_test.go` drives `om-gate.sh`'s
+  source-issue mirror validation and exit-2 classification with fake `bd`/`gt`/`om` on
+  `PATH`. Its end-to-end proving ground is still the dogfood milestone (om gating its own
+  rig).
 
 ## Out of Scope
 

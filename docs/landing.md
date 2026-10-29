@@ -17,9 +17,10 @@ An automated editorial review (`om review`) also runs on the merged tree, agains
 base commit's bar: the worker reads the approve threshold from `.om.json` at the base
 commit — the per-rig `main` the branch was merged onto — and passes it as
 `--threshold <t>`. The flag overrides the threshold the merged tree's own `.om.json`
-would set, so a landing cannot move the bar it is judged against. An approve verdict at that bar lets the
-landing continue; a request_changes verdict rejects it and puts the findings on the
-work bead for rework.
+would set, so a landing cannot move the bar it is judged against. A base with no bar,
+or a bar of 0, passes no flag, and the merged tree's own `.om.json` sets the bar. An
+approve verdict at that bar lets the landing continue; a request_changes verdict rejects
+it and puts the findings on the work bead for rework.
 
 A landing that edits `.om.json` is held rather than landed on the strength of that
 automatic path, because the file that sets the review bar is itself part of the change:
