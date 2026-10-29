@@ -989,6 +989,7 @@ func realDir(t *testing.T, dir string) string {
 // dying preserved, so a backend that was failing at expiry is not masked
 // as a bare timeout.
 func TestRunTimeout(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	res, err := Run(ctx, []string{stubPath, "sleep"}, t.TempDir(), "prompt", nil)
@@ -1008,6 +1009,7 @@ func TestRunTimeout(t *testing.T) {
 // human reading gate logs can tell "infra never even started" apart from
 // "the model is taking a while" (om-xij).
 func TestRunTimeoutNoAPITraffic(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	res, err := Run(ctx, []string{stubPath, "silent-hang"}, t.TempDir(), "prompt", nil)
