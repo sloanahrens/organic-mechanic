@@ -839,6 +839,7 @@ func TestDepthFlag(t *testing.T) {
 // names the timeout and preserves what the backend said before dying —
 // the property that makes om safe to run as a merge gate.
 func TestBackendTimeout(t *testing.T) {
+	t.Parallel()
 	dir := initRepo(t, "sleep", map[string]any{"timeout": 1})
 	res := runOM(t, dir, "", "review", "--branch", "feature")
 	if res.exit != 2 {
@@ -857,6 +858,7 @@ func TestBackendTimeout(t *testing.T) {
 // TestTimeoutFlagOverridesConfig: the --timeout flag outranks the repo
 // config file. Config allows 600s; the flag times the run out at 1s.
 func TestTimeoutFlagOverridesConfig(t *testing.T) {
+	t.Parallel()
 	dir := initRepo(t, "sleep", map[string]any{"timeout": 600})
 	res := runOM(t, dir, "", "review", "--branch", "feature", "--timeout", "1")
 	if res.exit != 2 {
@@ -1268,10 +1270,12 @@ func TestConfigErrorIsStillTheFirstStderrWrite(t *testing.T) {
 	}
 }
 
-// withHistoryMan adds a history_man block naming a fake hm, running body,
-// to dir's staged operator config, and returns where the fake records its
-// argv.
-func withHistoryMan(t *testing.T, dir, body string) string {
+// withHistoryMan adds a history_man block naming a fake hm, running body
+// under a timeoutSeconds deadline, to dir's staged operator config, and
+// returns where the fake records its argv. A test that makes the call
+// overrun passes the smallest timeout the config accepts, so it waits 1 s
+// rather than the 5 s a 30 s hm body would otherwise cost it.
+func withHistoryMan(t *testing.T, dir, body string, timeoutSeconds int) string {
 	t.Helper()
 	hmDir := t.TempDir()
 	bin := filepath.Join(hmDir, "hm")
@@ -1289,7 +1293,7 @@ func withHistoryMan(t *testing.T, dir, body string) string {
 	if err := json.Unmarshal(data, &op); err != nil {
 		t.Fatal(err)
 	}
-	op["history_man"] = map[string]any{"binary": bin, "timeout": 5}
+	op["history_man"] = map[string]any{"binary": bin, "timeout": timeoutSeconds}
 	out, _ := json.Marshal(op)
 	writeFile(t, dir, operatorConfigStage, string(out))
 	return argv
@@ -1299,7 +1303,7 @@ func withHistoryMan(t *testing.T, dir, body string) string {
 // the trust boundary, and om hands hm the reviewed range.
 func TestHistoryManEnrichesThePrompt(t *testing.T) {
 	dir := initRepo(t, "echo", nil)
-	argv := withHistoryMan(t, dir, `echo '{"query":{},"hits":[{"kind":"verdict","rig":"gt","id":"mr:abc","title":"om request_changes 0.4: greeting is hard-coded","body":"[major] greet.go:3 — greeting is hard-coded","via":"path","provenance":{"rig":"gt","mr":"gt-wisp-a","reviewed_sha":"abcdef123"}}]}'`)
+	argv := withHistoryMan(t, dir, `echo '{"query":{},"hits":[{"kind":"verdict","rig":"gt","id":"mr:abc","title":"om request_changes 0.4: greeting is hard-coded","body":"[major] greet.go:3 — greeting is hard-coded","via":"path","provenance":{"rig":"gt","mr":"gt-wisp-a","reviewed_sha":"abcdef123"}}]}'`, 5)
 	res := runOM(t, dir, "", "review", "--base", "main", "--head", "feature")
 	if res.exit != 0 {
 		t.Fatalf("exit %d\n%s", res.exit, res.stderr)
@@ -1319,15 +1323,23 @@ func TestHistoryManEnrichesThePrompt(t *testing.T) {
 // Any hm failure is a warning: same exit code and verdict as with no
 // history_man at all, and no history section.
 func TestHistoryManFailureNeverFailsTheReview(t *testing.T) {
-	for name, body := range map[string]string{
-		"exit 2":  "echo 'postgres unreachable' >&2; exit 2",
-		"garbage": "echo not-json",
-		"timeout": "exec sleep 30",
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body    string
+		timeout int
+	}{
+		"exit 2":  {"echo 'postgres unreachable' >&2; exit 2", 5},
+		"garbage": {"echo not-json", 5},
+		// 1 s is the smallest history_man timeout config accepts: the run
+		// still outlives a real deadline, but the test waits 1 s for it
+		// rather than 5.
+		"timeout": {"exec sleep 30", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			plain := runOM(t, initRepo(t, "echo", nil), "", "review", "--base", "main", "--head", "feature")
 			dir := initRepo(t, "echo", nil)
-			withHistoryMan(t, dir, body)
+			withHistoryMan(t, dir, tc.body, tc.timeout)
 			res := runOM(t, dir, "", "review", "--base", "main", "--head", "feature")
 			if res.exit != plain.exit || res.exit != 0 {
 				t.Fatalf("exit %d, want %d (as without history_man)\n%s", res.exit, plain.exit, res.stderr)
