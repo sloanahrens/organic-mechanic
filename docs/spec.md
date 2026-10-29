@@ -182,6 +182,15 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   backend command is operator configuration — user file or `--backend` only — because
   the config is read from the checkout under review, which must not choose the model
   that judges it.
+- **Approve threshold (`--threshold <t>`)**: the threshold is configurable from all four
+  layers, with precedence **flag > repo `.om.json` > user file > built-in default**
+  (0.60). The flag is applied after both files are merged (internal/config/config.go),
+  so it overrides either one for that run. A value it rejects — not a number, or outside
+  `[0.0, 1.0]` — is an execution error, never the "config error" label a value merged
+  from a file carries (see exit codes). It exists so a caller can hold a change to a bar
+  the change cannot set itself: gastown's landing worker passes the base commit's
+  threshold this way, and a landing whose diff edits `.om.json` is held rather than
+  landed automatically (docs/landing.md).
 - **Gastown overlay**: ships in om's repo as a formula overlay + rig directive (the
   pattern gastown's contrib-harnesses already use). Registers om as a named pre-merge
   gate; on exit 1 it routes findings into the MR bead's notes so the existing FIX_NEEDED
