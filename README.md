@@ -159,6 +159,15 @@ reviewer unrestricted in the first place (om-4ne).
 Both files are optional; a missing file is skipped silently, while a malformed
 file (bad JSON, unknown fields, invalid values) is an error.
 
+**`--threshold <t>` is the flag arm of that precedence.** Like `--depth` and
+`--timeout`, it is applied after both files are merged (`internal/config/config.go`),
+so it beats the repo's `.om.json` and the user file for that run. It must be a number
+in `[0.0, 1.0]`; a value that does not parse, or lands outside the range, is an
+execution error (exit 2) — not the file-sourced "config error" a bad `.om.json` value
+produces, since this value came from the caller. A caller that must not let the
+reviewed tree set its own bar passes it: gastown's landing worker reviews a landing
+against the base commit's threshold this way (see [docs/landing.md](docs/landing.md)).
+
 ```json
 {
   "threshold": 0.6,
