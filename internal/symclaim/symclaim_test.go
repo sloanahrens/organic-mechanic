@@ -124,8 +124,10 @@ func (f fakeTree) Read(path string) (string, error) {
 }
 
 // TestDeclares pins what counts as a declaration: the finding says the symbol
-// is missing, so a line that only mentions it leaves the claim standing. Each
-// case is one line of the tree, with the file it sits in.
+// is missing, so a line that only mentions it leaves the claim standing, and a
+// declaration the finding's own name could not reach from where it is written
+// is not about that finding at all. Each case is one line of the tree, with the
+// file it sits in and the file the finding names.
 func TestDeclares(t *testing.T) {
 	const (
 		blockFile = `package util
@@ -142,43 +144,55 @@ func use() {
 	)
 
 	cases := []struct {
-		name   string
-		path   string
-		line   int
-		text   string
-		symbol string
-		files  map[string]string
-		want   bool
+		name    string
+		path    string
+		finding string
+		line    int
+		text    string
+		symbol  string
+		files   map[string]string
+		want    bool
 	}{
-		{name: "a function", path: "a.go", line: 1, text: "func ValidateVersion(opts Options) error {", symbol: "ValidateVersion", want: true},
-		{name: "a generic function", path: "a.go", line: 1, text: "func ValidateVersion[T any](v T) error {", symbol: "ValidateVersion", want: true},
-		{name: "a method", path: "a.go", line: 1, text: "func (o Options) ValidateVersion() error {", symbol: "ValidateVersion", want: true},
-		{name: "a type", path: "a.go", line: 1, text: "type Options struct {", symbol: "Options", want: true},
-		{name: "a const", path: "a.go", line: 1, text: "const Options = 3", symbol: "Options", want: true},
-		{name: "a var", path: "a.go", line: 1, text: "var Options = map[string]bool{}", symbol: "Options", want: true},
-		{name: "a name in a const group", path: "a.go", line: 4, text: "\thelperVar = 1", symbol: "helperVar", files: map[string]string{"a.go": blockFile}, want: true},
-		{name: "an assignment inside a function", path: "a.go", line: 9, text: "\thelperVar = 3", symbol: "helperVar", files: map[string]string{"a.go": blockFile}, want: false},
-		{name: "a call site", path: "a.go", line: 1, text: "\tfailingWriter{}", symbol: "failingWriter", want: false},
-		{name: "a comment", path: "a.go", line: 1, text: "// failingWriter is used but never declared", symbol: "failingWriter", want: false},
-		{name: "a string", path: "a.go", line: 1, text: `s := "failingWriter is used but never declared"`, symbol: "failingWriter", want: false},
-		{name: "a short declaration", path: "a.go", line: 1, text: "failingWriter := newFailingWriter()", symbol: "failingWriter", want: false},
-		{name: "a comparison", path: "a.go", line: 1, text: "failingWriter == nil", symbol: "failingWriter", want: false},
-		{name: "a shell function", path: "run.sh", line: 1, text: "canonicalPath() {", symbol: "canonicalPath", want: true},
-		{name: "a shell function keyword", path: "run.sh", line: 1, text: "function canonicalPath {", symbol: "canonicalPath", want: true},
-		{name: "a shell assignment", path: "run.sh", line: 1, text: "canonicalPath=/usr/bin/realpath", symbol: "canonicalPath", want: false},
-		{name: "a document that names the symbol", path: "README.md", line: 1, text: "`failingWriter` is used by the test", symbol: "failingWriter", want: false},
-		{name: "a language om cannot read", path: "main.rs", line: 1, text: "fn failingWriter() {}", symbol: "failingWriter", want: false},
+		{name: "a function", path: "a.go", finding: "a.go", line: 1, text: "func ValidateVersion(opts Options) error {", symbol: "ValidateVersion", want: true},
+		{name: "a generic function", path: "a.go", finding: "a.go", line: 1, text: "func ValidateVersion[T any](v T) error {", symbol: "ValidateVersion", want: true},
+		{name: "a method", path: "a.go", finding: "a.go", line: 1, text: "func (o Options) ValidateVersion() error {", symbol: "ValidateVersion", want: true},
+		{name: "a type", path: "a.go", finding: "a.go", line: 1, text: "type Options struct {", symbol: "Options", want: true},
+		{name: "a const", path: "a.go", finding: "a.go", line: 1, text: "const Options = 3", symbol: "Options", want: true},
+		{name: "a var", path: "a.go", finding: "a.go", line: 1, text: "var Options = map[string]bool{}", symbol: "Options", want: true},
+		{name: "a name in a const group", path: "a.go", finding: "a.go", line: 4, text: "\thelperVar = 1", symbol: "helperVar", files: map[string]string{"a.go": blockFile}, want: true},
+		{name: "an assignment inside a function", path: "a.go", finding: "a.go", line: 9, text: "\thelperVar = 3", symbol: "helperVar", files: map[string]string{"a.go": blockFile}, want: false},
+		{name: "a call site", path: "a.go", finding: "a.go", line: 1, text: "\tfailingWriter{}", symbol: "failingWriter", want: false},
+		{name: "a comment", path: "a.go", finding: "a.go", line: 1, text: "// failingWriter is used but never declared", symbol: "failingWriter", want: false},
+		{name: "a string", path: "a.go", finding: "a.go", line: 1, text: `s := "failingWriter is used but never declared"`, symbol: "failingWriter", want: false},
+		{name: "a short declaration", path: "a.go", finding: "a.go", line: 1, text: "failingWriter := newFailingWriter()", symbol: "failingWriter", want: false},
+		{name: "a comparison", path: "a.go", finding: "a.go", line: 1, text: "failingWriter == nil", symbol: "failingWriter", want: false},
+		{name: "a declaration in another directory", path: "a/a.go", finding: "b/b.go", line: 1, text: "type Options struct {", symbol: "Options", want: false},
+		{name: "a declaration in the same directory", path: "b/other.go", finding: "b/b.go", line: 1, text: "type Options struct {", symbol: "Options", want: true},
+		{name: "a declaration in a directory below the finding's", path: "b/inner/a.go", finding: "b/b.go", line: 1, text: "type Options struct {", symbol: "Options", want: false},
+		{name: "a _test.go declaration for a finding outside one", path: "a_test.go", finding: "a.go", line: 1, text: "func helper() {", symbol: "helper", want: false},
+		{name: "a _test.go declaration for a finding in a test file", path: "a_test.go", finding: "b_test.go", line: 1, text: "func helper() {", symbol: "helper", want: true},
+		{name: "a finding with no path", path: "a.go", finding: "", line: 1, text: "type Options struct {", symbol: "Options", want: false},
+		{name: "a shell function", path: "run.sh", finding: "run.sh", line: 1, text: "canonicalPath() {", symbol: "canonicalPath", want: true},
+		{name: "a shell function keyword", path: "run.sh", finding: "run.sh", line: 1, text: "function canonicalPath {", symbol: "canonicalPath", want: true},
+		{name: "a shell assignment", path: "run.sh", finding: "run.sh", line: 1, text: "canonicalPath=/usr/bin/realpath", symbol: "canonicalPath", want: false},
+		{name: "a shell function in another directory", path: "lib/run.sh", finding: "bin/run.sh", line: 1, text: "canonicalPath() {", symbol: "canonicalPath", want: false},
+		{name: "a shell function in the same directory", path: "bin/helper.sh", finding: "bin/run.sh", line: 1, text: "canonicalPath() {", symbol: "canonicalPath", want: true},
+		{name: "a Go declaration for a shell finding", path: "bin/decl.go", finding: "bin/run.sh", line: 1, text: "type canonicalPath struct{}", symbol: "canonicalPath", want: false},
+		{name: "a shell declaration for a Go finding", path: "bin/helper.sh", finding: "bin/run.go", line: 1, text: "canonicalPath() {", symbol: "canonicalPath", want: false},
+		{name: "a Go declaration for a finding in a document", path: "a/a.go", finding: "a/README.md", line: 1, text: "type Options struct {", symbol: "Options", want: false},
+		{name: "a document that names the symbol", path: "README.md", finding: "a.go", line: 1, text: "`failingWriter` is used by the test", symbol: "failingWriter", want: false},
+		{name: "a language om cannot read", path: "main.rs", finding: "a.go", line: 1, text: "fn failingWriter() {}", symbol: "failingWriter", want: false},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			tree := fakeTree{files: c.files}
-			got, err := declares(Occurrence{Path: c.path, Line: c.line, Text: c.text}, c.symbol, tree.Read)
+			got, err := declares(Occurrence{Path: c.path, Line: c.line, Text: c.text}, c.symbol, c.finding, tree.Read)
 			if err != nil {
 				t.Fatalf("declares: %v", err)
 			}
 			if got != c.want {
-				t.Errorf("declares(%q in %s) = %v, want %v", c.text, c.path, got, c.want)
+				t.Errorf("declares(%q in %s, finding %s) = %v, want %v", c.text, c.path, c.finding, got, c.want)
 			}
 		})
 	}
@@ -209,10 +223,129 @@ func TestResolve(t *testing.T) {
 			name:     "declared in a file the change does not touch",
 			findings: []verdict.Finding{claim},
 			tree: fakeTree{occurrences: map[string][]Occurrence{
-				"helperVar": {{Path: "internal/util/decl.go", Line: 41, Text: "type helperVar struct{}"}},
+				"helperVar": {{Path: "decl.go", Line: 41, Text: "type helperVar struct{}"}},
 			}},
 			wantSev:    []verdict.Severity{verdict.SeverityInfo},
-			wantDetail: "helperVar at internal/util/decl.go:41 — declared outside this change",
+			wantDetail: "helperVar at decl.go:41 — declared outside this change",
+		},
+		{
+			// The om-zz7k repro: the claim is about b/, and an unqualified
+			// name in b/ can only be satisfied inside b/, so a declaration in
+			// a/ says nothing about it. Lowering on it withdraws a real
+			// defect.
+			name: "a declaration in another package keeps the major",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b.go",
+				Title:    "Options is used but never declared",
+				Detail:   "b/b.go uses Options without declaring it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"Options": {{Path: "a/a.go", Line: 3, Text: "type Options struct{}"}},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+		},
+		{
+			name: "a declaration in the finding's own directory lowers",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b.go",
+				Title:    "Options is used but never declared",
+				Detail:   "b/b.go uses Options without declaring it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"Options": {{Path: "b/other.go", Line: 7, Text: "type Options struct{}"}},
+			}},
+			wantSev:    []verdict.Severity{verdict.SeverityInfo},
+			wantDetail: "Options at b/other.go:7 — declared outside this change",
+		},
+		{
+			name:     "a _test.go declaration keeps the major for a finding outside one",
+			findings: []verdict.Finding{claim},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {{Path: "a_test.go", Line: 5, Text: "func helperVar() {"}},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+		},
+		{
+			name: "a _test.go declaration lowers a finding in a test file",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b_test.go",
+				Title:    "helperVar is used but never declared",
+				Detail:   "the test uses helperVar without declaring it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {{Path: "b/a_test.go", Line: 5, Text: "func helperVar() {"}},
+			}},
+			wantSev:    []verdict.Severity{verdict.SeverityInfo},
+			wantDetail: "helperVar at b/a_test.go:5 — declared outside this change",
+		},
+		{
+			name: "a declaration in a sibling directory keeps the major",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b.go",
+				Title:    "Options is used but never declared",
+				Detail:   "b/b.go uses Options without declaring it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"Options": {{Path: "b/inner/a.go", Line: 3, Text: "type Options struct{}"}},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+		},
+		{
+			name: "a shell function in another directory keeps the major",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "bin/run.sh",
+				Title:    "canonicalPath is used but never declared",
+				Detail:   "bin/run.sh calls canonicalPath without defining it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"canonicalPath": {{Path: "lib/run.sh", Line: 1, Text: "canonicalPath() {"}},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+		},
+		{
+			name: "a shell function in the same directory lowers",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "bin/run.sh",
+				Title:    "canonicalPath is used but never declared",
+				Detail:   "bin/run.sh calls canonicalPath without defining it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"canonicalPath": {{Path: "bin/helper.sh", Line: 1, Text: "canonicalPath() {"}},
+			}},
+			wantSev:    []verdict.Severity{verdict.SeverityInfo},
+			wantDetail: "canonicalPath at bin/helper.sh:1 — declared outside this change",
+		},
+		{
+			name: "a declaration in another language keeps the major",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "bin/run.sh",
+				Title:    "canonicalPath is used but never declared",
+				Detail:   "bin/run.sh calls canonicalPath without defining it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"canonicalPath": {{Path: "bin/decl.go", Line: 3, Text: "type canonicalPath struct{}"}},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+		},
+		{
+			name: "a finding with no path lowers nothing",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "",
+				Title:    "helperVar is used but never declared",
+				Detail:   "the change uses helperVar without declaring it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {{Path: "decl.go", Line: 3, Text: "var helperVar = 1"}},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
 			name:     "only mentioned, never declared, keeps the major",
@@ -228,9 +361,9 @@ func TestResolve(t *testing.T) {
 		{
 			name:     "declared only in a changed file keeps the major",
 			findings: []verdict.Finding{claim},
-			changed:  []string{"internal/util/decl.go"},
+			changed:  []string{"decl.go"},
 			tree: fakeTree{occurrences: map[string][]Occurrence{
-				"helperVar": {{Path: "internal/util/decl.go", Line: 41, Text: "type helperVar struct{}"}},
+				"helperVar": {{Path: "decl.go", Line: 41, Text: "type helperVar struct{}"}},
 			}},
 			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
@@ -252,9 +385,9 @@ func TestResolve(t *testing.T) {
 			findings: []verdict.Finding{claim},
 			tree: fakeTree{
 				occurrences: map[string][]Occurrence{
-					"helperVar": {{Path: "internal/util/decl.go", Line: 3, Text: "\thelperVar = 1"}},
+					"helperVar": {{Path: "decl.go", Line: 3, Text: "\thelperVar = 1"}},
 				},
-				readError: "internal/util/decl.go",
+				readError: "decl.go",
 			},
 			wantSev: []verdict.Severity{verdict.SeverityMajor},
 			wantErr: true,
@@ -301,6 +434,7 @@ func TestResolve(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			original := c.findings[0].Detail
 			res := &verdict.Result{Findings: c.findings}
 			outcomes, err := Resolve(res, c.changed, diff, c.tree)
 			if (err != nil) != c.wantErr {
@@ -315,8 +449,8 @@ func TestResolve(t *testing.T) {
 				if !strings.Contains(res.Findings[0].Detail, c.wantDetail) {
 					t.Errorf("lowered detail = %q, want it to hold %q", res.Findings[0].Detail, c.wantDetail)
 				}
-				if !strings.Contains(res.Findings[0].Detail, "the change uses helperVar without declaring it") {
-					t.Errorf("lowered detail lost the reviewer's own text: %q", res.Findings[0].Detail)
+				if !strings.Contains(res.Findings[0].Detail, original) {
+					t.Errorf("lowered detail lost the reviewer's own text %q: %q", original, res.Findings[0].Detail)
 				}
 			}
 			if len(outcomes) > 0 {
