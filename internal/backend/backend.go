@@ -59,6 +59,25 @@ const (
 	cmuxShimMarker       = "cmux-cli-shims"
 )
 
+// Options carries what Run cannot take from its positional arguments.
+type Options struct {
+	// RawDir is where this run's backend-output artifacts are written:
+	// rawStdoutFile for an answer, rawReaskFile for the re-ask. Empty means
+	// os.TempDir(), the shared directory an operator looks in by hand. It is
+	// an argument rather than a package variable so that a caller — a test
+	// above all — pins where a run writes without mutating process-wide
+	// state a concurrent run would share.
+	RawDir string
+}
+
+// rawDir is where this run's artifacts go; see Options.RawDir.
+func (o Options) rawDir() string {
+	if o.RawDir == "" {
+		return os.TempDir()
+	}
+	return o.RawDir
+}
+
 // Run executes the backend argv in dir, writes prompt to its stdin, and
 // parses its stdout as a verdict document. When priorFindingIDs is
 // non-empty (the caller supplied --prior-findings with at least one
@@ -77,6 +96,15 @@ const (
 // invocations see that second spawn only on a run that would otherwise have
 // failed, and never see the review prompt sent again.
 //
+// The re-ask has three outcomes and only one of them is a verdict. A
+// corrected answer that reads is the run's result. An answer that reads no
+// better spends the whole budget of one, and a re-ask the OS refuses to
+// spawn is not retried either: both end the run with the first answer's
+// error, which names the bytes om could not read, and which of the two
+// happened is one stderr line beside that error.
+//
+// opts pins where this run's backend-output artifacts go; see Options.RawDir.
+//
 // dir is the checkout under review, and the backend process is rooted
 // there. That argument is load-bearing for any reviewer that reads files:
 // the claude CLI's Read/Grep/Glob resolve a repo-relative path against the
@@ -90,7 +118,8 @@ const (
 // ClaudeBackendUnconfined is refused below — inheriting om's cwd is the
 // defect, not a default, and a caller that forgets the argument should
 // learn it from an error rather than from a review of the wrong repo.
-func Run(ctx context.Context, argv []string, dir string, prompt string, priorFindingIDs []string) (*verdict.Result, error) {
+func Run(ctx context.Context, argv []string, dir string, prompt string, priorFindingIDs []string, opts Options) (*verdict.Result, error) {
+	rawDir := opts.rawDir()
 	if len(argv) == 0 || argv[0] == "" {
 		return nil, errors.New("backend: command must name a program")
 	}
@@ -115,7 +144,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		return nil, err
 	}
 	out := unfence(stdout)
-	res, err := readVerdict(argv[0], out, priorFindingIDs, rawStdoutFile)
+	res, err := readVerdict(argv[0], out, rawDir, rawStdoutFile, priorFindingIDs)
 	if err == nil {
 		return res, nil
 	}
@@ -141,7 +170,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: %v\n", rerr)
 		return nil, err
 	}
-	corrected, cerr := readVerdict(argv[0], unfence(second), priorFindingIDs, rawReaskFile)
+	corrected, cerr := readVerdict(argv[0], unfence(second), rawDir, rawReaskFile, priorFindingIDs)
 	if cerr != nil {
 		// One re-ask is the whole budget: a second answer that is no better
 		// ends the run with the error the first one earned, and the corrected
@@ -207,10 +236,10 @@ func runBackend(ctx context.Context, argv []string, dir, prompt string) (string,
 // name is the program, for the error a caller reads; file is the raw-stdout
 // artifact this answer's bytes are saved under when it yields no verdict, so
 // the request's bytes and the re-ask's never overwrite each other.
-func readVerdict(name, out string, priorFindingIDs []string, file string) (*verdict.Result, error) {
+func readVerdict(name, out, rawDir, file string, priorFindingIDs []string) (*verdict.Result, error) {
 	res, err := parseVerdict(out, priorFindingIDs)
 	if err == nil {
-		warnAcceptedVerdict(res, []byte(out), false, file)
+		warnAcceptedVerdict(rawDir, res, []byte(out), false, file)
 		return res, nil
 	}
 	// Parse rejected the output as written. Before reporting that, offer it
@@ -224,13 +253,13 @@ func readVerdict(name, out string, priorFindingIDs []string, file string) (*verd
 		// No document in there, or more than one: the output as written is
 		// all om has to report on — and, since it is also what om could not
 		// read, all it leaves behind.
-		where := saveUnparseableOutput(file, []byte(out))
+		where := saveUnparseableOutput(rawDir, file, []byte(out))
 		return nil, fmt.Errorf("backend: %s: malformed output (%s): %w", name, where, err)
 	}
 	extracted, xerr := parseVerdict(string(obj), priorFindingIDs)
 	if xerr == nil {
-		warnExtractedVerdict([]byte(out), offsets, file)
-		warnAcceptedVerdict(extracted, []byte(out), true, file)
+		warnExtractedVerdict(rawDir, []byte(out), offsets, file)
+		warnAcceptedVerdict(rawDir, extracted, []byte(out), true, file)
 		return extracted, nil
 	}
 	// The document is the right one but is not JSON as written. The slips om
@@ -239,8 +268,8 @@ func readVerdict(name, out string, priorFindingIDs []string, file string) (*verd
 	// 2026-10-30 (om-90a) — so the object gets a single repair attempt before
 	// the failure is final; see repairVerdict.
 	if repaired, rep, ok := repairVerdict(string(obj), priorFindingIDs, xerr); ok {
-		warnRepairedVerdict([]byte(out), rep, file)
-		warnAcceptedVerdict(repaired, []byte(out), true, file)
+		warnRepairedVerdict(rawDir, []byte(out), rep, file)
+		warnAcceptedVerdict(rawDir, repaired, []byte(out), true, file)
 		return repaired, nil
 	}
 	// There is exactly one object, and the object is what failed — a
@@ -250,7 +279,7 @@ func readVerdict(name, out string, priorFindingIDs []string, file string) (*verd
 	// operator; say where om looked and what it found there instead. The
 	// output is left on disk here too: an object that broke syntax partway is
 	// precisely the shape the operator needs the bytes for.
-	where := saveUnparseableOutput(file, []byte(out))
+	where := saveUnparseableOutput(rawDir, file, []byte(out))
 	return nil, fmt.Errorf("backend: %s: malformed output (%s): object at bytes [%d,%d): %w", name, where, offsets[0], offsets[1], xerr)
 }
 
@@ -288,8 +317,8 @@ func warnReaskedVerdict() {
 // it the tolerance would be invisible. saved means an earlier announcement on
 // this path already wrote the backend's output under the shared name; see
 // warnRepairedLines. file is that name.
-func warnAcceptedVerdict(res *verdict.Result, raw []byte, saved bool, file string) {
-	warnRepairedLines(res, raw, saved, file)
+func warnAcceptedVerdict(rawDir string, res *verdict.Result, raw []byte, saved bool, file string) {
+	warnRepairedLines(rawDir, res, raw, saved, file)
 	if res.PriorFindingsOmitted {
 		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: no classification in the response; %d given id(s) recorded as unresolved\n", len(res.PriorFindings.Unresolved))
 	}

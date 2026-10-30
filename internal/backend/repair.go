@@ -466,7 +466,7 @@ func isJSONSyntaxError(err error) bool {
 // verifiable. See warnExtractedVerdict on why "raw" means the post-unfence
 // buffer rather than stdout's bytes verbatim. file names the artifact, which
 // Run varies between an answer and the re-ask for one.
-func warnRepairedVerdict(raw []byte, rep repairs, file string) {
+func warnRepairedVerdict(dir string, raw []byte, rep repairs, file string) {
 	if rep.commas > 0 {
 		fmt.Fprintf(os.Stderr, "om: repaired verdict: removed %d trailing %s before a closing brace or bracket\n",
 			rep.commas, plural(rep.commas, "comma", "commas"))
@@ -479,8 +479,8 @@ func warnRepairedVerdict(raw []byte, rep repairs, file string) {
 		fmt.Fprintf(os.Stderr, "om: repaired verdict: removed %d stray closing %s after an object's value\n",
 			rep.brackets, plural(rep.brackets, "bracket", "brackets"))
 	}
-	path := rawStdoutPath(file)
-	if err := saveRawStdout(file, raw); err != nil {
+	path := rawStdoutPath(dir, file)
+	if err := saveRawStdout(dir, file, raw); err != nil {
 		// The verdict is good; a diagnostic that could not be written must
 		// not turn an accepted review into an execution error, and must not
 		// pass unmentioned either.
@@ -504,7 +504,7 @@ func warnRepairedVerdict(raw []byte, rep repairs, file string) {
 // bytes to that name (extraction and the punctuation repair both save as
 // they announce), so that the artifact is named once per run rather than
 // once per repair. file is that name.
-func warnRepairedLines(res *verdict.Result, raw []byte, saved bool, file string) {
+func warnRepairedLines(dir string, res *verdict.Result, raw []byte, saved bool, file string) {
 	repairs := res.LineRepairs
 	if repairs == nil {
 		return
@@ -518,8 +518,8 @@ func warnRepairedLines(res *verdict.Result, raw []byte, saved bool, file string)
 	if saved {
 		return
 	}
-	path := rawStdoutPath(file)
-	if err := saveRawStdout(file, raw); err != nil {
+	path := rawStdoutPath(dir, file)
+	if err := saveRawStdout(dir, file, raw); err != nil {
 		fmt.Fprintf(os.Stderr, "om: saving backend output to %s: %v\n", path, err)
 		return
 	}

@@ -453,7 +453,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// becomes a bounded execution error instead of a stalled pipeline.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
-	res, err := backend.Run(ctx, cfg.Backend, root, p, priorFindingIDs)
+	res, err := backend.Run(ctx, cfg.Backend, root, p, priorFindingIDs, backend.Options{})
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("backend timed out after %ds: %w", cfg.TimeoutSeconds, err)

@@ -271,6 +271,19 @@ func main() {
 		default:
 			fmt.Println("I reviewed the change and it looks pretty good overall!")
 		}
+	case "reask-spawn-fail":
+		// The re-ask om makes is a second spawn of this same argv, so the one
+		// way a test can drive Run's spawn-failure branch from a real backend
+		// is to make that second spawn impossible: this run answers with prose
+		// and then deletes the executable it was started from. The test hands
+		// the stub a private copy for it, since TestMain builds one binary for
+		// the whole package.
+		recordInvocation(prompt)
+		fmt.Println("I reviewed the change and it looks pretty good overall!")
+		if err := os.Remove(os.Args[0]); err != nil {
+			fmt.Fprintln(os.Stderr, "stub: remove self:", err)
+			os.Exit(4)
+		}
 	case "symbolic-line":
 		// The shape om-3mn is filed for: a reviewer with no single line to
 		// name writes the location in "line" instead — a symbol, or a stage
