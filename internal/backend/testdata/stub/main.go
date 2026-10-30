@@ -127,6 +127,7 @@ func main() {
 		fmt.Println("```json")
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 	case "malformed":
+		recordInvocation(prompt)
 		fmt.Println("I reviewed the change and it looks pretty good overall!")
 	case "preamble":
 		// The om-was shape: a chat-tuned backend introduces the document
@@ -141,6 +142,7 @@ func main() {
 	case "two-objects":
 		// Two candidate documents: om has no basis for preferring either,
 		// so the output stays malformed rather than one being picked.
+		recordInvocation(prompt)
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"first","findings":[]}`)
 		fmt.Println()
 		fmt.Println(`{"score":0.2,"verdict":"request_changes","summary":"second","findings":[]}`)
@@ -153,6 +155,7 @@ func main() {
 	case "unterminated":
 		// An object that never closes, in prose: the document was begun
 		// and abandoned, which is not a document.
+		recordInvocation(prompt)
 		fmt.Println("Here is my verdict:")
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"unterminated","findings":[]`)
 	case "nested-braces":
@@ -272,9 +275,33 @@ func main() {
 			fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 		case n == 1 && mode == "reask-after-repair":
 			fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
+		case mode == "reask-fails":
+			// The first answer is one complete-looking object the punctuation
+			// repair cannot fix (an unquoted value), so the re-ask is earned;
+			// the second is prose, which is neither the verdict nor the first
+			// answer's words. A prose-only first answer would earn no re-ask at
+			// all (om-y85).
+			if n == 1 {
+				fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
+				return
+			}
+			fmt.Println("I reviewed the change and it looks pretty good overall!")
 		default:
 			fmt.Println("I reviewed the change and it looks pretty good overall!")
 		}
+	case "truncated-object":
+		// A cut-off verdict with no prose around it: the answer stops after
+		// the finding object closes but before the verdict object does, so
+		// no document was ever finished (om-y85).
+		recordInvocation(prompt)
+		fmt.Print(`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}`)
+	case "truncated-array-in-findings":
+		// The verdict object closes, but the findings array inside it never
+		// does — the brace that should have been a bracket is the last byte.
+		// Braces balance, so extraction finds one object, and only the parse
+		// error's position says the document was cut off (om-y85 review).
+		recordInvocation(prompt)
+		fmt.Print(`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}}`)
 	case "reask-truncated":
 		// The shape om-y85 was filed for: a request_changes verdict cut off
 		// before its object closes, here mid-string inside the only finding.
@@ -318,12 +345,14 @@ func main() {
 	case "reask-spawn-fail":
 		// The re-ask om makes is a second spawn of this same argv, so the one
 		// way a test can drive Run's spawn-failure branch from a real backend
-		// is to make that second spawn impossible: this run answers with prose
-		// and then deletes the executable it was started from. The test hands
-		// the stub a private copy for it, since TestMain builds one binary for
-		// the whole package.
+		// is to make that second spawn impossible: this run answers with one
+		// complete-looking object the repair cannot fix (an unquoted value),
+		// which earns the re-ask, and then deletes the executable it was
+		// started from. A prose-only answer would earn no re-ask at all
+		// (om-y85). The test hands the stub a private copy for it, since
+		// TestMain builds one binary for the whole package.
 		recordInvocation(prompt)
-		fmt.Println("I reviewed the change and it looks pretty good overall!")
+		fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
 		if err := os.Remove(os.Args[0]); err != nil {
 			fmt.Fprintln(os.Stderr, "stub: remove self:", err)
 			os.Exit(4)

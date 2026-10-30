@@ -19,9 +19,11 @@
 // alone — a short second request carrying the text om could not read — so a
 // bad shape costs one short exchange instead of a whole second review; see
 // reaskPrompt and warnReaskedVerdict. That second request is only for an
-// answer that was all there and mispunctuated: an answer that stopped before
-// its document closed is not re-asked, and a corrected answer is taken only
-// when it carries the first answer's words; see reaskable and sameWords.
+// answer that holds exactly one document, all there, written with the
+// punctuation wrong: an answer that stopped before its document closed, and
+// one holding no single document for om to correct, are not re-asked, and a
+// corrected answer is taken only when it carries the first answer's words;
+// see reaskable and sameWords.
 // saveUnparseableOutput documents the bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
@@ -95,14 +97,15 @@ func (o Options) rawDir() string {
 // verdict.ParseWithPriorFindings). An empty priorFindingIDs behaves like
 // Parse: nothing was asked, so nothing is required.
 //
-// An answer that yields no verdict because it could not be read as JSON at
-// all earns one short second request for the verdict alone, so a run spawns
-// the backend at most twice; see reaskPrompt. Callers that bill or count
-// invocations see that second spawn only on a run that would otherwise have
-// failed, and never see the review prompt sent again. An answer that stopped
-// before its document closed is not re-asked at all: the request carries no
-// diff, so the backend could only finish the verdict from nothing; see
-// reaskable.
+// An answer that holds exactly one document and could not be read as JSON
+// because its punctuation is wrong earns one short second request for the
+// verdict alone, so a run spawns the backend at most twice; see reaskPrompt.
+// Callers that bill or count invocations see that second spawn only on a run
+// that would otherwise have failed, and never see the review prompt sent
+// again. Two shapes are not re-asked at all, because the request carries no
+// diff and could only be answered from nothing: an answer that stopped
+// before its document closed, and an answer with no single document in it
+// (prose only, or two documents); see reaskable.
 //
 // The re-ask has four outcomes and only one of them is a verdict. A
 // corrected answer that reads and carries the first answer's words is the
@@ -322,33 +325,58 @@ func reaskPrompt(malformed string) string {
 
 // unexpectedEOFMessage is encoding/json's message for an answer that ended
 // before its JSON did. json.SyntaxError keeps its message unexported, so the
-// text is what reaskable has to compare; it has been stable in the standard
-// library for the whole life of that type.
+// text is what endedBeforeClosing has to compare; it has been stable in the
+// standard library for the whole life of that type.
 const unexpectedEOFMessage = "unexpected end of JSON input"
 
 // reaskable reports whether err is a failure the one re-ask can repair: the
-// answer was a JSON document om could not read as written, and the document
-// was all there. A document that stops before its object closes is a
-// *json.SyntaxError too, and re-asking for it is worse than failing: the
-// request carries the cut-off text and nothing of the diff, so the backend
-// would be asked to finish a verdict it never gave — and, before om-y85, its
-// answer was accepted as long as it validated, so a truncated
-// request_changes could come back an approve at any score. What separates
-// that shape from a complete answer with the punctuation wrong is the
-// offset encoding/json reports: "unexpected end of JSON input" points at the
-// end of the text it was given, while a complete document's syntax error
-// points inside it (or, when the error is the extracted object's, at a text
-// shorter than the answer, which is why the comparison is against the
-// answer).
+// answer holds exactly one document om could not read as written, and that
+// document was all there.
+//
+// Those are two separate guards, and either one alone is a hole. A document
+// that stops before it closes is a *json.SyntaxError too, and re-asking for
+// it is worse than failing: the request carries the cut-off text and nothing
+// of the diff, so the backend would be asked to finish a verdict it never
+// gave — and, before om-y85, its answer was accepted as long as it validated,
+// so a truncated request_changes could come back an approve at any score. An
+// answer holding no single document — prose only, or two documents — has
+// nothing for om to correct, and the same-words guard refuses whatever comes
+// back, so spending a spawn to ask is a cost with no outcome (om-y85).
+//
+// The truncation guard has to read the offset against the text om parsed,
+// which is the extracted object once extraction has succeeded (readVerdict
+// reports that object's own error, never the wrapper's); reading it against
+// the answer, as attempt 1 did, lets an object cut off inside a longer answer
+// look like a complete one (om-y85 review).
 func reaskable(err error, answer string) bool {
+	if !isJSONSyntaxError(err) {
+		return false
+	}
+	obj, _, ok := extractSingleJSONObject([]byte(answer))
+	if !ok {
+		return false
+	}
+	return !endedBeforeClosing(err, string(obj))
+}
+
+// endedBeforeClosing reports whether err places the syntax error at or past
+// the end of text: the document om was reading stopped before it closed.
+// encoding/json's "unexpected end of JSON input" is that fact said outright;
+// for any other syntax error the offset says whether the offending byte was
+// the last one, which is how a findings array closed with the object's brace
+// instead of its own bracket ("invalid character '}' after array element")
+// reads as cut off, while a stray bracket in the middle of a document
+// ("invalid character ':' after array element") stays a complete answer the
+// repair ladder and the re-ask may still correct.
+func endedBeforeClosing(err error, text string) bool {
 	var syntax *json.SyntaxError
 	if !errors.As(err, &syntax) {
 		return false
 	}
-	if syntax.Error() != unexpectedEOFMessage {
+	if syntax.Error() == unexpectedEOFMessage {
 		return true
 	}
-	return syntax.Offset < int64(len(strings.TrimSpace(answer)))
+	return syntax.Offset >= int64(len(text))
 }
 
 // sameWords reports whether two backend answers carry the same words: the

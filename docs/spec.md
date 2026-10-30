@@ -136,17 +136,19 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   can express is where the spawn runs: `-C <dir>` roots the reviewer process in the
   checkout under review (its repo root), never in om's own cwd, so a backend whose file
   tools resolve repo-relative paths reads the tree the diff came from (om-bw2).
-  A review spawns the backend once, with one exception (om-90a): when an answer yields no
-  verdict because it could not be read as JSON at all — nothing in it read as one document
-  (no object, or more than one), or one document whose syntax the punctuation repair could
-  not fix — om makes one short second request carrying that text and asking only for the
-  corrected document. That is at most two spawns per review, both on the same argv, in the
-  same directory and under the same environment, and the second is always the short
-  verdict-only request, never the review prompt sent again. Nothing else earns a re-ask: an
-  answer that parsed and broke the verdict schema is a content failure, and a spawn that
-  failed, timed out or exited nonzero is an execution failure, so neither sends a second
-  request. An answer that stopped before its document closed is not re-asked either
-  (om-y85): the request carries no diff, so it could only be finished from nothing.
+  A review spawns the backend once, with one exception (om-90a): when an answer holds
+  exactly one JSON document om could not read because its syntax is wrong — not one that
+  parsed and broke the verdict schema — om makes one short second request carrying that
+  text and asking only for the corrected document. That is at most two spawns per review,
+  both on the same argv, in the same directory and under the same environment, and the
+  second is always the short verdict-only request, never the review prompt sent again.
+  Nothing else earns a re-ask: an answer that parsed and broke the verdict schema is a
+  content failure, and a spawn that failed, timed out or exited nonzero is an execution
+  failure, so neither sends a second request. Two shapes are not re-asked either (om-y85),
+  because the request carries no diff and an answer to it could only be invented: an answer
+  that stopped before its document closed — the cut is read at the end of the object om
+  parsed, so a document cut off inside prose is caught too — and an answer holding no
+  single document (prose only, or more than one object).
 
   The re-ask ends exactly one of four ways, and only the first is a verdict. A corrected
   answer is read through the same ladder as any other answer — extraction and punctuation
