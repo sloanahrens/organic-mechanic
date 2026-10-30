@@ -197,6 +197,20 @@ func Assemble(in Input) (string, error) {
 		}
 	}
 
+	// Every depth gets this paragraph: a reviewer shown only changed lines
+	// reports a symbol defined in an untouched file as undefined, and the
+	// backend is already rooted at the checkout so the search is possible
+	// (om-l6lf: of eight such majors checked, five were false, the symbol
+	// defined in a file the diff did not touch).
+	// It states where the tree is and what to do before calling something
+	// missing — it grants no tool the allowlist in HardenBackend withholds.
+	b.WriteString("\n# Checkout\n\n")
+	b.WriteString("Your working directory is the checkout of the change under review. The\n")
+	b.WriteString("diff shows only changed lines. Before you report that a symbol, function,\n")
+	b.WriteString("constant, file or test is missing or undefined, search the checkout for\n")
+	b.WriteString("it; a name the diff does not define may be defined in a file the diff\n")
+	b.WriteString("does not touch. Report it only if the search finds nothing.\n")
+
 	history := strings.TrimSpace(in.History)
 	criteria := strings.TrimSpace(in.Criteria)
 	decisions := strings.TrimSpace(in.Decisions)
