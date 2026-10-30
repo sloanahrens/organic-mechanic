@@ -65,6 +65,59 @@ func TestAssembleGolden(t *testing.T) {
 	}
 }
 
+// TestAssembleCheckoutParagraph pins the Checkout section (om-l6lf): every
+// depth, and the sections a real review carries, tell the reviewer that its
+// working directory is the checkout and that a symbol the diff does not
+// define must be searched for before it is called missing. A reviewer shown
+// only changed lines reported five such majors that were false.
+func TestAssembleCheckoutParagraph(t *testing.T) {
+	const heading = "# Checkout\n"
+
+	cases := []struct {
+		name string
+		in   Input
+	}{
+		{"quick", Input{Depth: config.DepthQuick, Rubric: fixtureRubric, Diff: fixtureDiff}},
+		{"standard", Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff}},
+		{"deep", Input{Depth: config.DepthDeep, Rubric: fixtureRubric, Diff: fixtureDiff}},
+		{"with_bead", Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff, Bead: "om-l6lf"}},
+		{"prior_findings", Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff,
+			PriorFindings: fixturePriorFindings, PriorHead: "abc1234"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Assemble(tc.in)
+			if err != nil {
+				t.Fatalf("Assemble: %v", err)
+			}
+			if n := strings.Count(got, heading); n != 1 {
+				t.Fatalf("prompt has %d Checkout sections, want 1:\n%s", n, got)
+			}
+			// Deleting the paragraph must turn this test red, so the words it
+			// tells the reviewer are asserted, not just the heading.
+			for _, want := range []string{
+				"Your working directory is the checkout of the change under review",
+				"diff shows only changed lines",
+				"Before you report that a symbol, function,",
+				"search the checkout for",
+				"Report it only if the search finds nothing",
+			} {
+				if !strings.Contains(oneLine(got), want) {
+					t.Errorf("Checkout paragraph lacks %q:\n%s", want, got)
+				}
+			}
+			// It has to sit after the file list it qualifies and before the
+			// trust boundary that governs every later section.
+			files := strings.Index(got, "# Changed files")
+			checkout := strings.Index(got, heading)
+			trust := strings.Index(got, "# Trust boundary")
+			if files < 0 || !(files < checkout && checkout < trust) {
+				t.Errorf("Checkout must sit between Changed files and Trust boundary (files=%d checkout=%d trust=%d)", files, checkout, trust)
+			}
+		})
+	}
+}
+
 func TestAssembleNoRubric(t *testing.T) {
 	got, err := Assemble(Input{Depth: config.DepthStandard, Diff: fixtureDiff})
 	if err != nil {
