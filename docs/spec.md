@@ -145,16 +145,21 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   verdict-only request, never the review prompt sent again. Nothing else earns a re-ask: an
   answer that parsed and broke the verdict schema is a content failure, and a spawn that
   failed, timed out or exited nonzero is an execution failure, so neither sends a second
-  request.
+  request. An answer that stopped before its document closed is not re-asked either
+  (om-y85): the request carries no diff, so it could only be finished from nothing.
 
-  The re-ask ends exactly one of three ways, and only the first is a verdict. A corrected
+  The re-ask ends exactly one of four ways, and only the first is a verdict. A corrected
   answer is read through the same ladder as any other answer — extraction and punctuation
-  repair included — and one that reads is the run's result, announced on stderr like every
-  other tolerance. An answer that reads no better spends the run's whole budget of one and
-  leaves both answers on disk, each under its own name. A re-ask the OS refuses to spawn is
-  not retried either; it is one stderr line beside the run's outcome. In each of the latter
-  two the run has no verdict: it reports the first answer's error (exit 2), which names the
-  bytes om could not read, and the stderr line says which of the two happened.
+  repair included — and one that reads and carries the first answer's words is the run's
+  result, announced on stderr like every other tolerance. Words are what is left once
+  whitespace and JSON punctuation are stripped from each answer; an answer with words of
+  its own — a score or a finding the first answer never had — is a different verdict, and
+  accepting it would let the re-ask write the review (om-y85). An answer that reads no
+  better or has words of its own spends the run's whole budget of one and leaves both
+  answers on disk, each under its own name. A re-ask the OS refuses to spawn is not
+  retried either; it is one stderr line beside the run's outcome. In each of the latter
+  three the run has no verdict: it reports the first answer's error (exit 2), which names
+  the bytes om could not read, and the stderr line says which of the three happened.
 - **Backend environment**: om withholds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`
   from the backend spawn: each selects the reviewer's identity, endpoint or model, so

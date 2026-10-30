@@ -18,7 +18,10 @@
 // yields no verdict at all, the backend is asked once more for the verdict
 // alone — a short second request carrying the text om could not read — so a
 // bad shape costs one short exchange instead of a whole second review; see
-// reaskPrompt and warnReaskedVerdict.
+// reaskPrompt and warnReaskedVerdict. That second request is only for an
+// answer that was all there and mispunctuated: an answer that stopped before
+// its document closed is not re-asked, and a corrected answer is taken only
+// when it carries the first answer's words; see reaskable and sameWords.
 // saveUnparseableOutput documents the bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
@@ -32,6 +35,7 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -39,6 +43,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sloanahrens/organic-mechanic/internal/config"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
@@ -94,14 +99,19 @@ func (o Options) rawDir() string {
 // all earns one short second request for the verdict alone, so a run spawns
 // the backend at most twice; see reaskPrompt. Callers that bill or count
 // invocations see that second spawn only on a run that would otherwise have
-// failed, and never see the review prompt sent again.
+// failed, and never see the review prompt sent again. An answer that stopped
+// before its document closed is not re-asked at all: the request carries no
+// diff, so the backend could only finish the verdict from nothing; see
+// reaskable.
 //
-// The re-ask has three outcomes and only one of them is a verdict. A
-// corrected answer that reads is the run's result. An answer that reads no
-// better spends the whole budget of one, and a re-ask the OS refuses to
-// spawn is not retried either: both end the run with the first answer's
-// error, which names the bytes om could not read, and which of the two
-// happened is one stderr line beside that error.
+// The re-ask has four outcomes and only one of them is a verdict. A
+// corrected answer that reads and carries the first answer's words is the
+// run's result (see sameWords: an answer with words of its own is a
+// different verdict, whatever score it puts on them). An answer that reads
+// no better, an answer that reads but has words of its own, and a re-ask the
+// OS refuses to spawn are not retried either: each ends the run with the
+// first answer's error, which names the bytes om could not read, and which
+// of the three happened is one stderr line beside that error.
 //
 // opts pins where this run's backend-output artifacts go; see Options.RawDir.
 //
@@ -150,15 +160,15 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 	}
 	// The answer yielded no verdict. One shape of that is worth a second
 	// request rather than a second review: an answer om could not read as
-	// JSON at all. The verdict's content is already in those bytes — what is
-	// wrong with them is punctuation — so asking the backend to write the
-	// same document again, correctly, costs one short exchange instead of the
-	// landing worker's full re-roll, whose independent re-reading can replace
-	// the verdict the reviewer gave (om-90a). Anything else — a document that
-	// parsed and broke the schema — is a content failure, and telling the
-	// backend its JSON was malformed would be untrue; it is reported as it
-	// always was.
-	if !isJSONSyntaxError(err) {
+	// JSON at all, whose text is nonetheless complete. The verdict's content
+	// is already in those bytes — what is wrong with them is punctuation —
+	// so asking the backend to write the same document again, correctly,
+	// costs one short exchange instead of the landing worker's full re-roll,
+	// whose independent re-reading can replace the verdict the reviewer gave
+	// (om-90a). Anything else — a document that parsed and broke the schema,
+	// or an answer that stopped before its object closed — is reported as it
+	// always was; see reaskable.
+	if !reaskable(err, out) {
 		return nil, err
 	}
 	second, rerr := runBackend(ctx, argv, dir, reaskPrompt(out))
@@ -170,12 +180,25 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: %v\n", rerr)
 		return nil, err
 	}
-	corrected, cerr := readVerdict(argv[0], unfence(second), rawDir, rawReaskFile, priorFindingIDs)
+	correctedText := unfence(second)
+	corrected, cerr := readVerdict(argv[0], correctedText, rawDir, rawReaskFile, priorFindingIDs)
 	if cerr != nil {
 		// One re-ask is the whole budget: a second answer that is no better
 		// ends the run with the error the first one earned, and the corrected
 		// answer's bytes are already saved and named beside it (om-90a).
 		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: the corrected answer yielded no verdict either; the run reports the first answer's failure\n")
+		return nil, err
+	}
+	if !sameWords(out, correctedText) {
+		// The corrected answer reads as a verdict, but it is not the
+		// reviewer's: it carries words the first answer did not. The re-ask
+		// hands the backend the text om could not read and nothing of the
+		// diff, so an answer with words of its own is a verdict written from
+		// nothing — a score and findings the reviewer never gave (om-y85).
+		// The run keeps the verdict om could not read, and leaves the refused
+		// answer beside it for the operator to read.
+		where := saveUnparseableOutput(rawDir, rawReaskFile, []byte(correctedText))
+		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: the corrected answer does not carry the first answer's words (%s); the run reports the first answer's failure\n", where)
 		return nil, err
 	}
 	warnReaskedVerdict()
@@ -295,6 +318,64 @@ func reaskPrompt(malformed string) string {
 		malformed + "\n\n" +
 		"Reply with the corrected verdict document and nothing else: one JSON object, " +
 		"no prose around it, no code fence, no comments, and no trailing commas.\n"
+}
+
+// unexpectedEOFMessage is encoding/json's message for an answer that ended
+// before its JSON did. json.SyntaxError keeps its message unexported, so the
+// text is what reaskable has to compare; it has been stable in the standard
+// library for the whole life of that type.
+const unexpectedEOFMessage = "unexpected end of JSON input"
+
+// reaskable reports whether err is a failure the one re-ask can repair: the
+// answer was a JSON document om could not read as written, and the document
+// was all there. A document that stops before its object closes is a
+// *json.SyntaxError too, and re-asking for it is worse than failing: the
+// request carries the cut-off text and nothing of the diff, so the backend
+// would be asked to finish a verdict it never gave — and, before om-y85, its
+// answer was accepted as long as it validated, so a truncated
+// request_changes could come back an approve at any score. What separates
+// that shape from a complete answer with the punctuation wrong is the
+// offset encoding/json reports: "unexpected end of JSON input" points at the
+// end of the text it was given, while a complete document's syntax error
+// points inside it (or, when the error is the extracted object's, at a text
+// shorter than the answer, which is why the comparison is against the
+// answer).
+func reaskable(err error, answer string) bool {
+	var syntax *json.SyntaxError
+	if !errors.As(err, &syntax) {
+		return false
+	}
+	if syntax.Error() != unexpectedEOFMessage {
+		return true
+	}
+	return syntax.Offset < int64(len(strings.TrimSpace(answer)))
+}
+
+// sameWords reports whether two backend answers carry the same words: the
+// text each has left once whitespace and the JSON punctuation around them is
+// removed. It is how Run decides that a corrected answer is the first
+// answer's document and not a different one.
+func sameWords(a, b string) bool {
+	return stripWords(a) == stripWords(b)
+}
+
+// stripWords removes whitespace and the characters that make a JSON document
+// a document — its quotes, braces, brackets, commas and colons — so that two
+// answers written with different punctuation compare by the words in them.
+// Digits and everything inside string values stay, which is what makes a
+// changed score or an added finding a difference of words rather than a
+// difference of punctuation.
+func stripWords(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		switch r {
+		case ',', ':', '{', '}', '[', ']', '"':
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // warnReaskedVerdict reports on stderr that the verdict om is returning came

@@ -253,23 +253,67 @@ func main() {
 		// "invalid character '\"' after object key:value pair" (gt-tpg0p.39,
 		// 2026-10-30). The document is otherwise the one the reviewer meant.
 		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major" "findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
-	case "reask-recovers", "reask-after-repair", "reask-fails":
-		// The first request yields no verdict — prose in reask-recovers and
-		// reask-fails, and an object whose syntax the punctuation repair
-		// cannot fix in reask-after-repair — and the re-ask then gets a valid
-		// verdict in the two recovering modes and no better answer in
-		// reask-fails. Run's one re-ask is the only behavior in this package
-		// a test can see across two processes, so the count and each request
-		// that carried it are left in the working directory — which is the
-		// test's temp dir — for it to read back.
+	case "reask-after-repair", "reask-fails":
+		// The first request yields no verdict — an object whose syntax the
+		// punctuation repair cannot fix in reask-after-repair, prose in
+		// reask-fails — and the re-ask then gets the same document with the
+		// one byte fixed, or no better answer. Run's one re-ask is the only
+		// behavior in this package a test can see across two processes, so
+		// the count and each request that carried it are left in the working
+		// directory — which is the test's temp dir — for it to read back.
+		//
+		// The corrected answer repeats the first answer's words exactly; a
+		// re-ask that answers with words of its own is refused (om-y85), so a
+		// mode that succeeded with a differently-worded answer would no
+		// longer describe the run it is here to drive.
 		n := recordInvocation(prompt)
 		switch {
-		case n == 2 && mode != "reask-fails":
-			fmt.Println(`{"score":0.9,"verdict":"approve","summary":"corrected","findings":[]}`)
+		case n == 2 && mode == "reask-after-repair":
+			fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 		case n == 1 && mode == "reask-after-repair":
-			fmt.Println(`{"score":0.9,"verdict":approve,"summary":"unquoted","findings":[]}`)
+			fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
 		default:
 			fmt.Println("I reviewed the change and it looks pretty good overall!")
+		}
+	case "reask-truncated":
+		// The shape om-y85 was filed for: a request_changes verdict cut off
+		// before its object closes, here mid-string inside the only finding.
+		// The re-ask (call 2) would answer with a complete approve; om must
+		// never ask, because the request would carry no diff for the missing
+		// part and the approve would be written from nothing.
+		n := recordInvocation(prompt)
+		if n == 2 {
+			fmt.Println(`{"score":0.97,"verdict":"approve","summary":"finished","findings":[]}`)
+			return
+		}
+		fmt.Print(`{"verdict":"request_changes","summary":"auth bypass in login","findings":[{"severity":"critical","path":"auth.go","line":42,"title":"bypass","detail":"the session check is skipped when the header is absent`)
+	case "reask-stray-bracket", "reask-adds-score", "reask-adds-finding":
+		// A first answer whose text is complete and whose document is the
+		// reviewer's, with one stray opening bracket the punctuation repair
+		// cannot place — no repair reads it, so om asks again. The second
+		// answer is the same words with the bracket gone, in
+		// reask-stray-bracket, and the same words plus a member the first
+		// answer never had in the two refusal modes: a score in
+		// reask-adds-score (its first answer carries none) and a second
+		// finding in reask-adds-finding. Those two are the om-y85 hazard in
+		// miniature — a re-ask that writes a verdict of its own — and om must
+		// refuse them (see sameWords).
+		n := recordInvocation(prompt)
+		if n == 1 {
+			if mode == "reask-adds-score" {
+				fmt.Println(`{[ "verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+				return
+			}
+			fmt.Println(`{[ "score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+			return
+		}
+		switch mode {
+		case "reask-adds-score":
+			fmt.Println(`{"score":0.9,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		case "reask-adds-finding":
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"},{"severity":"major","path":"b.go","line":2,"title":"second","detail":"two"}]}`)
+		default:
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
 		}
 	case "reask-spawn-fail":
 		// The re-ask om makes is a second spawn of this same argv, so the one

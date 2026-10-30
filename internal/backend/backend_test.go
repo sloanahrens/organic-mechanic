@@ -738,23 +738,128 @@ func TestRunRepairsPunctuationShapes(t *testing.T) {
 }
 
 // TestRunReasksOnceForAnUnreadableVerdict covers om-90a's second half: an
-// answer with no verdict in it at all gets one short second request for the
-// verdict alone, and a corrected answer is the run's verdict. The point is
-// the cost — one short exchange instead of the landing worker's whole second
-// review, whose independent re-roll can replace the verdict the reviewer gave.
+// answer that is the verdict document but not readable JSON earns one short
+// second request for the verdict alone, and a corrected answer that carries
+// the first answer's words is the run's verdict. The point is the cost — one
+// short exchange instead of the landing worker's whole second review, whose
+// independent re-roll can replace the verdict the reviewer gave.
+//
+// The first answer's text is complete and mispunctuated in one byte, which is
+// the shape the re-ask exists for: an answer that stopped early is never
+// asked again (om-y85, see TestRunDoesNotReaskATruncatedAnswer).
 //
 // The stub records each request in its working directory, which is what makes
 // "exactly one re-ask" and "the second request carried the text om could not
 // read" observable across the two processes.
 func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
-	// Both ways om reaches the re-ask: an answer with no document in it at
-	// all, and an object whose syntax the punctuation repair could not fix.
-	// The repair having been tried and failed is the case the criterion
-	// names, so it is driven separately from the one where there was nothing
-	// to repair.
-	cases := []struct{ mode, first string }{
-		{"reask-recovers", "I reviewed the change and it looks pretty good overall!\n"},
-		{"reask-after-repair", `{"score":0.9,"verdict":approve,"summary":"unquoted","findings":[]}` + "\n"},
+	const first = `{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}` + "\n"
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-after-repair"}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Verdict != verdict.Approve || res.Summary != "ok" {
+		t.Errorf("verdict = %q/%q, want the corrected answer's approve/ok", res.Verdict, res.Summary)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+	}
+	if got := readRequest(t, dir, 1); got != "the original prompt" {
+		t.Errorf("first request = %q, want the prompt om was given", got)
+	}
+	second := readRequest(t, dir, 2)
+	if !strings.Contains(second, strings.TrimSpace(first)) {
+		t.Errorf("re-ask = %q, want it to show the text om could not read", second)
+	}
+	if !strings.Contains(second, "JSON") || !strings.Contains(second, "verdict") {
+		t.Errorf("re-ask = %q, want it to ask for the corrected verdict JSON", second)
+	}
+	if !strings.Contains(stderr, "re-asked the backend once") {
+		t.Errorf("stderr = %q, want the re-ask announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the answer om could not read was not saved: %v", rerr)
+	}
+	if string(saved) != first {
+		t.Errorf("saved = %q, want the first answer %q", saved, first)
+	}
+	if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+		t.Errorf("re-ask bytes saved for a corrected answer (stat err = %v), want nothing written", rerr)
+	}
+}
+
+// TestRunDoesNotReaskATruncatedAnswer is om-y85's first acceptance: a first
+// answer cut off before its object closes must not be re-asked. The stub
+// would answer a re-ask with a complete approve, which is exactly the hazard
+// — the request carries the cut-off text and nothing of the diff, so that
+// approve would be a verdict written from nothing. Run reports the first
+// answer's execution error (the caller's non-zero exit) after exactly one
+// spawn, and leaves the truncated bytes on disk under the raw-stdout name.
+func TestRunDoesNotReaskATruncatedAnswer(t *testing.T) {
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-truncated"}, dir, "prompt", nil, Options{RawDir: rawDir})
+	})
+	if res != nil {
+		t.Fatalf("verdict = %+v, want none: a truncated answer is not a verdict", res)
+	}
+	if err == nil {
+		t.Fatal("Run error = nil, want the truncated answer's execution error")
+	}
+	for _, want := range []string{"malformed output", "unexpected end of JSON input", rawStdoutFile} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Run error = %v, want it to contain %q", err, want)
+		}
+	}
+	if n := invocationCount(t, dir); n != 1 {
+		t.Errorf("backend ran %d times, want 1: a truncated answer earns no re-ask", n)
+	}
+	if strings.Contains(stderr, "om: re-ask for the verdict:") {
+		t.Errorf("stderr = %q, want no re-ask announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the truncated answer was not saved: %v", rerr)
+	}
+	if !strings.Contains(string(saved), `"detail":"the session check is skipped`) {
+		t.Errorf("saved = %q, want the backend's truncated answer", saved)
+	}
+	if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+		t.Errorf("re-ask artifact stat err = %v, want nothing written: no re-ask happened", rerr)
+	}
+}
+
+// TestRunReaskKeepsOnlyTheFirstAnswersWords is om-y85's second acceptance and
+// its second guard. A first answer whose text is complete and mispunctuated in
+// a way the repair cannot place is re-asked; the corrected answer is taken
+// only when it carries the same words with the punctuation fixed. An answer
+// that adds a score or a finding the first lacked is a different verdict, and
+// the run keeps the first answer's error instead — in the stub's refusal modes
+// the second answer would otherwise be a clean, valid request_changes that om
+// had no basis for accepting.
+//
+// On a refusal the second answer is still left on disk under the re-ask name:
+// it is what the operator needs to see what the backend tried to pass off, and
+// the run's error names only the first answer's bytes.
+func TestRunReaskKeepsOnlyTheFirstAnswersWords(t *testing.T) {
+	cases := []struct {
+		mode    string
+		refused bool
+	}{
+		{"reask-stray-bracket", false},
+		{"reask-adds-score", true},
+		{"reask-adds-finding", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -764,39 +869,44 @@ func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
 			var res *verdict.Result
 			var err error
 			stderr := captureStderr(t, func() {
-				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "prompt", nil, Options{RawDir: rawDir})
 			})
-			if err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if res.Verdict != verdict.Approve || res.Summary != "corrected" {
-				t.Errorf("verdict = %q/%q, want the corrected answer's approve/corrected", res.Verdict, res.Summary)
-			}
 			if n := invocationCount(t, dir); n != 2 {
-				t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+				t.Fatalf("backend ran %d times, want 2: the request and its one re-ask", n)
 			}
-			if got := readRequest(t, dir, 1); got != "the original prompt" {
-				t.Errorf("first request = %q, want the prompt om was given", got)
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				if res.Verdict != verdict.RequestChanges || res.Score != 0.5 {
+					t.Errorf("verdict = %q at %v, want the first answer's request_changes at 0.5", res.Verdict, res.Score)
+				}
+				if !strings.Contains(stderr, "re-asked the backend once") {
+					t.Errorf("stderr = %q, want the re-ask announced", stderr)
+				}
+				if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+					t.Errorf("re-ask bytes saved for an accepted answer (stat err = %v), want nothing written", rerr)
+				}
+				return
 			}
-			second := readRequest(t, dir, 2)
-			if !strings.Contains(second, strings.TrimSpace(tc.first)) {
-				t.Errorf("re-ask = %q, want it to show the text om could not read", second)
+			if res != nil {
+				t.Errorf("verdict = %+v, want none: the corrected answer is not the reviewer's", res)
 			}
-			if !strings.Contains(second, "JSON") || !strings.Contains(second, "verdict") {
-				t.Errorf("re-ask = %q, want it to ask for the corrected verdict JSON", second)
+			if err == nil || !strings.Contains(err.Error(), "malformed output") || !strings.Contains(err.Error(), rawStdoutFile) {
+				t.Fatalf("Run error = %v, want the first answer's malformed-output error naming its bytes", err)
 			}
-			if !strings.Contains(stderr, "re-asked the backend once") {
-				t.Errorf("stderr = %q, want the re-ask announced", stderr)
+			if !strings.Contains(stderr, "does not carry the first answer's words") {
+				t.Errorf("stderr = %q, want the refusal announced", stderr)
 			}
-			saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+			if strings.Contains(stderr, "re-asked the backend once") {
+				t.Errorf("stderr = %q, want no accepted verdict announced", stderr)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile))
 			if rerr != nil {
-				t.Fatalf("the answer om could not read was not saved: %v", rerr)
+				t.Fatalf("the refused answer was not saved: %v", rerr)
 			}
-			if string(saved) != tc.first {
-				t.Errorf("saved = %q, want the first answer %q", saved, tc.first)
-			}
-			if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
-				t.Errorf("re-ask bytes saved for a corrected answer (stat err = %v), want nothing written", rerr)
+			if !strings.Contains(string(saved), `"verdict":"request_changes"`) {
+				t.Errorf("saved re-ask = %q, want the refused corrected answer", saved)
 			}
 		})
 	}
@@ -1256,10 +1366,12 @@ func TestRunUnknownPriorRef(t *testing.T) {
 // have to be inventing a verdict to change any of them.
 //
 // reask says whether the one re-ask (om-90a) is spent on that shape. It is
-// spent on an answer om could not read as JSON at all; a document that
-// parsed and broke the schema is a content failure, and a second request
-// telling the backend its JSON was malformed would be untrue, so the run
-// reports it as it always did.
+// spent on an answer om could not read as JSON at all and that did not stop
+// before its document closed; a document that parsed and broke the schema is
+// a content failure, and a second request telling the backend its JSON was
+// malformed would be untrue, so the run reports it as it always did. Empty
+// output is not re-asked either: the text is all there, and there is nothing
+// in it for the re-ask to correct (om-y85).
 func TestRunBadOutput(t *testing.T) {
 	cases := []struct {
 		mode  string
@@ -1273,7 +1385,7 @@ func TestRunBadOutput(t *testing.T) {
 		{"stray-close", "malformed output", true},
 		{"missing-score", "score is required", false},
 		{"bad-enum", `verdict "maybe"`, false},
-		{"empty", "malformed output", true},
+		{"empty", "malformed output", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {

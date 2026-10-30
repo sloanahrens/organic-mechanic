@@ -166,9 +166,10 @@ func saveRawStdout(dir, file string, raw []byte) error {
 }
 
 // saveUnparseableOutput leaves the backend's output behind on a run whose
-// verdict did not parse, and returns a phrase naming where it went and how
-// many bytes it is for the caller to carry in the error it was already
-// returning.
+// verdict was rejected — it did not parse, or it was the re-ask's answer and
+// not the reviewer's (see sameWords) — and returns a phrase naming where it
+// went and how many bytes it is for the caller to carry in the error it was
+// already returning.
 //
 // A parse failure is where the output matters most, and it used to be the
 // one place it was thrown away: warnExtractedVerdict saves the bytes only
