@@ -1124,6 +1124,96 @@ func TestReviewRootsReviewerToolsInTargetRepo(t *testing.T) {
 	})
 }
 
+// TestReviewLowersAnUndeclaredSymbolClaim pins om-uen at the seam: a
+// reviewer reading only the diff reports a symbol the change uses as never
+// declared, though a file the diff does not touch declares it. om must check
+// that claim against the review tree and report the finding as info, and it
+// must keep the major when the tree really has no declaration.
+func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
+	t.Run("declared in a file the diff does not touch", func(t *testing.T) {
+		dir := initRepo(t, "undeclared", nil)
+		// The declaration lands on main, the branch the change is not on:
+		// the diff never mentions it, and the checkout in the review
+		// directory (on main) has it, exactly like a stacked bead whose
+		// earlier bead declared what this one uses.
+		writeFile(t, dir, "internal/util/decl.go", "package util\n\ntype failingWriter struct{}\n")
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-m", "declare failingWriter")
+
+		git(t, dir, "checkout", "feature")
+		writeFile(t, dir, "client_test.go", "package greet\n\nfunc TestGreet(t *testing.T) {\n\tfailingWriter{}\n}\n")
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-m", "use failingWriter")
+		git(t, dir, "checkout", "main")
+
+		res := runOM(t, dir, "", "review", "-C", dir, "--branch", "feature")
+		if res.exit != 1 {
+			t.Fatalf("exit = %d, want 1 (the reviewer's score is below the bar)\nstderr:\n%s", res.exit, res.stderr)
+		}
+		v := parseVerdict(t, res.stdout)
+		if len(v.Findings) != 1 {
+			t.Fatalf("findings = %d, want 1", len(v.Findings))
+		}
+		if got := v.Findings[0].Severity; got != verdict.SeverityInfo {
+			t.Errorf("severity = %q, want info — the symbol is declared at internal/util/decl.go", got)
+		}
+		if !strings.Contains(v.Findings[0].Detail, "declared outside this change") ||
+			!strings.Contains(v.Findings[0].Detail, "internal/util/decl.go") {
+			t.Errorf("detail = %q, want the note naming the file that declares the symbol", v.Findings[0].Detail)
+		}
+		if !strings.Contains(v.Findings[0].Detail, "the test uses failingWriter") {
+			t.Errorf("detail lost the reviewer's own words: %q", v.Findings[0].Detail)
+		}
+		if !strings.Contains(res.stderr, "finding lowered to info") {
+			t.Errorf("stderr = %q, want the lowering reported", res.stderr)
+		}
+	})
+
+	t.Run("undefined in the tree keeps the major", func(t *testing.T) {
+		dir := initRepo(t, "undeclared", nil)
+
+		res := runOM(t, dir, "", "review", "-C", dir, "--branch", "feature")
+		if res.exit != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", res.exit, res.stderr)
+		}
+		v := parseVerdict(t, res.stdout)
+		if len(v.Findings) != 1 {
+			t.Fatalf("findings = %d, want 1", len(v.Findings))
+		}
+		if got := v.Findings[0].Severity; got != verdict.SeverityMajor {
+			t.Errorf("severity = %q, want major — nothing in the tree declares failingWriter", got)
+		}
+		if strings.Contains(v.Findings[0].Detail, "om:") {
+			t.Errorf("detail = %q, want it untouched", v.Findings[0].Detail)
+		}
+		if strings.Contains(res.stderr, "finding lowered to info") {
+			t.Errorf("stderr = %q, want no lowering", res.stderr)
+		}
+	})
+
+	t.Run("an unread tree lowers nothing and says so", func(t *testing.T) {
+		// A stdin diff handed to om outside any repository: there is no tree
+		// to check the claim against. That is not an absent symbol — the
+		// finding keeps its major and the operator is told the check could
+		// not run, rather than the review quietly passing it as clean.
+		dir := t.TempDir()
+		writeFile(t, dir, operatorConfigStage, fmt.Sprintf(`{"backend": [%q, "undeclared"]}`, stubPath))
+		stdin := "--- a/client_test.go\n+++ b/client_test.go\n@@ -1,3 +1,3 @@\n+toolshed\n-\n \n"
+
+		res := runOM(t, dir, stdin, "review", "--stdin")
+		if res.exit != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", res.exit, res.stderr)
+		}
+		v := parseVerdict(t, res.stdout)
+		if len(v.Findings) != 1 || v.Findings[0].Severity != verdict.SeverityMajor {
+			t.Errorf("findings = %v, want the unreviewed claim kept as major", v.Findings)
+		}
+		if !strings.Contains(res.stderr, "undeclared-symbol check unavailable") {
+			t.Errorf("stderr = %q, want the failed check reported", res.stderr)
+		}
+	})
+}
+
 // realPath resolves dir the way the kernel reports a chdir target, so a
 // comparison against a child process's own os.Getwd() holds on hosts where
 // the temp root is itself a symlink (macOS: /var -> /private/var).

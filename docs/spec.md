@@ -106,6 +106,18 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   the field is absent and the prompt is byte-identical to today's. An id that
   could not name a work item — empty, over 64 bytes, or outside `[A-Za-z0-9._-]`
   — fails closed before any git, config or backend work.
+- **Undeclared-symbol claims** (om-uen): a reviewer reading only the diff reports a
+  symbol the change uses as "used but never declared" though a file the diff does not
+  touch declares it — a false major on any change stacked on earlier work, and a major
+  blocks a landing at any score. The prompt names the checkout the reviewer is rooted
+  in and puts an unverified claim at `info`; after the verdict om also checks the claim
+  itself: for a `major` finding whose title or detail says symbols are undeclared, om
+  searches the review tree (`git grep -w`, untracked files included) and lowers the
+  finding to `info` only when every symbol it names is found in a file outside the
+  changed set, appending `(om: <symbol> at <path> — declared outside this change)` to
+  the detail. A symbol the tree does not have keeps the severity the reviewer gave it,
+  so a real defect stays a major; a search om cannot complete lowers nothing and warns
+  on stderr, because an unread tree is not an absent symbol.
 - **Exit codes**: 0 approve, 1 request_changes, 2 execution error. Exit 2 always fails
   closed: an unobtainable verdict is never an approval (om-yed), and a stalled merge
   queue is the accepted tradeoff over an unreviewed merge. This is the fail-open/

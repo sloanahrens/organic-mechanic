@@ -425,3 +425,68 @@ func TestParseLog(t *testing.T) {
 		t.Errorf("parseLog(\"\") = %+v, want none", got)
 	}
 }
+
+// TestWordFiles pins the lookup that checks a reviewer's "undeclared"
+// claim against the review tree (om-uen): a whole-word match anywhere in the
+// working tree, untracked files included, and "no match" told apart from
+// "could not look".
+func TestWordFiles(t *testing.T) {
+	t.Run("finds a tracked file", func(t *testing.T) {
+		dir := initRepo(t)
+		writeFile(t, dir, "internal/util/decl.go", "package util\n\ntype failingWriter struct{}\n")
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-m", "add util")
+
+		files, err := WordFiles(dir, "failingWriter")
+		if err != nil {
+			t.Fatalf("WordFiles: %v", err)
+		}
+		if len(files) != 1 || files[0] != "internal/util/decl.go" {
+			t.Errorf("WordFiles = %v, want [internal/util/decl.go]", files)
+		}
+	})
+
+	t.Run("finds an untracked file", func(t *testing.T) {
+		dir := initRepo(t)
+		writeFile(t, dir, "decl.go", "type failingWriter struct{}\n")
+
+		files, err := WordFiles(dir, "failingWriter")
+		if err != nil {
+			t.Fatalf("WordFiles: %v", err)
+		}
+		if len(files) != 1 || files[0] != "decl.go" {
+			t.Errorf("WordFiles = %v, want [decl.go]", files)
+		}
+	})
+
+	t.Run("matches whole words only", func(t *testing.T) {
+		dir := initRepo(t)
+		writeFile(t, dir, "decl.go", "type failingWriterX struct{}\n")
+
+		files, err := WordFiles(dir, "failingWriter")
+		if err != nil {
+			t.Fatalf("WordFiles: %v", err)
+		}
+		if len(files) != 0 {
+			t.Errorf("WordFiles = %v, want no match for a prefix of another name", files)
+		}
+	})
+
+	t.Run("no match is not an error", func(t *testing.T) {
+		dir := initRepo(t)
+
+		files, err := WordFiles(dir, "failingWriter")
+		if err != nil {
+			t.Fatalf("WordFiles: %v", err)
+		}
+		if len(files) != 0 {
+			t.Errorf("WordFiles = %v, want none", files)
+		}
+	})
+
+	t.Run("outside a repository is an error", func(t *testing.T) {
+		if _, err := WordFiles(t.TempDir(), "failingWriter"); err == nil {
+			t.Fatal("WordFiles outside a repository returned no error; an unread tree must not read as an absent word")
+		}
+	})
+}

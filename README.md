@@ -109,6 +109,20 @@ The contract:
 To adapt a chatty CLI that can't produce bare JSON, wrap it in a small script that
 extracts the JSON before printing it.
 
+**Undeclared-symbol claims are checked against the checkout.** A reviewer that
+reads only the diff cannot see the files the diff does not touch, so it can report a
+symbol the change uses as "used but never declared" when a file outside the change
+declares it — a false major on any change stacked on earlier work, and a major blocks a
+landing at any score. The prompt names the checkout the reviewer is rooted in and puts
+an unverified claim at `info`; om also checks the claim after the verdict. For a
+`major` finding that says symbols are undeclared, om searches the review tree
+(`git grep -w`, untracked files included) and lowers the finding to `info` only when
+every symbol it names is found in a file the change does not touch, appending
+`(om: <symbol> at <path> — declared outside this change)` to the finding's `detail`.
+A symbol the tree does not have keeps the severity the reviewer gave it — a real
+defect stays a major — and a search om cannot complete lowers nothing and warns on
+stderr.
+
 **Trust model** — the backend argv is **operator configuration**: it comes from your
 user config or `--backend`, never from the repository being reviewed. `om review` reads
 the checkout's `.om.json` for rubric, threshold, depth and timeout, but a `backend` key

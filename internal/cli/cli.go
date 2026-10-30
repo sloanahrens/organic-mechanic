@@ -25,6 +25,7 @@ import (
 	"github.com/sloanahrens/organic-mechanic/internal/gitdiff"
 	"github.com/sloanahrens/organic-mechanic/internal/histctx"
 	"github.com/sloanahrens/organic-mechanic/internal/prompt"
+	"github.com/sloanahrens/organic-mechanic/internal/symclaim"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
@@ -459,6 +460,25 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			err = fmt.Errorf("backend timed out after %ds: %w", cfg.TimeoutSeconds, err)
 		}
 		return fail(stderr, err)
+	}
+
+	// A reviewer that read only the diff can call a symbol undeclared that
+	// lives in a file the diff does not touch: the claim is true of the diff
+	// and false of the checkout, and a major blocks a landing at any score
+	// (om-uen). om checks the claim against the tree the reviewer was rooted
+	// in — the same tree its Read/Grep/Glob saw — and lowers to info only a
+	// finding whose every named symbol is declared outside the changed files.
+	// A symbol the tree does not have, or a tree om cannot read, leaves the
+	// finding at the severity the reviewer gave it.
+	lowered, lerr := symclaim.Resolve(res, diff.Files, diff.Text, func(symbol string) ([]string, error) {
+		return gitdiff.WordFiles(root, symbol)
+	})
+	for _, o := range lowered {
+		fmt.Fprintf(stderr, "om: finding lowered to info: %s — declared outside the change\n",
+			strings.Join(o.Found, ", "))
+	}
+	if lerr != nil {
+		fmt.Fprintln(stderr, "om: warning: undeclared-symbol check unavailable:", lerr)
 	}
 
 	// The threshold is om's contract, not the backend's opinion: the final

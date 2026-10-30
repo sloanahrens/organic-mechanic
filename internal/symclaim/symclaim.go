@@ -1,0 +1,361 @@
+// Package symclaim reads a reviewer finding that calls a symbol undeclared
+// and checks the claim against the tree the reviewer was rooted in (om-uen).
+//
+// A reviewer that reads only the diff sees the change and not the checkout
+// around it, so "is used but never declared" is a claim it can make from the
+// material it was given and one that is routinely false of the merged tree: a
+// symbol the diff uses but never redeclares usually lives in a file the diff
+// does not touch, which is exactly what a stacked bead looks like. A major
+// blocks a landing at any score, so each of those false claims costs a round.
+//
+// The claim is checked mechanically rather than argued with the reviewer: the
+// symbols it names are searched for in the review tree, and a finding is
+// lowered to info only when every symbol it calls undeclared is found in a
+// file the change does not touch. A symbol the tree does not have keeps the
+// severity the reviewer gave it — a genuinely undefined symbol is a defect
+// and stays one — and so does a claim om cannot read with confidence.
+package symclaim
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/sloanahrens/organic-mechanic/internal/verdict"
+)
+
+// Locate reports the repo-relative paths in the review tree in which symbol
+// appears as a whole word. An error means the lookup did not complete, which
+// is never read as "absent": the finding being checked keeps its severity.
+type Locate func(symbol string) ([]string, error)
+
+// Outcome is one finding lowered to info: the symbols it called undeclared
+// and where each was found, as "<symbol> at <path>" in the claim's order.
+type Outcome struct {
+	Symbols []string
+	Found   []string
+}
+
+// listBefore matches the clause that turns the identifiers in front of it
+// into a claim that they are undeclared. The three forms are the ones the
+// false findings of om-uen were written in: "used but never declared",
+// "not defined", and "undefined".
+var listBefore = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\b(?:is|are|was|were)\s+(?:used|referenced|called|invoked)\s+but\s+(?:is\s+|are\s+)?(?:not|never)\s+(?:been\s+)?(?:declared|defined)\b`),
+	regexp.MustCompile(`(?i)\b(?:is|are|was|were)\s+(?:not|never)\s+(?:been\s+)?(?:declared|defined)\b`),
+	regexp.MustCompile(`(?i)\b(?:is|are|was|were)\s+undefined\b`),
+}
+
+// listAfter matches the reversed form, where the claim comes first and the
+// symbols follow it ("undeclared symbols: failingWriter").
+var listAfter = regexp.MustCompile(`(?i)\b(?:undeclared|undefined|unknown)\s+(?:symbol|symbols|identifier|identifiers|function|functions|method|methods|type|types|name|names|variable|variables)\b\s*:?\s+`)
+
+// trailingRun matches the run of identifiers at the end of a segment, joined
+// across the separators a list is written with: a comma, "and", or a slash.
+var trailingRun = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*(?:(?:[ \t]*,[ \t]*|[ \t]+and[ \t]+|[ \t]*/[ \t]*)[A-Za-z_][A-Za-z0-9_]*)*[ \t]*$`)
+
+// stopWords are the words that can sit at the end of the run in front of a
+// claim without being part of it: articles, pronouns, the verbs the claim is
+// made of, and the nouns that name what kind of thing a symbol is ("Options
+// type is …"). They are dropped from the end of a list, so "…, which is not
+// defined" still reaches the symbol before the pronoun.
+var stopWords = map[string]bool{
+	"a": true, "an": true, "the": true,
+	"which": true, "that": true, "this": true, "these": true, "those": true, "it": true, "they": true,
+	"is": true, "are": true, "was": true, "were": true, "be": true, "been": true,
+	"and": true, "or": true, "not": true, "never": true, "no": true,
+	"declared": true, "defined": true, "used": true, "referenced": true, "called": true, "invoked": true,
+	"type": true, "types": true, "func": true, "funcs": true, "function": true, "functions": true,
+	"method": true, "methods": true, "const": true, "constant": true, "constants": true,
+	"variable": true, "variables": true, "field": true, "fields": true, "struct": true,
+	"interface": true, "package": true, "symbol": true, "symbols": true,
+	"identifier": true, "identifiers": true, "value": true, "values": true,
+	"error": true, "errors": true, "name": true, "names": true,
+	"parameter": true, "parameters": true, "argument": true, "arguments": true,
+}
+
+// Symbols returns the identifiers a finding claims are undeclared, or nil
+// when its title and detail make no such claim or the claim cannot be read
+// with confidence. diffText is the change the finding is about; it is what
+// lets a plain lowercase name be read as a symbol rather than as English.
+//
+// Reading is deliberately conservative. A token that does not look like a
+// code identifier (a plain lowercase English word) is accepted only when the
+// claim also names an unmistakably code-like symbol and the word itself
+// appears in the diff; a claim whose list holds anything else is not read at
+// all. Missing a claim costs nothing — the finding keeps the severity the
+// reviewer gave it — while misreading prose as a symbol list could lower a
+// real defect, so the parser errs toward silence.
+func Symbols(title, detail, diffText string) []string {
+	for _, text := range []string{title, detail} {
+		if syms := symbolsIn(text, diffText); len(syms) > 0 {
+			return syms
+		}
+	}
+	return nil
+}
+
+// symbolsIn reads one string. A claim is looked for first with the symbols
+// before it and then with them after it; the first reading that yields a
+// confident list is the answer.
+func symbolsIn(text, diffText string) []string {
+	if syms := symbolsBefore(text, diffText); len(syms) > 0 {
+		return syms
+	}
+	loc := listAfter.FindStringIndex(text)
+	if loc == nil {
+		return nil
+	}
+	return confident(stripTrailingStopWords(splitList(trailingRunFromStart(text[loc[1]:]))), text, diffText)
+}
+
+// symbolsBefore reads the list written in front of a claim clause.
+func symbolsBefore(text, diffText string) []string {
+	for _, re := range listBefore {
+		loc := re.FindStringIndex(text)
+		if loc == nil {
+			continue
+		}
+		segment := cutAtClauseBoundary(text[:loc[0]])
+		if syms := confident(trailingIdentifiers(segment), text, diffText); len(syms) > 0 {
+			return syms
+		}
+	}
+	return nil
+}
+
+// cutAtClauseBoundary keeps the last clause of a segment: the words after the
+// last sentence break (a period, colon, semicolon, bracket or newline). A
+// symbol list never spans one of those.
+func cutAtClauseBoundary(segment string) string {
+	if i := strings.LastIndexAny(segment, ".:;()[]\n"); i >= 0 {
+		segment = segment[i+1:]
+	}
+	return segment
+}
+
+// trailingIdentifiers returns the identifiers at the end of segment, dropping
+// trailing stop words so a pronoun or a kind noun between the list and the
+// claim does not hide the list: "failingWriter, which" reads as
+// failingWriter, and "Options type" as Options.
+func trailingIdentifiers(segment string) []string {
+	segment = strings.TrimRight(segment, " \t,;:.-—`\"'")
+	for {
+		run := trailingRun.FindString(segment)
+		if run == "" {
+			return nil
+		}
+		tokens := stripTrailingStopWords(splitList(run))
+		if len(tokens) > 0 {
+			return tokens
+		}
+		segment = strings.TrimRight(strings.TrimSuffix(segment, run), " \t,;:.-—`\"'")
+	}
+}
+
+// stripTrailingStopWords drops the stop words at the end of a token list.
+func stripTrailingStopWords(tokens []string) []string {
+	for len(tokens) > 0 && stopWords[tokens[len(tokens)-1]] {
+		tokens = tokens[:len(tokens)-1]
+	}
+	return tokens
+}
+
+// trailingRunFromStart is trailingIdentifiers for a list that follows its cue:
+// the run starts at the beginning of the text and ends at the first token
+// that is not an identifier.
+func trailingRunFromStart(text string) string {
+	end := 0
+	for i, r := range text {
+		if r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || i == 0 && (r == '`' || r == '"') {
+			end = i + 1
+			continue
+		}
+		break
+	}
+	return strings.TrimLeft(text[:end], "`\"")
+}
+
+// confident reads a token list as the symbol list of a claim, and returns nil
+// unless every token is one it is willing to search the tree for. The list is
+// returned in the order the claim wrote it.
+func confident(tokens []string, text, diffText string) []string {
+	if len(tokens) == 0 || len(tokens) > 12 {
+		return nil
+	}
+	hasCodeLike := false
+	for _, tok := range tokens {
+		if codeLikeToken(tok, text) {
+			hasCodeLike = true
+			break
+		}
+	}
+	if !hasCodeLike {
+		// A list with no unmistakable identifier in it is prose that
+		// happens to sit in front of a claim, not a symbol list.
+		return nil
+	}
+	symbols := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if containsSymbol(symbols, tok) {
+			continue
+		}
+		if !codeLikeToken(tok, text) {
+			// A plain lowercase word counts as a symbol only when the claim
+			// names a code-like one too and the change itself uses the word:
+			// "vars" in a list of capitalised names is a symbol, "the check
+			// is not defined" is a sentence about behaviour.
+			if !wordIn(tok, diffText) {
+				return nil
+			}
+		}
+		symbols = append(symbols, tok)
+	}
+	return symbols
+}
+
+// splitList splits a run into its identifiers.
+func splitList(run string) []string {
+	fields := strings.FieldsFunc(run, func(r rune) bool {
+		return r == ',' || r == '/' || r == ' ' || r == '\t' || r == '\n'
+	})
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if f == "and" || f == "" {
+			continue
+		}
+		if !isIdentifier(f) {
+			return nil
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// isIdentifier reports whether s is one identifier: letters, digits and
+// underscores, not starting with a digit.
+func isIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r == '_':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		case r >= '0' && r <= '9':
+			if i == 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// codeLikeToken reports whether tok is unmistakably a code identifier: it
+// carries an uppercase letter or an underscore, or the claim writes it as
+// code (in backticks, or with a call's parentheses).
+func codeLikeToken(tok, text string) bool {
+	if strings.ContainsRune(tok, '_') {
+		return true
+	}
+	for _, r := range tok {
+		if r >= 'A' && r <= 'Z' {
+			return true
+		}
+	}
+	return strings.Contains(text, "`"+tok+"`") || strings.Contains(text, tok+"(")
+}
+
+// wordIn reports whether word appears in text as a whole word.
+func wordIn(word, text string) bool {
+	re := regexp.MustCompile(`(?:^|[^A-Za-z0-9_])` + regexp.QuoteMeta(word) + `(?:$|[^A-Za-z0-9_])`)
+	return re.MatchString(text)
+}
+
+// containsSymbol reports whether syms holds tok.
+func containsSymbol(syms []string, tok string) bool {
+	for _, s := range syms {
+		if s == tok {
+			return true
+		}
+	}
+	return false
+}
+
+// Resolve lowers every major finding whose undeclared-symbol claim the review
+// tree contradicts, and returns what it lowered. changed is the diff's
+// changed-file list: only a file outside it counts as a place the change does
+// not touch, which is what keeps a claim about a symbol the change itself
+// declares from being lowered. diffText is the change's unified diff, used to
+// read a plain lowercase name as a symbol.
+//
+// A finding is lowered only when every symbol it names is found outside the
+// changed files; one symbol the tree does not have keeps the finding at the
+// severity the reviewer gave it, because that claim is the defect the finding
+// says it is. A lookup that fails lowers nothing and is returned as an error
+// for the caller to report — an unread tree is not an absent symbol.
+func Resolve(res *verdict.Result, changed []string, diffText string, locate Locate) ([]Outcome, error) {
+	unchanged := make(map[string]bool, len(changed))
+	for _, f := range changed {
+		unchanged[f] = true
+	}
+	var (
+		outcomes []Outcome
+		errs     []error
+	)
+	for i := range res.Findings {
+		f := &res.Findings[i]
+		if f.Severity != verdict.SeverityMajor {
+			continue
+		}
+		symbols := Symbols(f.Title, f.Detail, diffText)
+		if len(symbols) == 0 {
+			continue
+		}
+		files, ok, err := locateOutside(symbols, unchanged, locate)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		f.Severity = verdict.SeverityInfo
+		f.Detail += note(files)
+		outcomes = append(outcomes, Outcome{Symbols: symbols, Found: files})
+	}
+	return outcomes, errors.Join(errs...)
+}
+
+// locateOutside finds, for each symbol, a file the change does not touch that
+// has it. It reports ok only when every symbol has one.
+func locateOutside(symbols []string, unchanged map[string]bool, locate Locate) ([]string, bool, error) {
+	var outside []string
+	for _, sym := range symbols {
+		paths, err := locate(sym)
+		if err != nil {
+			return nil, false, fmt.Errorf("undeclared-symbol check for %q: %w", sym, err)
+		}
+		found := ""
+		for _, p := range paths {
+			if !unchanged[p] {
+				found = p
+				break
+			}
+		}
+		if found == "" {
+			return nil, false, nil
+		}
+		outside = append(outside, sym+" at "+found)
+	}
+	return outside, true, nil
+}
+
+// note is the sentence appended to a lowered finding's detail, so a reader
+// can see why its severity changed and where the symbol lives.
+func note(files []string) string {
+	return " (om: " + strings.Join(files, ", ") + " — declared outside this change)"
+}
