@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -387,6 +388,130 @@ func TestRepairTrailingCommas(t *testing.T) {
 	}
 }
 
+// TestRepairSeparators pins the separator scan's edges, the way
+// TestRepairTrailingCommas does for the comma scan. The two shapes it
+// repairs are one position each — just past a value inside an object — and
+// the cases that must come back byte-identical are the ones where that
+// position holds a byte that belongs there: a bracket closing the array the
+// value is in, a quote opening the value after a colon, or a comma that is
+// already present.
+func TestRepairSeparators(t *testing.T) {
+	cases := []struct {
+		name     string
+		in       string
+		want     string
+		inserted int
+		removed  int
+	}{
+		{
+			"valid document untouched",
+			`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`,
+			`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`,
+			0, 0,
+		},
+		{
+			"stray bracket closing the object",
+			`{"a":1]}`,
+			`{"a":1}`,
+			0, 1,
+		},
+		{
+			"stray bracket between two members",
+			`{"a":1],"b":2}`,
+			`{"a":1,"b":2}`,
+			0, 1,
+		},
+		{
+			"stray bracket after a nested finding",
+			`{"findings":[{"title":"x"]}]}`,
+			`{"findings":[{"title":"x"}]}`,
+			0, 1,
+		},
+		{
+			"missing comma before a key",
+			`{"a":1"b":2}`,
+			`{"a":1,"b":2}`,
+			1, 0,
+		},
+		{
+			"missing comma across a line break",
+			"{\"a\":1\n\"b\":2}",
+			"{\"a\":1\n,\"b\":2}",
+			1, 0,
+		},
+		{
+			"both shapes in one pass",
+			`{"a":1]"b":2}`,
+			`{"a":1,"b":2}`,
+			1, 1,
+		},
+		{
+			"bracket closing an array untouched",
+			`{"a":[1,2],"b":3}`,
+			`{"a":[1,2],"b":3}`,
+			0, 0,
+		},
+		{
+			"bracket inside a string untouched",
+			`{"summary":"closes with ] then }","findings":[]}`,
+			`{"summary":"closes with ] then }","findings":[]}`,
+			0, 0,
+		},
+		{
+			"escaped quote does not end the string",
+			`{"summary":"he said \"hi\" ]","a":1}`,
+			`{"summary":"he said \"hi\" ]","a":1}`,
+			0, 0,
+		},
+		{
+			"quote opening a value untouched",
+			`{"a":"b"}`,
+			`{"a":"b"}`,
+			0, 0,
+		},
+		{
+			"array element missing its comma is not this shape",
+			`[1 2]`,
+			`[1 2]`,
+			0, 0,
+		},
+		{
+			"unquoted value is not this shape",
+			`{"verdict":approve,"score":0.9}`,
+			`{"verdict":approve,"score":0.9}`,
+			0, 0,
+		},
+		{
+			"closer with nothing open is not this shape",
+			`{"a":1}}`,
+			`{"a":1}}`,
+			0, 0,
+		},
+		{
+			"closer where a value is due is not this shape",
+			`{"a":]}`,
+			`{"a":]}`,
+			0, 0,
+		},
+		{
+			"prose with no document is not this shape",
+			`I reviewed the change and it looks pretty good`,
+			`I reviewed the change and it looks pretty good`,
+			0, 0,
+		},
+		{"empty text", "", "", 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, reps := repairSeparators(tc.in)
+			if got != tc.want || reps.inserted != tc.inserted || reps.removed != tc.removed {
+				t.Errorf("repairSeparators(%q) = %q, %d inserted %d removed; want %q, %d inserted %d removed",
+					tc.in, got, reps.inserted, reps.removed, tc.want, tc.inserted, tc.removed)
+			}
+		})
+	}
+}
+
 // TestRunRepairsTrailingCommas covers om-a5c from the backend's side: the
 // verdict the reviewer actually wrote comes back even though its JSON carried
 // trailing commas, the repair says on stderr how many commas it removed, and
@@ -533,10 +658,223 @@ func TestRunRepairedVerdictSurvivesFailedSave(t *testing.T) {
 	}
 }
 
-// TestRunRepairLeavesOtherSyntaxErrors: the repair is for trailing commas and
-// nothing else. A document that is not JSON for another reason is reported
-// exactly as it was before the repair existed — the parse error from the
-// strict attempt, the object located, the bytes saved — and no repair is
+// TestRunRepairsPunctuationShapes covers om-90a's repair half from the
+// backend's side: the two shapes the daemon log names as unrepaired — a
+// closing bracket where an object's closing brace belongs ("invalid character
+// ']' after object key:value pair", gt-qaa5m) and a key written where the
+// comma between two members belongs ("invalid character '\"' after object
+// key:value pair", gt-tpg0p.39) — parse after the repair, and the verdict is
+// the one the corrected text carries. Announced on stderr, and the saved file
+// is the bytes that failed, not the repaired text om accepted.
+func TestRunRepairsPunctuationShapes(t *testing.T) {
+	const corrected = `{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`
+	cases := []struct {
+		mode     string
+		want     string // the backend's output exactly as Run received it
+		announce string
+	}{
+		{
+			"stray-bracket",
+			`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]]}` + "\n",
+			"removed 1 stray closing bracket after an object's value",
+		},
+		{
+			"missing-comma",
+			`{"score":0.5,"verdict":"request_changes","summary":"one major" "findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}` + "\n",
+			"inserted 1 missing comma after a value where the next key began",
+		},
+	}
+	want, werr := verdict.Parse([]byte(corrected))
+	if werr != nil {
+		t.Fatalf("corrected text does not parse: %v", werr)
+	}
+	wantJSON, _ := json.Marshal(want)
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir()
+			oldDir := rawStdoutDir
+			rawStdoutDir = dir
+			t.Cleanup(func() { rawStdoutDir = oldDir })
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			// "The same verdict as the corrected text" is the emitted
+			// document, which is exactly json.Marshal of a Result: the parse
+			// diagnostics are json:"-" and never reach a consumer.
+			gotJSON, _ := json.Marshal(res)
+			if !bytes.Equal(gotJSON, wantJSON) {
+				t.Errorf("verdict = %s, want the corrected text's %s", gotJSON, wantJSON)
+			}
+			if !strings.Contains(stderr, tc.announce) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tc.announce)
+			}
+			if strings.Contains(stderr, "extracted verdict object") {
+				t.Errorf("stderr = %q, want the repair reported, not extraction", stderr)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(dir, rawStdoutFile))
+			if rerr != nil {
+				t.Fatalf("raw stdout not persisted: %v", rerr)
+			}
+			if string(saved) != tc.want {
+				t.Errorf("saved = %q, want the backend's own output %q", saved, tc.want)
+			}
+			if json.Valid(saved) {
+				t.Errorf("saved = %q, want the bytes that failed, not the repaired text", saved)
+			}
+			if !strings.Contains(stderr, filepath.Join(dir, rawStdoutFile)) {
+				t.Errorf("stderr = %q, want it to name the saved file", stderr)
+			}
+		})
+	}
+}
+
+// TestRunReasksOnceForAnUnreadableVerdict covers om-90a's second half: an
+// answer with no verdict in it at all gets one short second request for the
+// verdict alone, and a corrected answer is the run's verdict. The point is
+// the cost — one short exchange instead of the landing worker's whole second
+// review, whose independent re-roll can replace the verdict the reviewer gave.
+//
+// The stub records each request in its working directory, which is what makes
+// "exactly one re-ask" and "the second request carried the text om could not
+// read" observable across the two processes.
+func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
+	// Both ways om reaches the re-ask: an answer with no document in it at
+	// all, and an object whose syntax the punctuation repair could not fix.
+	// The repair having been tried and failed is the case the criterion
+	// names, so it is driven separately from the one where there was nothing
+	// to repair.
+	cases := []struct{ mode, first string }{
+		{"reask-recovers", "I reviewed the change and it looks pretty good overall!\n"},
+		{"reask-after-repair", `{"score":0.9,"verdict":approve,"summary":"unquoted","findings":[]}` + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir() // the backend's cwd, where the stub records its runs
+			rawDir := t.TempDir()
+			oldDir := rawStdoutDir
+			rawStdoutDir = rawDir
+			t.Cleanup(func() { rawStdoutDir = oldDir })
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "the original prompt", nil)
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if res.Verdict != verdict.Approve || res.Summary != "corrected" {
+				t.Errorf("verdict = %q/%q, want the corrected answer's approve/corrected", res.Verdict, res.Summary)
+			}
+			if n := invocationCount(t, dir); n != 2 {
+				t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+			}
+			if got := readRequest(t, dir, 1); got != "the original prompt" {
+				t.Errorf("first request = %q, want the prompt om was given", got)
+			}
+			second := readRequest(t, dir, 2)
+			if !strings.Contains(second, strings.TrimSpace(tc.first)) {
+				t.Errorf("re-ask = %q, want it to show the text om could not read", second)
+			}
+			if !strings.Contains(second, "JSON") || !strings.Contains(second, "verdict") {
+				t.Errorf("re-ask = %q, want it to ask for the corrected verdict JSON", second)
+			}
+			if !strings.Contains(stderr, "re-asked the backend once") {
+				t.Errorf("stderr = %q, want the re-ask announced", stderr)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+			if rerr != nil {
+				t.Fatalf("the answer om could not read was not saved: %v", rerr)
+			}
+			if string(saved) != tc.first {
+				t.Errorf("saved = %q, want the first answer %q", saved, tc.first)
+			}
+			if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+				t.Errorf("re-ask bytes saved for a corrected answer (stat err = %v), want nothing written", rerr)
+			}
+		})
+	}
+}
+
+// TestRunReaskThatAlsoFailsReturnsTheFirstError: the re-ask is one attempt,
+// not a retry loop. A second answer that yields no verdict either ends the
+// run with the error the first answer earned — the existing no-verdict error,
+// which keeps naming the first answer's bytes — after exactly two runs, with
+// both answers on disk under names of their own so an operator can read what
+// the second one said.
+func TestRunReaskThatAlsoFailsReturnsTheFirstError(t *testing.T) {
+	const unreadable = "I reviewed the change and it looks pretty good overall!\n"
+	dir := t.TempDir()
+	rawDir := t.TempDir()
+	oldDir := rawStdoutDir
+	rawStdoutDir = rawDir
+	t.Cleanup(func() { rawStdoutDir = oldDir })
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-fails"}, dir, "prompt", nil)
+	})
+	if res != nil {
+		t.Errorf("verdict = %+v, want none", res)
+	}
+	if err == nil || !strings.Contains(err.Error(), "malformed output") {
+		t.Fatalf("Run error = %v, want the first answer's malformed-output error", err)
+	}
+	if !strings.Contains(err.Error(), rawStdoutFile) {
+		t.Errorf("Run error = %v, want it to still name the first answer's bytes", err)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: one re-ask, never a loop", n)
+	}
+	for _, file := range []string{rawStdoutFile, rawReaskFile} {
+		saved, rerr := os.ReadFile(filepath.Join(rawDir, file))
+		if rerr != nil {
+			t.Fatalf("%s not persisted: %v", file, rerr)
+		}
+		if string(saved) != unreadable {
+			t.Errorf("%s = %q, want the answer that yielded no verdict", file, saved)
+		}
+	}
+	if !strings.Contains(stderr, "the corrected answer yielded no verdict either") {
+		t.Errorf("stderr = %q, want the second failure reported beside the first", stderr)
+	}
+}
+
+// invocationCount reads back how many times the stub recorded running in dir.
+func invocationCount(t *testing.T, dir string) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "stub-invocations"))
+	if err != nil {
+		t.Fatalf("stub invocation count: %v", err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatalf("stub invocation count = %q: %v", data, err)
+	}
+	return n
+}
+
+// readRequest returns the prompt the stub was given on its nth run.
+func readRequest(t *testing.T, dir string, n int) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("request-%d", n)))
+	if err != nil {
+		t.Fatalf("request %d: %v", n, err)
+	}
+	return string(data)
+}
+
+// TestRunRepairLeavesOtherSyntaxErrors: the repair is for the punctuation
+// shapes and nothing else. A document that is not JSON for another reason is
+// reported exactly as it was before the repair existed — the parse error from
+// the strict attempt, the object located, the bytes saved — and no repair is
 // claimed on stderr.
 func TestRunRepairLeavesOtherSyntaxErrors(t *testing.T) {
 	dir := t.TempDir()
@@ -852,28 +1190,46 @@ func TestRunUnknownPriorRef(t *testing.T) {
 // survive om-was's prose tolerance — no document at all, more than one,
 // or a document om cannot finish reading — so a looser extraction would
 // have to be inventing a verdict to change any of them.
+//
+// reask says whether the one re-ask (om-90a) is spent on that shape. It is
+// spent on an answer om could not read as JSON at all; a document that
+// parsed and broke the schema is a content failure, and a second request
+// telling the backend its JSON was malformed would be untrue, so the run
+// reports it as it always did.
 func TestRunBadOutput(t *testing.T) {
 	cases := []struct {
-		mode string
-		want string
+		mode  string
+		want  string
+		reask bool
 	}{
-		{"malformed", "malformed output"},
-		{"two-objects", "malformed output"},
-		{"bracketed-second", "malformed output"},
-		{"unterminated", "malformed output"},
-		{"stray-close", "malformed output"},
-		{"missing-score", "score is required"},
-		{"bad-enum", `verdict "maybe"`},
-		{"empty", "malformed output"},
+		{"malformed", "malformed output", true},
+		{"two-objects", "malformed output", true},
+		{"bracketed-second", "malformed output", true},
+		{"unterminated", "malformed output", true},
+		{"stray-close", "malformed output", true},
+		{"missing-score", "score is required", false},
+		{"bad-enum", `verdict "maybe"`, false},
+		{"empty", "malformed output", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
-			res, err := Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+			oldDir := rawStdoutDir
+			rawStdoutDir = t.TempDir()
+			t.Cleanup(func() { rawStdoutDir = oldDir })
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+			})
 			if res != nil {
 				t.Errorf("got verdict %+v from %s output, want none", res, tc.mode)
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("Run error = %v, want containing %q", err, tc.want)
+			}
+			if got := strings.Contains(stderr, "om: re-ask for the verdict:"); got != tc.reask {
+				t.Errorf("stderr = %q, re-ask spent = %v, want %v", stderr, got, tc.reask)
 			}
 		})
 	}

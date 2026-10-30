@@ -136,6 +136,16 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   can express is where the spawn runs: `-C <dir>` roots the reviewer process in the
   checkout under review (its repo root), never in om's own cwd, so a backend whose file
   tools resolve repo-relative paths reads the tree the diff came from (om-bw2).
+  A review spawns the backend once, with one exception: when an answer yields no verdict
+  because it could not be read as JSON at all, om makes one short second request carrying
+  that text and asking only for the corrected document, and reads the verdict from the
+  answer to it (om-90a). That is at most two spawns per review, both on the same argv, in
+  the same directory and under the same environment, and the second is always the short
+  verdict-only request — never the review prompt sent again. An answer that parsed and
+  broke the verdict schema is a content failure and gets no re-ask. The answer that yielded
+  no verdict is left for the operator, the re-ask's answer is left beside it under a name
+  of its own when that failed too, and the re-ask is announced on stderr like every other
+  tolerance.
 - **Backend environment**: om withholds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`
   from the backend spawn: each selects the reviewer's identity, endpoint or model, so

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -240,6 +241,36 @@ func main() {
 		// string at the escaped quote, or that matched a comma-brace or
 		// comma-bracket pair anywhere in the text, mangles the summary.
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"the formatter writes \",]\" and \",}\" here","findings":[],}`)
+	case "stray-bracket":
+		// The findings array is closed, and then the object is closed with a
+		// bracket that has nothing open under it: "invalid character ']'
+		// after object key:value pair" (gt-qaa5m, 2026-10-30). Braces balance,
+		// so om finds exactly one object, and the bracket is the only thing
+		// wrong with it.
+		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]]}`)
+	case "missing-comma":
+		// A key written where the comma between two members belongs:
+		// "invalid character '\"' after object key:value pair" (gt-tpg0p.39,
+		// 2026-10-30). The document is otherwise the one the reviewer meant.
+		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major" "findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+	case "reask-recovers", "reask-after-repair", "reask-fails":
+		// The first request yields no verdict — prose in reask-recovers and
+		// reask-fails, and an object whose syntax the punctuation repair
+		// cannot fix in reask-after-repair — and the re-ask then gets a valid
+		// verdict in the two recovering modes and no better answer in
+		// reask-fails. Run's one re-ask is the only behavior in this package
+		// a test can see across two processes, so the count and each request
+		// that carried it are left in the working directory — which is the
+		// test's temp dir — for it to read back.
+		n := recordInvocation(prompt)
+		switch {
+		case n == 2 && mode != "reask-fails":
+			fmt.Println(`{"score":0.9,"verdict":"approve","summary":"corrected","findings":[]}`)
+		case n == 1 && mode == "reask-after-repair":
+			fmt.Println(`{"score":0.9,"verdict":approve,"summary":"unquoted","findings":[]}`)
+		default:
+			fmt.Println("I reviewed the change and it looks pretty good overall!")
+		}
 	case "symbolic-line":
 		// The shape om-3mn is filed for: a reviewer with no single line to
 		// name writes the location in "line" instead — a symbol, or a stage
@@ -350,6 +381,33 @@ func main() {
 		fmt.Fprintln(os.Stderr, "stub: unknown mode:", mode)
 		os.Exit(2)
 	}
+}
+
+// invocationCountFile is where recordInvocation keeps the number of times the
+// stub has run in its working directory.
+const invocationCountFile = "stub-invocations"
+
+// recordInvocation leaves the prompt it was given in a numbered file beside
+// the working directory's running count, and returns that count — 1 on the
+// first run. Run's re-ask is two separate processes, so a test that wants to
+// prove there was exactly one of them, and to read the request it carried,
+// has nothing in the child's streams to do it with.
+func recordInvocation(prompt []byte) int {
+	n := 1
+	if data, err := os.ReadFile(invocationCountFile); err == nil {
+		if prev, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil {
+			n = prev + 1
+		}
+	}
+	if err := os.WriteFile(fmt.Sprintf("request-%d", n), prompt, 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, "stub: write request:", err)
+		os.Exit(1)
+	}
+	if err := os.WriteFile(invocationCountFile, []byte(strconv.Itoa(n)), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, "stub: write invocation count:", err)
+		os.Exit(1)
+	}
+	return n
 }
 
 func reportWithheld() string {
