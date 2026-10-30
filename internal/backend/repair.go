@@ -99,36 +99,345 @@ func nextNonSpace(s string, i int) int {
 	return i
 }
 
+// The states repairSeparators tracks for the innermost container. They are
+// enough to know, at every structural byte, whether a value has just
+// completed and what may legally follow it; nothing else about the document
+// matters to a separator repair.
+const (
+	stTopValue         = iota // nothing open yet: the document's value is due
+	stTopAfterValue           // the document's value is complete
+	stObjectKey               // in an object: a key or the closing brace is due
+	stObjectColon             // in an object: the colon after a key is due
+	stObjectValue             // in an object: a value is due
+	stObjectAfterValue        // in an object: a separator or the closer is due
+	stArrayValue              // in an array: a value or the closer is due
+	stArrayAfterValue         // in an array: a separator or the closer is due
+)
+
+// sepFrame is one open container: what it is, and the state to resume in its
+// parent when it closes. Only stTopValue, stObjectValue and stArrayValue ever
+// push, so a resume state is always one of those three.
+type sepFrame struct {
+	object bool
+	parent int
+}
+
+// separatorRepairs counts what repairSeparators changed.
+type separatorRepairs struct {
+	// inserted counts commas put back where a key began with no comma in
+	// front of it — "invalid character '\"' after object key:value pair".
+	inserted int
+	// removed counts closing brackets taken out from inside an object —
+	// "invalid character ']' after object key:value pair".
+	removed int
+}
+
+// repairSeparators returns s with two malformed-separator shapes repaired,
+// together with a count of each, or s untouched when the text is not the
+// shape this understands.
+//
+// It exists because of the two shapes the daemon log names as unrepaired
+// after om-a5c: gt-qaa5m failed at 05:30 on 2026-10-30 with "invalid
+// character ']' after object key:value pair", gt-tpg0p.39 at 06:53 with
+// "invalid character '\"' after object key:value pair". Both are one byte
+// wrong in structure, and both leave a document whose braces balance, so
+// extraction has already found it by the time this runs, and the verdict
+// inside is the reviewer's own. Reading past the byte keeps that verdict;
+// failing the parse costs a whole second review whose re-roll can turn the
+// verdict the reviewer gave into a different one.
+//
+// What separates the two shapes is a position, not a character. In an object,
+// once a value has completed, exactly two bytes may follow: a comma, or the
+// closing brace. A ']' there is a closer that does not belong to this
+// container — the object was written as if it were an array — and removing
+// it leaves the object with the pair it already had. A '"' there is the next
+// key, written without the comma in front of it, and inserting the comma
+// leaves two members where the writer put two members. Every other comma,
+// bracket and quote in the document is left alone: the scan knows whether it
+// is inside a string (escapes included, so a `\"` run does not end one), and
+// it knows which container it is in, so a bracket closing an array, or a
+// quote opening a value after a colon, is structure it does not touch.
+//
+// The scan fails closed. Anything it cannot place — a closer that matches no
+// open container, a value position holding a closer, a document that does not
+// begin with a value — returns s unchanged with both counts zero, so a text
+// this does not understand gets no edit at all rather than a partial one. The
+// caller parses the result under the full verdict contract anyway, so a
+// repair that changed nothing meaningful cannot reach a verdict; but an
+// untouched text is what its error message describes, and that is worth
+// keeping true for a document this was never written to fix.
+//
+// Trailing commas are the sibling repair and run first: repairTrailingCommas
+// removes a comma sitting before a closer, and a shape carrying both slips —
+// `{"a":1,]}` — only becomes one this scan can read after that comma is gone.
+func repairSeparators(s string) (string, separatorRepairs) {
+	var (
+		out   = make([]byte, 0, len(s))
+		stack []sepFrame
+		state = stTopValue
+		reps  separatorRepairs
+	)
+	// close pops the innermost container and resumes the state its parent is
+	// in now that this value is complete. A closer with no container open, or
+	// one that does not match it, is not a shape this repairs.
+	closeContainer := func(c byte, wantObject bool) bool {
+		if len(stack) == 0 || stack[len(stack)-1].object != wantObject {
+			return false
+		}
+		top := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		out = append(out, c)
+		switch top.parent {
+		case stObjectValue:
+			state = stObjectAfterValue
+		case stArrayValue:
+			state = stArrayAfterValue
+		default:
+			state = stTopAfterValue
+		}
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			out = append(out, c)
+			continue
+		}
+		switch state {
+		case stTopValue:
+			switch c {
+			case '"':
+				j := stringEnd(s, i)
+				out = append(out, s[i:j]...)
+				i = j - 1
+				state = stTopAfterValue
+			case '{':
+				stack = append(stack, sepFrame{object: true, parent: stTopValue})
+				out = append(out, c)
+				state = stObjectKey
+			case '[':
+				stack = append(stack, sepFrame{parent: stTopValue})
+				out = append(out, c)
+				state = stArrayValue
+			case '}', ']':
+				return s, separatorRepairs{}
+			default:
+				j := scalarEnd(s, i)
+				out = append(out, s[i:j]...)
+				i = j - 1
+				state = stTopAfterValue
+			}
+		case stTopAfterValue:
+			// Whatever follows a complete document is not this scan's to
+			// place: extraction has already taken the one object out of the
+			// output, so there is nothing after it that a repair could own.
+			return s, separatorRepairs{}
+		case stObjectKey:
+			switch c {
+			case '"':
+				j := stringEnd(s, i)
+				out = append(out, s[i:j]...)
+				i = j - 1
+				state = stObjectColon
+			case '}':
+				if !closeContainer(c, true) {
+					return s, separatorRepairs{}
+				}
+			default:
+				return s, separatorRepairs{}
+			}
+		case stObjectColon:
+			if c != ':' {
+				return s, separatorRepairs{}
+			}
+			out = append(out, c)
+			state = stObjectValue
+		case stObjectValue:
+			switch c {
+			case '"':
+				j := stringEnd(s, i)
+				out = append(out, s[i:j]...)
+				i = j - 1
+				state = stObjectAfterValue
+			case '{':
+				stack = append(stack, sepFrame{object: true, parent: stObjectValue})
+				out = append(out, c)
+				state = stObjectKey
+			case '[':
+				stack = append(stack, sepFrame{parent: stObjectValue})
+				out = append(out, c)
+				state = stArrayValue
+			case '}', ']':
+				return s, separatorRepairs{}
+			default:
+				j := scalarEnd(s, i)
+				out = append(out, s[i:j]...)
+				i = j - 1
+				state = stObjectAfterValue
+			}
+		case stObjectAfterValue:
+			switch c {
+			case ',':
+				out = append(out, c)
+				state = stObjectKey
+			case '}':
+				if !closeContainer(c, true) {
+					return s, separatorRepairs{}
+				}
+			case ']':
+				// The repair: a closing bracket where this object's closer
+				// belongs. It is dropped, and the value is still waiting for
+				// what legitimately follows it.
+				reps.removed++
+			case '"':
+				// The repair: a key where the separator belongs. The comma
+				// goes in front of it, and the key is then read as any
+				// other object key.
+				reps.inserted++
+				out = append(out, ',')
+				j := stringEnd(s, i)
+				out = append(out, s[i:j]...)
+				i = j - 1
+				state = stObjectColon
+			default:
+				return s, separatorRepairs{}
+			}
+		case stArrayValue:
+			switch c {
+			case '"':
+				j := stringEnd(s, i)
+				out = append(out, s[i:j]...)
+				i = j - 1
+				state = stArrayAfterValue
+			case '{':
+				stack = append(stack, sepFrame{object: true, parent: stArrayValue})
+				out = append(out, c)
+				state = stObjectKey
+			case '[':
+				stack = append(stack, sepFrame{parent: stArrayValue})
+				out = append(out, c)
+				state = stArrayValue
+			case ']':
+				if !closeContainer(c, false) {
+					return s, separatorRepairs{}
+				}
+			default:
+				j := scalarEnd(s, i)
+				out = append(out, s[i:j]...)
+				i = j - 1
+				state = stArrayAfterValue
+			}
+		case stArrayAfterValue:
+			switch c {
+			case ',':
+				out = append(out, c)
+				state = stArrayValue
+			case ']':
+				if !closeContainer(c, false) {
+					return s, separatorRepairs{}
+				}
+			default:
+				// A missing comma between array elements is a third shape,
+				// and not one of the two this repairs.
+				return s, separatorRepairs{}
+			}
+		}
+	}
+	return string(out), reps
+}
+
+// stringEnd returns the index just past the closing quote of the JSON string
+// that starts at s[i], which must be '"'. Escape runs are tracked, so the
+// quote in `\"` does not end the string. An unterminated string returns
+// len(s): the document is broken past this scan's reach, and the parse that
+// follows rejects whatever it was given.
+func stringEnd(s string, i int) int {
+	esc := false
+	for j := i + 1; j < len(s); j++ {
+		switch {
+		case esc:
+			esc = false
+		case s[j] == '\\':
+			esc = true
+		case s[j] == '"':
+			return j + 1
+		}
+	}
+	return len(s)
+}
+
+// scalarEnd returns the index just past the number, true, false or null that
+// starts at s[i] — the run of bytes up to the next byte that can only be
+// structure. Every byte that starts a container or a string, and every
+// separator, ends the run: a scalar holds none of them, so the byte after one
+// is where the scan has to look again, which is what lets a missing comma
+// between a value and the next key be seen as a missing comma.
+//
+// It does not validate the token: a value the backend wrote as bare words
+// (`"verdict":approve`) is a syntax error this repair has no business
+// editing, and the parse that follows reports it.
+func scalarEnd(s string, i int) int {
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r', ',', ':', '}', ']', '{', '[', '"':
+			return i
+		}
+	}
+	return len(s)
+}
+
+// repairs is what one repair pass changed in a verdict document. It is what
+// warnRepairedVerdict announces, so every count names a shape an operator can
+// look for in the saved bytes.
+type repairs struct {
+	commas   int // trailing commas removed before a closing brace or bracket
+	inserted int // commas inserted between two members of an object
+	brackets int // closing brackets removed from inside an object
+}
+
+func (r repairs) any() bool {
+	return r.commas > 0 || r.inserted > 0 || r.brackets > 0
+}
+
 // repairVerdict is the one repair attempt Run makes on a document whose
-// strict parse failed: it is offered only for a JSON syntax error, it removes
-// only trailing commas, and it returns ok=false unless the repaired text
-// parses under the same contract and schema validation as any other verdict.
+// strict parse failed: it is offered only for a JSON syntax error, it edits
+// only the punctuation shapes below, and it returns ok=false unless the
+// repaired text parses under the same contract and schema validation as any
+// other verdict.
 //
 // cause is the parse error the strict attempt returned, and it is what gates
 // the repair. A document that parsed as JSON but broke the verdict schema — a
 // missing score, an unknown verdict, an unclassified prior finding — has no
-// trailing comma for this to find: encoding/json stops at the first syntax
-// error, so a comma this repair would remove would already have ended the
-// parse. The gate is therefore about saying what is repaired, not about
-// protecting valid documents: repairTrailingCommas returns unchanged text
-// for any document that parses.
-func repairVerdict(text string, priorFindingIDs []string, cause error) (*verdict.Result, int, bool) {
+// punctuation for this to find: encoding/json stops at the first syntax
+// error, so a comma or bracket this repair would change would already have
+// ended the parse. The gate is therefore about saying what is repaired, not
+// about protecting valid documents: neither scanner changes a document that
+// parses.
+//
+// The two scans run in sequence, trailing commas first, because a document
+// carrying both shapes has to lose its comma before the separator scan can
+// read the pair it sits between (see repairSeparators). A scan that cannot
+// place the text returns it unchanged, so the other scan's work still stands.
+func repairVerdict(text string, priorFindingIDs []string, cause error) (*verdict.Result, repairs, bool) {
 	if !isJSONSyntaxError(cause) {
-		return nil, 0, false
+		return nil, repairs{}, false
 	}
-	repaired, removed := repairTrailingCommas(text)
-	if removed == 0 {
-		return nil, 0, false
+	noTrailingCommas, commas := repairTrailingCommas(text)
+	repaired, seps := repairSeparators(noTrailingCommas)
+	rep := repairs{commas: commas, inserted: seps.inserted, brackets: seps.removed}
+	if !rep.any() {
+		return nil, repairs{}, false
 	}
 	res, err := parseVerdict(repaired, priorFindingIDs)
 	if err != nil {
 		// The repaired text does not parse either — another syntax error
-		// sits behind the commas. The caller keeps the error it already
+		// sits behind the punctuation. The caller keeps the error it already
 		// had from the strict attempt, which is the one that describes the
-		// document as the backend wrote it.
-		return nil, 0, false
+		// document as the backend wrote it; it then offers the backend one
+		// re-ask for the verdict alone.
+		return nil, repairs{}, false
 	}
-	return res, removed, true
+	return res, rep, true
 }
 
 // isJSONSyntaxError reports whether err is, or wraps, encoding/json's
@@ -146,19 +455,32 @@ func isJSONSyntaxError(err error) bool {
 // something the operator has to be able to see, and the repair is the only
 // record that it happened.
 //
+// Each shape rep counts is announced separately, because each names something
+// different to look for in the saved bytes: a comma the backend wrote after a
+// collection's last member, a comma it left out between two members, or a
+// bracket it closed an object with.
+//
 // raw is the output as Run parsed it — after unfencing — and so is the
 // unparseable text, not the repaired text om accepted: the operator reading
 // the file needs the bytes that failed, which are what makes the cause
 // verifiable. See warnExtractedVerdict on why "raw" means the post-unfence
-// buffer rather than stdout's bytes verbatim.
-func warnRepairedVerdict(raw []byte, removed int) {
-	noun := "commas"
-	if removed == 1 {
-		noun = "comma"
+// buffer rather than stdout's bytes verbatim. file names the artifact, which
+// Run varies between an answer and the re-ask for one.
+func warnRepairedVerdict(dir string, raw []byte, rep repairs, file string) {
+	if rep.commas > 0 {
+		fmt.Fprintf(os.Stderr, "om: repaired verdict: removed %d trailing %s before a closing brace or bracket\n",
+			rep.commas, plural(rep.commas, "comma", "commas"))
 	}
-	fmt.Fprintf(os.Stderr, "om: repaired verdict: removed %d trailing %s before a closing brace or bracket\n", removed, noun)
-	path := rawStdoutPath()
-	if err := saveRawStdout(raw); err != nil {
+	if rep.inserted > 0 {
+		fmt.Fprintf(os.Stderr, "om: repaired verdict: inserted %d missing %s after a value where the next key began\n",
+			rep.inserted, plural(rep.inserted, "comma", "commas"))
+	}
+	if rep.brackets > 0 {
+		fmt.Fprintf(os.Stderr, "om: repaired verdict: removed %d stray closing %s after an object's value\n",
+			rep.brackets, plural(rep.brackets, "bracket", "brackets"))
+	}
+	path := rawStdoutPath(dir, file)
+	if err := saveRawStdout(dir, file, raw); err != nil {
 		// The verdict is good; a diagnostic that could not be written must
 		// not turn an accepted review into an execution error, and must not
 		// pass unmentioned either.
@@ -179,10 +501,10 @@ func warnRepairedVerdict(raw []byte, removed int) {
 // raw is the output as Run parsed it — after unfencing — so the file holds
 // the same buffer warnRepairedVerdict saves. saved is true on the paths
 // where a repair announced earlier in the same run has already written those
-// bytes to that name (extraction and the trailing-comma repair both save as
+// bytes to that name (extraction and the punctuation repair both save as
 // they announce), so that the artifact is named once per run rather than
-// once per repair.
-func warnRepairedLines(res *verdict.Result, raw []byte, saved bool) {
+// once per repair. file is that name.
+func warnRepairedLines(dir string, res *verdict.Result, raw []byte, saved bool, file string) {
 	repairs := res.LineRepairs
 	if repairs == nil {
 		return
@@ -196,10 +518,20 @@ func warnRepairedLines(res *verdict.Result, raw []byte, saved bool) {
 	if saved {
 		return
 	}
-	path := rawStdoutPath()
-	if err := saveRawStdout(raw); err != nil {
+	path := rawStdoutPath(dir, file)
+	if err := saveRawStdout(dir, file, raw); err != nil {
 		fmt.Fprintf(os.Stderr, "om: saving backend output to %s: %v\n", path, err)
 		return
 	}
 	fmt.Fprintf(os.Stderr, "om: backend output saved to %s\n", path)
+}
+
+// plural picks the singular or the plural of a counted noun, so an
+// announcement reads "1 comma" and "3 commas" without the caller repeating
+// the choice for every shape it reports.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

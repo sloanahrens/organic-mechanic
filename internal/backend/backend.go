@@ -2,19 +2,23 @@
 // prompt goes to its stdin, and its stdout must be a single JSON verdict
 // document. Any deviation — failed exec, nonzero exit, output that does not
 // parse or validate — is an execution error; a verdict is never invented on
-// the backend's behalf. Four deviations from the letter of that contract are
+// the backend's behalf. Five deviations from the letter of that contract are
 // read past, and each is announced rather than accommodated silently. Prose
 // around the document is unwrapped — om-5rh (a fence) and om-was (chat around
 // the object) both showed the backends producing it; see
 // extractSingleJSONObject for exactly how far that tolerance reaches, and
 // warnExtractedVerdict for why it is announced. A document that is the right
 // one but not JSON as written is repaired once, on the same terms; see
-// repairTrailingCommas and warnRepairedVerdict. A finding's "line" is read
-// rather than enforced when the reviewer writes a location there that is not
-// an integer; see verdict.readLine and warnRepairedLines. And a rework round
-// whose verdict carries no prior_findings member is filled from the ids the
-// caller gave, every one unresolved; see verdict.ParseWithPriorFindings and
-// warnAcceptedVerdict.
+// repairTrailingCommas, repairSeparators and warnRepairedVerdict. A finding's
+// "line" is read rather than enforced when the reviewer writes a location
+// there that is not an integer; see verdict.readLine and warnRepairedLines.
+// And a rework round whose verdict carries no prior_findings member is
+// filled from the ids the caller gave, every one unresolved; see
+// verdict.ParseWithPriorFindings and warnAcceptedVerdict. When an answer
+// yields no verdict at all, the backend is asked once more for the verdict
+// alone — a short second request carrying the text om could not read — so a
+// bad shape costs one short exchange instead of a whole second review; see
+// reaskPrompt and warnReaskedVerdict.
 // saveUnparseableOutput documents the bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
@@ -55,6 +59,25 @@ const (
 	cmuxShimMarker       = "cmux-cli-shims"
 )
 
+// Options carries what Run cannot take from its positional arguments.
+type Options struct {
+	// RawDir is where this run's backend-output artifacts are written:
+	// rawStdoutFile for an answer, rawReaskFile for the re-ask. Empty means
+	// os.TempDir(), the shared directory an operator looks in by hand. It is
+	// an argument rather than a package variable so that a caller — a test
+	// above all — pins where a run writes without mutating process-wide
+	// state a concurrent run would share.
+	RawDir string
+}
+
+// rawDir is where this run's artifacts go; see Options.RawDir.
+func (o Options) rawDir() string {
+	if o.RawDir == "" {
+		return os.TempDir()
+	}
+	return o.RawDir
+}
+
 // Run executes the backend argv in dir, writes prompt to its stdin, and
 // parses its stdout as a verdict document. When priorFindingIDs is
 // non-empty (the caller supplied --prior-findings with at least one
@@ -66,6 +89,21 @@ const (
 // costs a warning, not the verdict (om-sv4; see
 // verdict.ParseWithPriorFindings). An empty priorFindingIDs behaves like
 // Parse: nothing was asked, so nothing is required.
+//
+// An answer that yields no verdict because it could not be read as JSON at
+// all earns one short second request for the verdict alone, so a run spawns
+// the backend at most twice; see reaskPrompt. Callers that bill or count
+// invocations see that second spawn only on a run that would otherwise have
+// failed, and never see the review prompt sent again.
+//
+// The re-ask has three outcomes and only one of them is a verdict. A
+// corrected answer that reads is the run's result. An answer that reads no
+// better spends the whole budget of one, and a re-ask the OS refuses to
+// spawn is not retried either: both end the run with the first answer's
+// error, which names the bytes om could not read, and which of the two
+// happened is one stderr line beside that error.
+//
+// opts pins where this run's backend-output artifacts go; see Options.RawDir.
 //
 // dir is the checkout under review, and the backend process is rooted
 // there. That argument is load-bearing for any reviewer that reads files:
@@ -80,7 +118,8 @@ const (
 // ClaudeBackendUnconfined is refused below — inheriting om's cwd is the
 // defect, not a default, and a caller that forgets the argument should
 // learn it from an error rather than from a review of the wrong repo.
-func Run(ctx context.Context, argv []string, dir string, prompt string, priorFindingIDs []string) (*verdict.Result, error) {
+func Run(ctx context.Context, argv []string, dir string, prompt string, priorFindingIDs []string, opts Options) (*verdict.Result, error) {
+	rawDir := opts.rawDir()
 	if len(argv) == 0 || argv[0] == "" {
 		return nil, errors.New("backend: command must name a program")
 	}
@@ -100,6 +139,54 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 			"backend: %s: refusing to run without --tools: a claude backend carrying no tool allowlist gets its CLI's default tool set over the untrusted checkout (om-4ne)",
 			argv[0])
 	}
+	stdout, err := runBackend(ctx, argv, dir, prompt)
+	if err != nil {
+		return nil, err
+	}
+	out := unfence(stdout)
+	res, err := readVerdict(argv[0], out, rawDir, rawStdoutFile, priorFindingIDs)
+	if err == nil {
+		return res, nil
+	}
+	// The answer yielded no verdict. One shape of that is worth a second
+	// request rather than a second review: an answer om could not read as
+	// JSON at all. The verdict's content is already in those bytes — what is
+	// wrong with them is punctuation — so asking the backend to write the
+	// same document again, correctly, costs one short exchange instead of the
+	// landing worker's full re-roll, whose independent re-reading can replace
+	// the verdict the reviewer gave (om-90a). Anything else — a document that
+	// parsed and broke the schema — is a content failure, and telling the
+	// backend its JSON was malformed would be untrue; it is reported as it
+	// always was.
+	if !isJSONSyntaxError(err) {
+		return nil, err
+	}
+	second, rerr := runBackend(ctx, argv, dir, reaskPrompt(out))
+	if rerr != nil {
+		// The re-ask failing is not a second failure to report as the run's
+		// outcome: the run's outcome is the verdict om could not read, whose
+		// error already names the bytes it left behind. The re-ask's own
+		// failure is one stderr line beside it.
+		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: %v\n", rerr)
+		return nil, err
+	}
+	corrected, cerr := readVerdict(argv[0], unfence(second), rawDir, rawReaskFile, priorFindingIDs)
+	if cerr != nil {
+		// One re-ask is the whole budget: a second answer that is no better
+		// ends the run with the error the first one earned, and the corrected
+		// answer's bytes are already saved and named beside it (om-90a).
+		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: the corrected answer yielded no verdict either; the run reports the first answer's failure\n")
+		return nil, err
+	}
+	warnReaskedVerdict()
+	return corrected, nil
+}
+
+// runBackend executes argv in dir with prompt on its stdin and returns its
+// stdout. Run's two spawns — the request and the one re-ask — go through this
+// one path, so the guards, the environment curation and the diagnostics that
+// describe a failed spawn cannot drift apart between them.
+func runBackend(ctx context.Context, argv []string, dir, prompt string) (string, error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
@@ -124,63 +211,103 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 			// human reading gate logs tell "infra is stuck" apart from
 			// "the model is taking a while" (om-xij).
 			if stdout.Len() == 0 && stderr.Len() == 0 {
-				return nil, fmt.Errorf("backend: %s: produced no API traffic for %.0fs: %w", argv[0], time.Since(start).Seconds(), ctx.Err())
+				return "", fmt.Errorf("backend: %s: produced no API traffic for %.0fs: %w", argv[0], time.Since(start).Seconds(), ctx.Err())
 			}
-			return nil, fmt.Errorf("backend: %s: %w%s", argv[0], ctx.Err(), stderrTail(stderr.String()))
+			return "", fmt.Errorf("backend: %s: %w%s", argv[0], ctx.Err(), stderrTail(stderr.String()))
 		}
-		return nil, fmt.Errorf("backend: %s: %w%s", argv[0], err, stderrTail(stderr.String()))
+		return "", fmt.Errorf("backend: %s: %w%s", argv[0], err, stderrTail(stderr.String()))
 	}
+	return stdout.String(), nil
+}
 
-	out := unfence(stdout.String())
+// readVerdict reads one backend answer as a verdict, or reports why it could
+// not.
+//
+// The ladder is the same for the request and for the re-ask, on purpose: a
+// corrected answer is still a backend answer, and every tolerance om has for
+// the first one it has for the second. Parse is tried first, so a backend
+// that answers with bare JSON keeps its silent path. Prose is unwrapped next
+// — om-was shows the backends wrapping the document, and the wrapper is not a
+// different document. Then the punctuation repair, on the extracted object,
+// because that is the text om could not read: extraction finds the one object
+// whenever its braces balance, and neither a trailing comma nor a stray
+// bracket unbalances braces. Each tolerance is announced as it is applied.
+//
+// name is the program, for the error a caller reads; file is the raw-stdout
+// artifact this answer's bytes are saved under when it yields no verdict, so
+// the request's bytes and the re-ask's never overwrite each other.
+func readVerdict(name, out, rawDir, file string, priorFindingIDs []string) (*verdict.Result, error) {
 	res, err := parseVerdict(out, priorFindingIDs)
-	if err != nil {
-		// Parse rejected the output as written. Before reporting that,
-		// offer it the one reading om-was shows the backends actually
-		// mean: the requested document wrapped in prose. Extraction is
-		// attempted only here, on the way to a failure, so a backend
-		// that answers with bare JSON keeps its current path — and the
-		// one that does not is reported rather than quietly accommodated.
-		obj, offsets, ok := extractSingleJSONObject([]byte(out))
-		if !ok {
-			// No document in there, or more than one: the output as
-			// written is all om has to report on — and, since it is also
-			// what om could not read, all it leaves behind.
-			where := saveUnparseableOutput([]byte(out))
-			return nil, fmt.Errorf("backend: %s: malformed output (%s): %w", argv[0], where, err)
-		}
-		extracted, xerr := parseVerdict(string(obj), priorFindingIDs)
-		if xerr == nil {
-			warnExtractedVerdict([]byte(out), offsets)
-			warnAcceptedVerdict(extracted, []byte(out), true)
-			return extracted, nil
-		}
-		// The document is the right one but is not JSON as written. The
-		// one slip om has seen here is a trailing comma — three of them in
-		// the 2026-10-03 gastown failures — so the object gets a single
-		// repair attempt before the failure is final; see
-		// repairTrailingCommas. It is attempted here, on the object,
-		// because that is the text om could not read: extraction finds the
-		// one object whenever its braces balance, and a trailing comma
-		// does not unbalance braces, so this is the only place a trailing
-		// comma can still be sitting between om and the verdict.
-		if repaired, removed, ok := repairVerdict(string(obj), priorFindingIDs, xerr); ok {
-			warnRepairedVerdict([]byte(out), removed)
-			warnAcceptedVerdict(repaired, []byte(out), true)
-			return repaired, nil
-		}
-		// There is exactly one object, and the object is what failed —
-		// a narrower thing to report than the parse error from the outer
-		// output, which for a prose wrapper is only ever "invalid
-		// character … looking for beginning of value". That message was
-		// most of what om-was cost the operator; say where om looked and
-		// what it found there instead. The output is left on disk here
-		// too: an object that broke syntax partway is precisely the shape
-		// the operator needs the bytes for.
-		where := saveUnparseableOutput([]byte(out))
-		return nil, fmt.Errorf("backend: %s: malformed output (%s): object at bytes [%d,%d): %w", argv[0], where, offsets[0], offsets[1], xerr)
+	if err == nil {
+		warnAcceptedVerdict(rawDir, res, []byte(out), false, file)
+		return res, nil
 	}
-	warnAcceptedVerdict(res, []byte(out), false)
-	return res, nil
+	// Parse rejected the output as written. Before reporting that, offer it
+	// the one reading om-was shows the backends actually mean: the requested
+	// document wrapped in prose. Extraction is attempted only here, on the
+	// way to a failure, so a backend that answers with bare JSON keeps its
+	// current path — and the one that does not is reported rather than
+	// quietly accommodated.
+	obj, offsets, ok := extractSingleJSONObject([]byte(out))
+	if !ok {
+		// No document in there, or more than one: the output as written is
+		// all om has to report on — and, since it is also what om could not
+		// read, all it leaves behind.
+		where := saveUnparseableOutput(rawDir, file, []byte(out))
+		return nil, fmt.Errorf("backend: %s: malformed output (%s): %w", name, where, err)
+	}
+	extracted, xerr := parseVerdict(string(obj), priorFindingIDs)
+	if xerr == nil {
+		warnExtractedVerdict(rawDir, []byte(out), offsets, file)
+		warnAcceptedVerdict(rawDir, extracted, []byte(out), true, file)
+		return extracted, nil
+	}
+	// The document is the right one but is not JSON as written. The slips om
+	// has seen here are punctuation — a trailing comma, the 2026-10-03
+	// gastown failures, then a stray bracket and a missing comma on
+	// 2026-10-30 (om-90a) — so the object gets a single repair attempt before
+	// the failure is final; see repairVerdict.
+	if repaired, rep, ok := repairVerdict(string(obj), priorFindingIDs, xerr); ok {
+		warnRepairedVerdict(rawDir, []byte(out), rep, file)
+		warnAcceptedVerdict(rawDir, repaired, []byte(out), true, file)
+		return repaired, nil
+	}
+	// There is exactly one object, and the object is what failed — a
+	// narrower thing to report than the parse error from the outer output,
+	// which for a prose wrapper is only ever "invalid character … looking for
+	// beginning of value". That message was most of what om-was cost the
+	// operator; say where om looked and what it found there instead. The
+	// output is left on disk here too: an object that broke syntax partway is
+	// precisely the shape the operator needs the bytes for.
+	where := saveUnparseableOutput(rawDir, file, []byte(out))
+	return nil, fmt.Errorf("backend: %s: malformed output (%s): object at bytes [%d,%d): %w", name, where, offsets[0], offsets[1], xerr)
+}
+
+// reaskPrompt is the short second request Run sends when the backend's answer
+// did not parse as JSON. The backend is a fresh process with no memory of the
+// request it answered, but it does not need one: the verdict is already in the
+// text below, and the only thing asked for is that document written correctly.
+// So the request carries the malformed text and the contract, and nothing of
+// the diff, the rubric or the original prompt — which is what makes it cost a
+// fraction of the review it stands in for.
+func reaskPrompt(malformed string) string {
+	return "Your previous reply could not be read as JSON:\n\n" +
+		malformed + "\n\n" +
+		"Reply with the corrected verdict document and nothing else: one JSON object, " +
+		"no prose around it, no code fence, no comments, and no trailing commas.\n"
+}
+
+// warnReaskedVerdict reports on stderr that the verdict om is returning came
+// from the re-ask rather than from the backend's first answer. The run
+// succeeds, so without this the extra exchange would be invisible — and it is
+// something the operator has to be able to see, because it is the only record
+// that this backend failed to write readable JSON once (om-90a). By the time
+// this runs the first answer's bytes have been saved and named under
+// rawStdoutFile by the error path that led here, and the corrected answer's
+// are under rawReaskFile whenever its own path had to save them — the same
+// artifacts, and the same announcements, as any other accepted answer.
+func warnReaskedVerdict() {
+	fmt.Fprintf(os.Stderr, "om: verdict: the first answer yielded no verdict; re-asked the backend once and read the verdict from the corrected answer\n")
 }
 
 // warnAcceptedVerdict reports the diagnostics Parse recorded on a verdict om
@@ -189,9 +316,9 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 // verdict stands, so each path that returns one runs this once, and without
 // it the tolerance would be invisible. saved means an earlier announcement on
 // this path already wrote the backend's output under the shared name; see
-// warnRepairedLines.
-func warnAcceptedVerdict(res *verdict.Result, raw []byte, saved bool) {
-	warnRepairedLines(res, raw, saved)
+// warnRepairedLines. file is that name.
+func warnAcceptedVerdict(rawDir string, res *verdict.Result, raw []byte, saved bool, file string) {
+	warnRepairedLines(rawDir, res, raw, saved, file)
 	if res.PriorFindingsOmitted {
 		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: no classification in the response; %d given id(s) recorded as unresolved\n", len(res.PriorFindings.Unresolved))
 	}

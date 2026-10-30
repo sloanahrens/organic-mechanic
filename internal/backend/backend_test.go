@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,11 +30,6 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	stubPath = filepath.Join(dir, "stub")
-	// Point the raw-output artifact at the test's own temp dir, so a test
-	// that reaches a parse failure without overriding rawStdoutDir writes
-	// beside the stub instead of into the machine's shared temp directory.
-	// Tests that read the file back override it with a dir of their own.
-	rawStdoutDir = dir
 	build := exec.Command("go", "build", "-o", stubPath, "./testdata/stub")
 	out, err := build.CombinedOutput()
 	if err != nil {
@@ -46,9 +42,32 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// artifacts pins a run's backend-output artifacts to a temp dir of the test's
+// own. Run takes the directory as an argument (Options.RawDir), so a test that
+// cares where the bytes went passes that dir itself; this is the choice for
+// every test that never reads them back, and it keeps no test writing into the
+// machine's shared temp directory.
+func artifacts(t *testing.T) Options {
+	t.Helper()
+	return Options{RawDir: t.TempDir()}
+}
+
+// TestOptionsRawDir pins where a run's artifacts go: an unnamed directory is
+// the machine's shared temp dir, the place the operator is told to look, and
+// a named one is exactly that — the choice every test above makes.
+func TestOptionsRawDir(t *testing.T) {
+	if got, want := (Options{}).rawDir(), os.TempDir(); got != want {
+		t.Errorf("Options{}.rawDir() = %q, want %q", got, want)
+	}
+	dir := t.TempDir()
+	if got := (Options{RawDir: dir}).rawDir(); got != dir {
+		t.Errorf("Options{RawDir: %q}.rawDir() = %q, want the named directory", dir, got)
+	}
+}
+
 func TestRunGood(t *testing.T) {
 	prompt := "review this diff please\n"
-	res, err := Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), prompt, nil)
+	res, err := Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), prompt, nil, artifacts(t))
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -73,7 +92,7 @@ func TestRunGood(t *testing.T) {
 func TestRunFenced(t *testing.T) {
 	for _, mode := range []string{"fenced", "fenced-bare"} {
 		t.Run(mode, func(t *testing.T) {
-			res, err := Run(context.Background(), []string{stubPath, mode}, t.TempDir(), "prompt", nil)
+			res, err := Run(context.Background(), []string{stubPath, mode}, t.TempDir(), "prompt", nil, artifacts(t))
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
@@ -199,15 +218,12 @@ func TestRunExtractsVerdictFromProse(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
-			dir := t.TempDir()
-			oldDir := rawStdoutDir
-			rawStdoutDir = dir
-			t.Cleanup(func() { rawStdoutDir = oldDir })
+			dir := t.TempDir() // where this run's backend-output artifacts go
 
 			var res *verdict.Result
 			var err error
 			stderr := captureStderr(t, func() {
-				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 			})
 			if err != nil {
 				t.Fatalf("Run: %v", err)
@@ -247,13 +263,10 @@ func TestRunExtractsVerdictFromProse(t *testing.T) {
 // wrapper instead of at the verdict.
 func TestRunReportsWhyTheExtractedObjectFailed(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = Run(context.Background(), []string{stubPath, "preamble-bad-object"}, t.TempDir(), "prompt", nil)
+		_, err = Run(context.Background(), []string{stubPath, "preamble-bad-object"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err == nil {
 		t.Fatal("Run: want the invalid object reported, got nil")
@@ -387,6 +400,130 @@ func TestRepairTrailingCommas(t *testing.T) {
 	}
 }
 
+// TestRepairSeparators pins the separator scan's edges, the way
+// TestRepairTrailingCommas does for the comma scan. The two shapes it
+// repairs are one position each — just past a value inside an object — and
+// the cases that must come back byte-identical are the ones where that
+// position holds a byte that belongs there: a bracket closing the array the
+// value is in, a quote opening the value after a colon, or a comma that is
+// already present.
+func TestRepairSeparators(t *testing.T) {
+	cases := []struct {
+		name     string
+		in       string
+		want     string
+		inserted int
+		removed  int
+	}{
+		{
+			"valid document untouched",
+			`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`,
+			`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`,
+			0, 0,
+		},
+		{
+			"stray bracket closing the object",
+			`{"a":1]}`,
+			`{"a":1}`,
+			0, 1,
+		},
+		{
+			"stray bracket between two members",
+			`{"a":1],"b":2}`,
+			`{"a":1,"b":2}`,
+			0, 1,
+		},
+		{
+			"stray bracket after a nested finding",
+			`{"findings":[{"title":"x"]}]}`,
+			`{"findings":[{"title":"x"}]}`,
+			0, 1,
+		},
+		{
+			"missing comma before a key",
+			`{"a":1"b":2}`,
+			`{"a":1,"b":2}`,
+			1, 0,
+		},
+		{
+			"missing comma across a line break",
+			"{\"a\":1\n\"b\":2}",
+			"{\"a\":1\n,\"b\":2}",
+			1, 0,
+		},
+		{
+			"both shapes in one pass",
+			`{"a":1]"b":2}`,
+			`{"a":1,"b":2}`,
+			1, 1,
+		},
+		{
+			"bracket closing an array untouched",
+			`{"a":[1,2],"b":3}`,
+			`{"a":[1,2],"b":3}`,
+			0, 0,
+		},
+		{
+			"bracket inside a string untouched",
+			`{"summary":"closes with ] then }","findings":[]}`,
+			`{"summary":"closes with ] then }","findings":[]}`,
+			0, 0,
+		},
+		{
+			"escaped quote does not end the string",
+			`{"summary":"he said \"hi\" ]","a":1}`,
+			`{"summary":"he said \"hi\" ]","a":1}`,
+			0, 0,
+		},
+		{
+			"quote opening a value untouched",
+			`{"a":"b"}`,
+			`{"a":"b"}`,
+			0, 0,
+		},
+		{
+			"array element missing its comma is not this shape",
+			`[1 2]`,
+			`[1 2]`,
+			0, 0,
+		},
+		{
+			"unquoted value is not this shape",
+			`{"verdict":approve,"score":0.9}`,
+			`{"verdict":approve,"score":0.9}`,
+			0, 0,
+		},
+		{
+			"closer with nothing open is not this shape",
+			`{"a":1}}`,
+			`{"a":1}}`,
+			0, 0,
+		},
+		{
+			"closer where a value is due is not this shape",
+			`{"a":]}`,
+			`{"a":]}`,
+			0, 0,
+		},
+		{
+			"prose with no document is not this shape",
+			`I reviewed the change and it looks pretty good`,
+			`I reviewed the change and it looks pretty good`,
+			0, 0,
+		},
+		{"empty text", "", "", 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, reps := repairSeparators(tc.in)
+			if got != tc.want || reps.inserted != tc.inserted || reps.removed != tc.removed {
+				t.Errorf("repairSeparators(%q) = %q, %d inserted %d removed; want %q, %d inserted %d removed",
+					tc.in, got, reps.inserted, reps.removed, tc.want, tc.inserted, tc.removed)
+			}
+		})
+	}
+}
+
 // TestRunRepairsTrailingCommas covers om-a5c from the backend's side: the
 // verdict the reviewer actually wrote comes back even though its JSON carried
 // trailing commas, the repair says on stderr how many commas it removed, and
@@ -443,15 +580,12 @@ func TestRunRepairsTrailingCommas(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
-			dir := t.TempDir()
-			oldDir := rawStdoutDir
-			rawStdoutDir = dir
-			t.Cleanup(func() { rawStdoutDir = oldDir })
+			dir := t.TempDir() // where this run's backend-output artifacts go
 
 			var res *verdict.Result
 			var err error
 			stderr := captureStderr(t, func() {
-				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 			})
 			if err != nil {
 				t.Fatalf("Run: %v", err)
@@ -498,9 +632,6 @@ func TestRunRepairsTrailingCommas(t *testing.T) {
 // announcement, not an error.
 func TestRunRepairedVerdictSurvivesFailedSave(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	outside := filepath.Join(t.TempDir(), "attacker-chosen")
 	if err := os.WriteFile(outside, []byte("before"), 0o600); err != nil {
@@ -513,7 +644,7 @@ func TestRunRepairedVerdictSurvivesFailedSave(t *testing.T) {
 	var res *verdict.Result
 	var err error
 	stderr := captureStderr(t, func() {
-		res, err = Run(context.Background(), []string{stubPath, "trailing-comma"}, t.TempDir(), "prompt", nil)
+		res, err = Run(context.Background(), []string{stubPath, "trailing-comma"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err != nil || res == nil {
 		t.Fatalf("Run = %+v, %v; want the repaired verdict", res, err)
@@ -533,20 +664,303 @@ func TestRunRepairedVerdictSurvivesFailedSave(t *testing.T) {
 	}
 }
 
-// TestRunRepairLeavesOtherSyntaxErrors: the repair is for trailing commas and
-// nothing else. A document that is not JSON for another reason is reported
-// exactly as it was before the repair existed — the parse error from the
-// strict attempt, the object located, the bytes saved — and no repair is
+// TestRunRepairsPunctuationShapes covers om-90a's repair half from the
+// backend's side: the two shapes the daemon log names as unrepaired — a
+// closing bracket where an object's closing brace belongs ("invalid character
+// ']' after object key:value pair", gt-qaa5m) and a key written where the
+// comma between two members belongs ("invalid character '\"' after object
+// key:value pair", gt-tpg0p.39) — parse after the repair, and the verdict is
+// the one the corrected text carries. Announced on stderr, and the saved file
+// is the bytes that failed, not the repaired text om accepted.
+func TestRunRepairsPunctuationShapes(t *testing.T) {
+	const corrected = `{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`
+	cases := []struct {
+		mode     string
+		want     string // the backend's output exactly as Run received it
+		announce string
+	}{
+		{
+			"stray-bracket",
+			`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]]}` + "\n",
+			"removed 1 stray closing bracket after an object's value",
+		},
+		{
+			"missing-comma",
+			`{"score":0.5,"verdict":"request_changes","summary":"one major" "findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}` + "\n",
+			"inserted 1 missing comma after a value where the next key began",
+		},
+	}
+	want, werr := verdict.Parse([]byte(corrected))
+	if werr != nil {
+		t.Fatalf("corrected text does not parse: %v", werr)
+	}
+	wantJSON, _ := json.Marshal(want)
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir() // where this run's backend-output artifacts go
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			// "The same verdict as the corrected text" is the emitted
+			// document, which is exactly json.Marshal of a Result: the parse
+			// diagnostics are json:"-" and never reach a consumer.
+			gotJSON, _ := json.Marshal(res)
+			if !bytes.Equal(gotJSON, wantJSON) {
+				t.Errorf("verdict = %s, want the corrected text's %s", gotJSON, wantJSON)
+			}
+			if !strings.Contains(stderr, tc.announce) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tc.announce)
+			}
+			if strings.Contains(stderr, "extracted verdict object") {
+				t.Errorf("stderr = %q, want the repair reported, not extraction", stderr)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(dir, rawStdoutFile))
+			if rerr != nil {
+				t.Fatalf("raw stdout not persisted: %v", rerr)
+			}
+			if string(saved) != tc.want {
+				t.Errorf("saved = %q, want the backend's own output %q", saved, tc.want)
+			}
+			if json.Valid(saved) {
+				t.Errorf("saved = %q, want the bytes that failed, not the repaired text", saved)
+			}
+			if !strings.Contains(stderr, filepath.Join(dir, rawStdoutFile)) {
+				t.Errorf("stderr = %q, want it to name the saved file", stderr)
+			}
+		})
+	}
+}
+
+// TestRunReasksOnceForAnUnreadableVerdict covers om-90a's second half: an
+// answer with no verdict in it at all gets one short second request for the
+// verdict alone, and a corrected answer is the run's verdict. The point is
+// the cost — one short exchange instead of the landing worker's whole second
+// review, whose independent re-roll can replace the verdict the reviewer gave.
+//
+// The stub records each request in its working directory, which is what makes
+// "exactly one re-ask" and "the second request carried the text om could not
+// read" observable across the two processes.
+func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
+	// Both ways om reaches the re-ask: an answer with no document in it at
+	// all, and an object whose syntax the punctuation repair could not fix.
+	// The repair having been tried and failed is the case the criterion
+	// names, so it is driven separately from the one where there was nothing
+	// to repair.
+	cases := []struct{ mode, first string }{
+		{"reask-recovers", "I reviewed the change and it looks pretty good overall!\n"},
+		{"reask-after-repair", `{"score":0.9,"verdict":approve,"summary":"unquoted","findings":[]}` + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir() // the backend's cwd, where the stub records its runs
+			rawDir := t.TempDir()
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if res.Verdict != verdict.Approve || res.Summary != "corrected" {
+				t.Errorf("verdict = %q/%q, want the corrected answer's approve/corrected", res.Verdict, res.Summary)
+			}
+			if n := invocationCount(t, dir); n != 2 {
+				t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+			}
+			if got := readRequest(t, dir, 1); got != "the original prompt" {
+				t.Errorf("first request = %q, want the prompt om was given", got)
+			}
+			second := readRequest(t, dir, 2)
+			if !strings.Contains(second, strings.TrimSpace(tc.first)) {
+				t.Errorf("re-ask = %q, want it to show the text om could not read", second)
+			}
+			if !strings.Contains(second, "JSON") || !strings.Contains(second, "verdict") {
+				t.Errorf("re-ask = %q, want it to ask for the corrected verdict JSON", second)
+			}
+			if !strings.Contains(stderr, "re-asked the backend once") {
+				t.Errorf("stderr = %q, want the re-ask announced", stderr)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+			if rerr != nil {
+				t.Fatalf("the answer om could not read was not saved: %v", rerr)
+			}
+			if string(saved) != tc.first {
+				t.Errorf("saved = %q, want the first answer %q", saved, tc.first)
+			}
+			if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+				t.Errorf("re-ask bytes saved for a corrected answer (stat err = %v), want nothing written", rerr)
+			}
+		})
+	}
+}
+
+// TestRunReaskThatAlsoFailsReturnsTheFirstError: the re-ask is one attempt,
+// not a retry loop. A second answer that yields no verdict either ends the
+// run with the error the first answer earned — the existing no-verdict error,
+// which keeps naming the first answer's bytes — after exactly two runs, with
+// both answers on disk under names of their own so an operator can read what
+// the second one said.
+func TestRunReaskThatAlsoFailsReturnsTheFirstError(t *testing.T) {
+	const unreadable = "I reviewed the change and it looks pretty good overall!\n"
+	dir := t.TempDir()
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-fails"}, dir, "prompt", nil, Options{RawDir: rawDir})
+	})
+	if res != nil {
+		t.Errorf("verdict = %+v, want none", res)
+	}
+	if err == nil || !strings.Contains(err.Error(), "malformed output") {
+		t.Fatalf("Run error = %v, want the first answer's malformed-output error", err)
+	}
+	if !strings.Contains(err.Error(), rawStdoutFile) {
+		t.Errorf("Run error = %v, want it to still name the first answer's bytes", err)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: one re-ask, never a loop", n)
+	}
+	for _, file := range []string{rawStdoutFile, rawReaskFile} {
+		saved, rerr := os.ReadFile(filepath.Join(rawDir, file))
+		if rerr != nil {
+			t.Fatalf("%s not persisted: %v", file, rerr)
+		}
+		if string(saved) != unreadable {
+			t.Errorf("%s = %q, want the answer that yielded no verdict", file, saved)
+		}
+	}
+	if !strings.Contains(stderr, "the corrected answer yielded no verdict either") {
+		t.Errorf("stderr = %q, want the second failure reported beside the first", stderr)
+	}
+}
+
+// TestRunReaskSpawnFailureReturnsTheFirstError covers the re-ask's third
+// outcome, and the one nothing else can reach: the second spawn never
+// happens. The stub answers with prose and then deletes itself, so om's
+// re-ask fails at exec. That is not a second answer that was read and
+// rejected — nothing was asked — and it earns no retry either: the run ends
+// with the first answer's error after exactly one attempt at the re-ask.
+//
+// Telling the two apart is the point of the test, because they look alike
+// from outside: both leave the reviewer with no verdict and the same first
+// answer's bytes on disk. A spawn failure says so on stderr and leaves no
+// re-ask artifact, since no second answer exists to save; a re-ask that ran
+// and answered badly says the corrected answer yielded no verdict either and
+// leaves both answers behind.
+func TestRunReaskSpawnFailureReturnsTheFirstError(t *testing.T) {
+	const unreadable = "I reviewed the change and it looks pretty good overall!\n"
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+	stubCopy := deletingStub(t)
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubCopy, "reask-spawn-fail"}, dir, "prompt", nil, Options{RawDir: rawDir})
+	})
+	if res != nil {
+		t.Errorf("verdict = %+v, want none", res)
+	}
+	if err == nil || !strings.Contains(err.Error(), "malformed output") {
+		t.Fatalf("Run error = %v, want the first answer's malformed-output error", err)
+	}
+	if !strings.Contains(err.Error(), rawStdoutFile) {
+		t.Errorf("Run error = %v, want it to still name the first answer's bytes", err)
+	}
+	// Exactly one re-ask was attempted, and it is reported as the spawn's
+	// own failure: a spawn error names the program it could not start, where
+	// an answer om read names that answer's bytes.
+	const announce = "om: re-ask for the verdict:"
+	if got := strings.Count(stderr, announce); got != 1 {
+		t.Errorf("stderr = %q, re-ask attempts = %d, want exactly 1", stderr, got)
+	}
+	if want := announce + " backend: " + stubCopy + ":"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want the re-ask's spawn failure naming %s", stderr, stubCopy)
+	}
+	if !strings.Contains(stderr, "no such file or directory") {
+		t.Errorf("stderr = %q, want the failed spawn's cause", stderr)
+	}
+	// ...and not as a second answer that was read and rejected.
+	if strings.Contains(stderr, "yielded no verdict either") {
+		t.Errorf("stderr = %q, want the spawn failure reported as itself, not as a bad second answer", stderr)
+	}
+	if n := invocationCount(t, dir); n != 1 {
+		t.Errorf("backend ran %d times, want 1: the re-ask never spawned", n)
+	}
+	if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+		t.Errorf("re-ask artifact stat err = %v, want nothing written: no re-ask answer exists", rerr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the answer om could not read was not saved: %v", rerr)
+	}
+	if string(saved) != unreadable {
+		t.Errorf("saved = %q, want the first answer %q", saved, unreadable)
+	}
+}
+
+// deletingStub returns a copy of the stub binary that only this test owns.
+// The reask-spawn-fail stub removes the executable it was started from, and
+// TestMain builds one binary for the whole package — a test deleting that one
+// would take every test after it with it.
+func deletingStub(t *testing.T) string {
+	t.Helper()
+	exe, err := os.ReadFile(stubPath)
+	if err != nil {
+		t.Fatalf("read stub: %v", err)
+	}
+	own := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(own, exe, 0o755); err != nil {
+		t.Fatalf("write stub copy: %v", err)
+	}
+	return own
+}
+
+// invocationCount reads back how many times the stub recorded running in dir.
+func invocationCount(t *testing.T, dir string) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "stub-invocations"))
+	if err != nil {
+		t.Fatalf("stub invocation count: %v", err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatalf("stub invocation count = %q: %v", data, err)
+	}
+	return n
+}
+
+// readRequest returns the prompt the stub was given on its nth run.
+func readRequest(t *testing.T, dir string, n int) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("request-%d", n)))
+	if err != nil {
+		t.Fatalf("request %d: %v", n, err)
+	}
+	return string(data)
+}
+
+// TestRunRepairLeavesOtherSyntaxErrors: the repair is for the punctuation
+// shapes and nothing else. A document that is not JSON for another reason is
+// reported exactly as it was before the repair existed — the parse error from
+// the strict attempt, the object located, the bytes saved — and no repair is
 // claimed on stderr.
 func TestRunRepairLeavesOtherSyntaxErrors(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = Run(context.Background(), []string{stubPath, "unquoted-value"}, t.TempDir(), "prompt", nil)
+		_, err = Run(context.Background(), []string{stubPath, "unquoted-value"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid character 'a' looking for beginning of value") {
 		t.Fatalf("Run error = %v, want the original parse error", err)
@@ -568,13 +982,10 @@ func TestRunRepairLeavesOtherSyntaxErrors(t *testing.T) {
 // may appear when nothing was loosened.
 func TestRunBareVerdictIsNotWarned(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", nil)
+		_, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -612,14 +1023,11 @@ func TestRunUnparseableOutputIsPersisted(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
-			dir := t.TempDir()
-			oldDir := rawStdoutDir
-			rawStdoutDir = dir
-			t.Cleanup(func() { rawStdoutDir = oldDir })
+			dir := t.TempDir() // where this run's backend-output artifacts go
 
 			var err error
 			stderr := captureStderr(t, func() {
-				_, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+				_, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 			})
 			if err == nil || !strings.Contains(err.Error(), "malformed output") {
 				t.Fatalf("Run error = %v, want a malformed-output error", err)
@@ -651,9 +1059,6 @@ func TestRunUnparseableOutputIsPersisted(t *testing.T) {
 // save reported as one stderr line beside it.
 func TestRunUnparseableOutputWriteFailureKeepsParseError(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	outside := filepath.Join(t.TempDir(), "attacker-chosen")
 	if err := os.WriteFile(outside, []byte("before"), 0o600); err != nil {
@@ -665,7 +1070,7 @@ func TestRunUnparseableOutputWriteFailureKeepsParseError(t *testing.T) {
 
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = Run(context.Background(), []string{stubPath, "unquoted-value"}, t.TempDir(), "prompt", nil)
+		_, err = Run(context.Background(), []string{stubPath, "unquoted-value"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err == nil || !strings.Contains(err.Error(), "invalid character 'a' looking for beginning of value") {
 		t.Fatalf("Run error = %v, want the parse error unchanged by the failed write", err)
@@ -689,9 +1094,6 @@ func TestRunUnparseableOutputWriteFailureKeepsParseError(t *testing.T) {
 // nothing outside the temp directory is written.
 func TestRunPersistedRawStdoutDoesNotFollowSymlinks(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	outside := filepath.Join(t.TempDir(), "attacker-chosen")
 	if err := os.WriteFile(outside, []byte("before"), 0o600); err != nil {
@@ -704,7 +1106,7 @@ func TestRunPersistedRawStdoutDoesNotFollowSymlinks(t *testing.T) {
 	var res *verdict.Result
 	var err error
 	stderr := captureStderr(t, func() {
-		res, err = Run(context.Background(), []string{stubPath, "preamble"}, t.TempDir(), "prompt", nil)
+		res, err = Run(context.Background(), []string{stubPath, "preamble"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err != nil || res == nil {
 		t.Fatalf("Run = %+v, %v; want the verdict extracted from prose", res, err)
@@ -768,7 +1170,7 @@ func TestRunFillsOmittedPriorFindings(t *testing.T) {
 	var res *verdict.Result
 	stderr := captureStderr(t, func() {
 		var err error
-		res, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", priorIDs)
+		res, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", priorIDs, artifacts(t))
 		if err != nil {
 			t.Fatalf("Run with priorFindingIDs on a response without prior_findings: %v, want a verdict", err)
 		}
@@ -791,7 +1193,7 @@ func TestRunFillsOmittedPriorFindings(t *testing.T) {
 	var plain *verdict.Result
 	stderr = captureStderr(t, func() {
 		var err error
-		plain, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", nil)
+		plain, err = Run(context.Background(), []string{stubPath, "good"}, t.TempDir(), "prompt", nil, artifacts(t))
 		if err != nil {
 			t.Fatalf("Run without priorFindingIDs: %v", err)
 		}
@@ -809,7 +1211,7 @@ func TestRunFillsOmittedPriorFindings(t *testing.T) {
 // buckets intact.
 func TestRunPriorFindingsClassification(t *testing.T) {
 	priorIDs := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
-	res, err := Run(context.Background(), []string{stubPath, "prior-findings"}, t.TempDir(), "prompt", priorIDs)
+	res, err := Run(context.Background(), []string{stubPath, "prior-findings"}, t.TempDir(), "prompt", priorIDs, artifacts(t))
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -830,7 +1232,7 @@ func TestRunUnknownPriorRef(t *testing.T) {
 	var res *verdict.Result
 	stderr := captureStderr(t, func() {
 		var err error
-		res, err = Run(context.Background(), []string{stubPath, "unknown-prior"}, t.TempDir(), "prompt", []string{"aaaaaaaaaaaa"})
+		res, err = Run(context.Background(), []string{stubPath, "unknown-prior"}, t.TempDir(), "prompt", []string{"aaaaaaaaaaaa"}, artifacts(t))
 		if err != nil {
 			t.Fatalf("Run: %v, want a verdict", err)
 		}
@@ -852,35 +1254,49 @@ func TestRunUnknownPriorRef(t *testing.T) {
 // survive om-was's prose tolerance — no document at all, more than one,
 // or a document om cannot finish reading — so a looser extraction would
 // have to be inventing a verdict to change any of them.
+//
+// reask says whether the one re-ask (om-90a) is spent on that shape. It is
+// spent on an answer om could not read as JSON at all; a document that
+// parsed and broke the schema is a content failure, and a second request
+// telling the backend its JSON was malformed would be untrue, so the run
+// reports it as it always did.
 func TestRunBadOutput(t *testing.T) {
 	cases := []struct {
-		mode string
-		want string
+		mode  string
+		want  string
+		reask bool
 	}{
-		{"malformed", "malformed output"},
-		{"two-objects", "malformed output"},
-		{"bracketed-second", "malformed output"},
-		{"unterminated", "malformed output"},
-		{"stray-close", "malformed output"},
-		{"missing-score", "score is required"},
-		{"bad-enum", `verdict "maybe"`},
-		{"empty", "malformed output"},
+		{"malformed", "malformed output", true},
+		{"two-objects", "malformed output", true},
+		{"bracketed-second", "malformed output", true},
+		{"unterminated", "malformed output", true},
+		{"stray-close", "malformed output", true},
+		{"missing-score", "score is required", false},
+		{"bad-enum", `verdict "maybe"`, false},
+		{"empty", "malformed output", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
-			res, err := Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil)
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, t.TempDir(), "prompt", nil, artifacts(t))
+			})
 			if res != nil {
 				t.Errorf("got verdict %+v from %s output, want none", res, tc.mode)
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("Run error = %v, want containing %q", err, tc.want)
 			}
+			if got := strings.Contains(stderr, "om: re-ask for the verdict:"); got != tc.reask {
+				t.Errorf("stderr = %q, re-ask spent = %v, want %v", stderr, got, tc.reask)
+			}
 		})
 	}
 }
 
 func TestRunBackendFailure(t *testing.T) {
-	res, err := Run(context.Background(), []string{stubPath, "fail"}, t.TempDir(), "prompt", nil)
+	res, err := Run(context.Background(), []string{stubPath, "fail"}, t.TempDir(), "prompt", nil, artifacts(t))
 	if res != nil {
 		t.Errorf("got verdict %+v from failing backend, want none", res)
 	}
@@ -893,10 +1309,10 @@ func TestRunBackendFailure(t *testing.T) {
 }
 
 func TestRunExecErrors(t *testing.T) {
-	if _, err := Run(context.Background(), nil, t.TempDir(), "prompt", nil); err == nil || !strings.Contains(err.Error(), "must name a program") {
+	if _, err := Run(context.Background(), nil, t.TempDir(), "prompt", nil, artifacts(t)); err == nil || !strings.Contains(err.Error(), "must name a program") {
 		t.Errorf("empty argv error = %v", err)
 	}
-	if _, err := Run(context.Background(), []string{"/nonexistent/om-backend"}, t.TempDir(), "prompt", nil); err == nil {
+	if _, err := Run(context.Background(), []string{"/nonexistent/om-backend"}, t.TempDir(), "prompt", nil, artifacts(t)); err == nil {
 		t.Error("nonexistent program: want error, got nil")
 	}
 }
@@ -914,7 +1330,7 @@ func TestRunRefusesUnconfinedClaudeBackend(t *testing.T) {
 		{"/nonexistent/claude-deepseek-pro", "-p"},
 		{"claude", "-p"},
 	} {
-		res, err := Run(context.Background(), argv, t.TempDir(), "prompt", nil)
+		res, err := Run(context.Background(), argv, t.TempDir(), "prompt", nil, artifacts(t))
 		if res != nil {
 			t.Errorf("Run(%v) = %+v, want no verdict", argv, res)
 		}
@@ -943,7 +1359,7 @@ func TestRunRootsBackendInDir(t *testing.T) {
 	write(dir, "the checkout under review")
 	write(other, "some other tree")
 
-	res, err := Run(context.Background(), []string{stubPath, "read", "greet.go"}, dir, "prompt", nil)
+	res, err := Run(context.Background(), []string{stubPath, "read", "greet.go"}, dir, "prompt", nil, artifacts(t))
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -963,7 +1379,7 @@ func TestRunRootsBackendInDir(t *testing.T) {
 // default to fall back to. A caller that omits the argument is refused, the
 // same fail-closed posture as the unconfined-claude refusal below.
 func TestRunRefusesEmptyDir(t *testing.T) {
-	res, err := Run(context.Background(), []string{stubPath, "good"}, "", "prompt", nil)
+	res, err := Run(context.Background(), []string{stubPath, "good"}, "", "prompt", nil, artifacts(t))
 	if res != nil {
 		t.Errorf("Run with an empty dir = %+v, want no verdict", res)
 	}
@@ -992,7 +1408,7 @@ func TestRunTimeout(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	res, err := Run(ctx, []string{stubPath, "sleep"}, t.TempDir(), "prompt", nil)
+	res, err := Run(ctx, []string{stubPath, "sleep"}, t.TempDir(), "prompt", nil, artifacts(t))
 	if res != nil {
 		t.Errorf("got verdict %+v from timed-out backend, want none", res)
 	}
@@ -1012,7 +1428,7 @@ func TestRunTimeoutNoAPITraffic(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	res, err := Run(ctx, []string{stubPath, "silent-hang"}, t.TempDir(), "prompt", nil)
+	res, err := Run(ctx, []string{stubPath, "silent-hang"}, t.TempDir(), "prompt", nil, artifacts(t))
 	if res != nil {
 		t.Errorf("got verdict %+v from timed-out backend, want none", res)
 	}
@@ -1042,7 +1458,7 @@ func TestRunGuardsAgainstCmuxShim(t *testing.T) {
 	shimDir := filepath.Join(string(filepath.Separator), "opt", "cmux-cli-shims", "bin")
 	os.Setenv("PATH", shimDir+string(os.PathListSeparator)+oldPath)
 
-	res, err := Run(context.Background(), []string{stubPath, "printenv"}, t.TempDir(), "prompt", nil)
+	res, err := Run(context.Background(), []string{stubPath, "printenv"}, t.TempDir(), "prompt", nil, artifacts(t))
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -1057,7 +1473,7 @@ func TestRunGuardsAgainstCmuxShim(t *testing.T) {
 func TestRunCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := Run(ctx, []string{stubPath, "good"}, t.TempDir(), "prompt", nil)
+	_, err := Run(ctx, []string{stubPath, "good"}, t.TempDir(), "prompt", nil, artifacts(t))
 	if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Errorf("Run error = %v, want context canceled", err)
 	}
@@ -1100,7 +1516,7 @@ func TestRunWithholdsCallerIdentityEnv(t *testing.T) {
 	// still reach the backend, or the rule is over-broad.
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
 
-	res, err := Run(context.Background(), []string{stubPath, "printenv"}, t.TempDir(), "prompt", nil)
+	res, err := Run(context.Background(), []string{stubPath, "printenv"}, t.TempDir(), "prompt", nil, artifacts(t))
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -1161,14 +1577,11 @@ func TestIsWithheldMatchesGuardedEnv(t *testing.T) {
 // reads is exactly what the reviewer said, with no repair between them.
 func TestRunReadsNonIntegerLines(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	var res *verdict.Result
 	var err error
 	stderr := captureStderr(t, func() {
-		res, err = Run(context.Background(), []string{stubPath, "symbolic-line"}, t.TempDir(), "prompt", nil)
+		res, err = Run(context.Background(), []string{stubPath, "symbolic-line"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err != nil {
 		t.Fatalf("Run: %v — a symbolic line must not fail the review", err)
@@ -1213,9 +1626,6 @@ func TestRunReadsNonIntegerLines(t *testing.T) {
 // announcement rather than an error.
 func TestRunReadsNonIntegerLinesSurvivesFailedSave(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	outside := filepath.Join(t.TempDir(), "attacker-chosen")
 	if err := os.WriteFile(outside, []byte("before"), 0o600); err != nil {
@@ -1228,7 +1638,7 @@ func TestRunReadsNonIntegerLinesSurvivesFailedSave(t *testing.T) {
 	var res *verdict.Result
 	var err error
 	stderr := captureStderr(t, func() {
-		res, err = Run(context.Background(), []string{stubPath, "symbolic-line"}, t.TempDir(), "prompt", nil)
+		res, err = Run(context.Background(), []string{stubPath, "symbolic-line"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err != nil || res == nil {
 		t.Fatalf("Run = %+v, %v; want the verdict", res, err)
@@ -1255,14 +1665,11 @@ func TestRunReadsNonIntegerLinesSurvivesFailedSave(t *testing.T) {
 // read without writing a second copy.
 func TestRunExtractionWithNonIntegerLine(t *testing.T) {
 	dir := t.TempDir()
-	oldDir := rawStdoutDir
-	rawStdoutDir = dir
-	t.Cleanup(func() { rawStdoutDir = oldDir })
 
 	var res *verdict.Result
 	var err error
 	stderr := captureStderr(t, func() {
-		res, err = Run(context.Background(), []string{stubPath, "prose-symbolic-line"}, t.TempDir(), "prompt", nil)
+		res, err = Run(context.Background(), []string{stubPath, "prose-symbolic-line"}, t.TempDir(), "prompt", nil, Options{RawDir: dir})
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)

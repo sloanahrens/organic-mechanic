@@ -94,16 +94,23 @@ func extractSingleJSONObject(b []byte) ([]byte, [2]int, bool) {
 // discoverable rather than silent.
 const rawStdoutFile = "raw-stdout.txt"
 
-// rawStdoutDir is where warnExtractedVerdict and saveUnparseableOutput
-// write rawStdoutFile. It is a var so tests can aim it at t.TempDir()
-// instead of the system temp directory they run beside.
-var rawStdoutDir = os.TempDir()
+// rawReaskFile holds the answer to the one re-ask Run makes when the first
+// answer yielded no verdict (om-90a). It is a name of its own rather than a
+// second write under rawStdoutFile: the error the run returns describes the
+// first answer and names its bytes and length, and a re-ask that also failed
+// would overwrite exactly the file that message points at. Two names keep
+// both answers readable side by side, which is what the operator needs when
+// the log shows the same review failing twice in a row.
+const rawReaskFile = "raw-reask.txt"
 
 // rawStdoutPath is the one place the saved artifact's location is spelled
-// out, so the file two callers write and the path both name in their
-// diagnostics cannot drift apart.
-func rawStdoutPath() string {
-	return filepath.Join(rawStdoutDir, rawStdoutFile)
+// out, so the file a caller writes and the path it names in its diagnostics
+// cannot drift apart. dir is where that run's artifacts go — os.TempDir() for
+// a review, a test's own directory under test — and it travels as an argument
+// rather than a package variable so two runs in one process cannot be
+// writing to each other's directory.
+func rawStdoutPath(dir, file string) string {
+	return filepath.Join(dir, file)
 }
 
 // warnExtractedVerdict reports an extracted verdict on stderr and leaves
@@ -120,11 +127,11 @@ func rawStdoutPath() string {
 // around a bare object, where the file is the backend's stdout untouched.
 // The file is named raw-stdout.txt because that is the artifact the
 // operator looks for, not because every byte is guaranteed to be the
-// backend's own.
-func warnExtractedVerdict(raw []byte, offsets [2]int) {
+// backend's own. dir is where it goes: see Options.RawDir.
+func warnExtractedVerdict(dir string, raw []byte, offsets [2]int, file string) {
 	fmt.Fprintf(os.Stderr, "om: extracted verdict object at bytes [%d,%d) from prose output\n", offsets[0], offsets[1])
-	path := rawStdoutPath()
-	if err := saveRawStdout(raw); err != nil {
+	path := rawStdoutPath(dir, file)
+	if err := saveRawStdout(dir, file, raw); err != nil {
 		// The verdict is good; a diagnostic that could not be written
 		// must not turn an accepted review into an execution error. It
 		// must not pass unmentioned either — the file is the only record
@@ -135,19 +142,19 @@ func warnExtractedVerdict(raw []byte, offsets [2]int) {
 	fmt.Fprintf(os.Stderr, "om: backend output saved to %s\n", path)
 }
 
-// saveRawStdout writes the backend's output under rawStdoutDir, confined
-// to that directory the way om confines the reads it makes on a repo's
-// behalf (os.OpenInRoot, see internal/config). A fixed name in a shared
-// temp directory is a path anyone on the machine can create as a symlink
-// to something of the operator's, and an accepted review must not be what
+// saveRawStdout writes the backend's output under dir, confined to that
+// directory the way om confines the reads it makes on a repo's behalf
+// (os.OpenInRoot, see internal/config). A fixed name in a shared temp
+// directory is a path anyone on the machine can create as a symlink to
+// something of the operator's, and an accepted review must not be what
 // overwrites what that symlink points at.
-func saveRawStdout(raw []byte) error {
-	root, err := os.OpenRoot(rawStdoutDir)
+func saveRawStdout(dir, file string, raw []byte) error {
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	f, err := root.OpenFile(rawStdoutFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := root.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -176,7 +183,8 @@ func saveRawStdout(raw []byte) error {
 //
 // raw is the output as Run parsed it — after unfencing — so the file holds
 // the same buffer warnExtractedVerdict saves, not a second convention for
-// the same name on disk.
+// the same name on disk. file names the artifact: the answer, or the re-ask
+// for one when the answer yielded no verdict (om-90a).
 //
 // The phrase does not depend on whether the write succeeded. The caller's
 // error describes what om received and what it made of it, and that is the
@@ -185,9 +193,9 @@ func saveRawStdout(raw []byte) error {
 // failure into it would report the wrong problem. The failed write is
 // instead one stderr line beside the error, the same shape
 // warnExtractedVerdict uses.
-func saveUnparseableOutput(raw []byte) string {
-	path := rawStdoutPath()
-	if err := saveRawStdout(raw); err != nil {
+func saveUnparseableOutput(dir, file string, raw []byte) string {
+	path := rawStdoutPath(dir, file)
+	if err := saveRawStdout(dir, file, raw); err != nil {
 		fmt.Fprintf(os.Stderr, "om: saving backend output to %s: %v\n", path, err)
 	} else {
 		fmt.Fprintf(os.Stderr, "om: backend output saved to %s (%d bytes)\n", path, len(raw))

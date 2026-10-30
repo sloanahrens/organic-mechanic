@@ -136,6 +136,25 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   can express is where the spawn runs: `-C <dir>` roots the reviewer process in the
   checkout under review (its repo root), never in om's own cwd, so a backend whose file
   tools resolve repo-relative paths reads the tree the diff came from (om-bw2).
+  A review spawns the backend once, with one exception (om-90a): when an answer yields no
+  verdict because it could not be read as JSON at all — nothing in it read as one document
+  (no object, or more than one), or one document whose syntax the punctuation repair could
+  not fix — om makes one short second request carrying that text and asking only for the
+  corrected document. That is at most two spawns per review, both on the same argv, in the
+  same directory and under the same environment, and the second is always the short
+  verdict-only request, never the review prompt sent again. Nothing else earns a re-ask: an
+  answer that parsed and broke the verdict schema is a content failure, and a spawn that
+  failed, timed out or exited nonzero is an execution failure, so neither sends a second
+  request.
+
+  The re-ask ends exactly one of three ways, and only the first is a verdict. A corrected
+  answer is read through the same ladder as any other answer — extraction and punctuation
+  repair included — and one that reads is the run's result, announced on stderr like every
+  other tolerance. An answer that reads no better spends the run's whole budget of one and
+  leaves both answers on disk, each under its own name. A re-ask the OS refuses to spawn is
+  not retried either; it is one stderr line beside the run's outcome. In each of the latter
+  two the run has no verdict: it reports the first answer's error (exit 2), which names the
+  bytes om could not read, and the stderr line says which of the two happened.
 - **Backend environment**: om withholds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`
   from the backend spawn: each selects the reviewer's identity, endpoint or model, so
