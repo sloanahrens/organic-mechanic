@@ -200,7 +200,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 	// otherwise never match: the re-ask prompt asks for the bare document, the
 	// answer obliges, and the words of the prose itself would refuse it. That
 	// is a spawn spent with no chance of recovery, which is the defect class
-	// this guard exists to close rather than to open (om-y85 review). The
+	// this guard exists to close rather than to open. The
 	// corrected answer's own wrapper is dropped the same way, for the backend
 	// that keeps chatting around the document om's extraction already reads
 	// everywhere else.
@@ -209,7 +209,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		// reviewer's. The re-ask hands the backend the text om could not read
 		// and nothing of the diff, so an answer that differs is a verdict
 		// written from nothing — a score, a finding, or a regrouping the
-		// reviewer never gave (om-y85). The run keeps the verdict om could not
+		// reviewer never gave. The run keeps the verdict om could not
 		// read, and leaves the refused answer beside it for the operator.
 		where := saveUnparseableOutput(rawDir, rawReaskFile, []byte(correctedText))
 		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: %s (%s); the run reports the first answer's failure\n", reason, where)
@@ -352,18 +352,18 @@ const unexpectedEOFMessage = "unexpected end of JSON input"
 // so a truncated request_changes could come back an approve at any score. An
 // answer holding no single document — prose only, or two documents — has
 // nothing for om to correct, and the answer guard refuses whatever comes
-// back, so spending a spawn to ask is a cost with no outcome (om-y85).
+// back, so spending a spawn to ask is a cost with no outcome.
 //
 // The returned document is the extracted object, not the answer around it:
 // that is the text readVerdict reported the error for, and the text the
 // re-ask is asked to write again. Comparing a corrected answer against the
 // whole answer instead would refuse every prose-wrapped answer that came
-// back as the bare document it was asked for (om-y85 review).
+// back as the bare document it was asked for.
 //
 // The truncation guard reads the text om parsed — the extracted object once
 // extraction has succeeded — because that is the document the error
 // describes; reading it against the whole answer, as one attempt did, lets an
-// object cut off inside a longer answer look like a complete one (om-y85).
+// object cut off inside a longer answer look like a complete one.
 func reaskCandidate(err error, answer string) (string, bool) {
 	if !isJSONSyntaxError(err) {
 		return "", false
@@ -372,7 +372,12 @@ func reaskCandidate(err error, answer string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if endedBeforeClosing(err, string(obj)) {
+	// The offset in err belongs to whichever text readVerdict parsed; the cut
+	// test reads the object, so the syntax error is taken from the object
+	// itself and offset and text always describe the same bytes.
+	var probe any
+	perr := json.Unmarshal(obj, &probe)
+	if perr == nil || endedBeforeClosing(perr, string(obj)) {
 		return "", false
 	}
 	return string(obj), true
@@ -406,7 +411,7 @@ func endedBeforeClosing(err error, text string) bool {
 // open, or inside a string literal. Braces and brackets are counted
 // separately: a findings array closed with the object's brace (`{…[{…}}`)
 // balances the two against each other and is still a cut, so one shared
-// depth would read it as closed (om-y85 review).
+// depth would read it as closed.
 func openAtEnd(s string) bool {
 	var (
 		braces, brackets int
@@ -503,17 +508,19 @@ func stripWords(s string) string {
 // stripped, so a document that merges two finding objects into one — the
 // closing brace of the first moved after the second's members — carries the
 // first answer's words exactly and is a different review, one om would be
-// accepting as the reviewer's (om-y85 review). The shape is read lexically:
+// accepting as the reviewer's. The shape is read lexically:
 // first is a document that did not parse, so its findings cannot come from a
-// decoder. When the array cannot be followed to its closing bracket there is
-// no shape to compare, and the words alone decide — still an exact,
-// order-sensitive comparison of every character the first answer said, and
-// the comparison a first answer malformed around its array (the stray opening
-// bracket the acceptance relies on) is held to.
+// decoder. When the array cannot be followed to its closing bracket the
+// shape is read loosely instead (looseSeverities), so the comparison is never
+// skipped.
 func sameFindingsShape(first string, corrected *verdict.Result) bool {
 	severities, ok := findingSeverities(first)
 	if !ok {
-		return true
+		// The array cannot be followed (a stray bracket, a regrouped entry):
+		// fall back to every severity the first document names, in order, so
+		// a corrected answer still cannot add, drop or reorder a finding. An
+		// unreadable shape never passes by default.
+		severities = looseSeverities(first)
 	}
 	if len(severities) != len(corrected.Findings) {
 		return false
@@ -524,6 +531,37 @@ func sameFindingsShape(first string, corrected *verdict.Result) bool {
 		}
 	}
 	return true
+}
+
+// looseSeverities returns, in order, the value of every "severity" key the
+// document names, wherever it sits. It is the shape of a document whose
+// findings array cannot be followed: string-aware, so a severity word inside a
+// finding's detail is content and not a key.
+func looseSeverities(doc string) []verdict.Severity {
+	var out []verdict.Severity
+	for i := 0; i < len(doc); i++ {
+		if doc[i] != '"' {
+			continue
+		}
+		end := endOfJSONString(doc, i)
+		if end < 0 {
+			break
+		}
+		if doc[i+1:end] == "severity" {
+			j := nextNonSpace(doc, end+1)
+			if j < len(doc) && doc[j] == ':' {
+				j = nextNonSpace(doc, j+1)
+				if j < len(doc) && doc[j] == '"' {
+					if stop := endOfJSONString(doc, j); stop > j {
+						out = append(out, verdict.Severity(doc[j+1:stop]))
+						end = stop
+					}
+				}
+			}
+		}
+		i = end
+	}
+	return out
 }
 
 // findingSeverities returns the severity of each entry in doc's top-level
