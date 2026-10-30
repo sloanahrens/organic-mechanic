@@ -132,6 +132,96 @@ func TestDefaultThreshold(t *testing.T) {
 	}
 }
 
+// TestSeverityWeight pins the weights by the bar they are set against, not by
+// their numbers: the score a finding costs is what makes "a major blocks a
+// landing" true of the score, so the relations below are the contract.
+func TestSeverityWeight(t *testing.T) {
+	ordered := []Severity{SeverityCritical, SeverityMajor, SeverityMinor, SeverityInfo}
+	for i := 1; i < len(ordered); i++ {
+		if SeverityWeight(ordered[i-1]) <= SeverityWeight(ordered[i]) {
+			t.Errorf("SeverityWeight(%q) = %v is not greater than SeverityWeight(%q) = %v",
+				ordered[i-1], SeverityWeight(ordered[i-1]), ordered[i], SeverityWeight(ordered[i]))
+		}
+	}
+	if got := SeverityWeight(SeverityInfo); got != 0 {
+		t.Errorf("SeverityWeight(info) = %v, want 0: an info costs nothing", got)
+	}
+	if clean := 1 - SeverityWeight(SeverityCritical); clean >= DefaultThreshold {
+		t.Errorf("a clean change carrying one critical scores %v, at or above the %v bar", clean, DefaultThreshold)
+	}
+	if clean := 1 - SeverityWeight(SeverityMajor); clean >= DefaultThreshold {
+		t.Errorf("a clean change carrying one major scores %v, at or above the %v bar", clean, DefaultThreshold)
+	}
+	if clean := 1 - SeverityWeight(SeverityMinor); clean < DefaultThreshold {
+		t.Errorf("a clean change carrying one minor scores %v, under the %v bar", clean, DefaultThreshold)
+	}
+}
+
+// TestCredited pins what om gives back when it withdraws a finding, and the
+// ceiling that keeps the credit from carrying a real finding over the bar
+// (om-uen).
+func TestCredited(t *testing.T) {
+	major := Finding{Severity: SeverityMajor, Path: "a.go", Title: "t", Detail: "d"}
+	minor := Finding{Severity: SeverityMinor, Path: "b.go", Title: "t", Detail: "d"}
+	critical := Finding{Severity: SeverityCritical, Path: "c.go", Title: "t", Detail: "d"}
+
+	cases := []struct {
+		name      string
+		score     float64
+		withdrawn []Severity
+		open      []Finding
+		want      float64
+	}{
+		{
+			name:  "nothing withdrawn leaves the reviewer's score exactly as it was",
+			score: 0.45,
+			open:  []Finding{major},
+			want:  0.45,
+		},
+		{
+			name:      "one false major and nothing else reaches a clean score",
+			score:     0.45,
+			withdrawn: []Severity{SeverityMajor},
+			want:      0.95,
+		},
+		{
+			name:      "the credit stops at a clean review",
+			score:     0.80,
+			withdrawn: []Severity{SeverityMajor},
+			want:      1.0,
+		},
+		{
+			name:      "a real major still open holds the score under the bar",
+			score:     0.30,
+			withdrawn: []Severity{SeverityMajor},
+			open:      []Finding{major},
+			want:      0.5,
+		},
+		{
+			name:      "a critical still open floors the score",
+			score:     0.10,
+			withdrawn: []Severity{SeverityMajor},
+			open:      []Finding{critical},
+			want:      0,
+		},
+		{
+			name:      "a minor still open caps the credit at what one minor leaves",
+			score:     0.55,
+			withdrawn: []Severity{SeverityMajor},
+			open:      []Finding{minor},
+			want:      0.85,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Credited(tc.score, tc.withdrawn, tc.open)
+			if got < tc.want-1e-9 || got > tc.want+1e-9 {
+				t.Errorf("Credited(%v, %v, %v) = %v, want %v", tc.score, tc.withdrawn, tc.open, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMarshalRoundTrip(t *testing.T) {
 	orig := Result{
 		Score:   0.4,

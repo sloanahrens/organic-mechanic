@@ -109,6 +109,24 @@ The contract:
 To adapt a chatty CLI that can't produce bare JSON, wrap it in a small script that
 extracts the JSON before printing it.
 
+**Undeclared-symbol claims are checked against the checkout.** A reviewer that
+reads only the diff cannot see the files the diff does not touch, so it can report a
+symbol the change uses as "used but never declared" when a file outside the change
+declares it — a false major on any change stacked on earlier work, and a major blocks a
+landing at any score. The prompt names the checkout the reviewer is rooted in and asks
+for the evidence a claim about the tree needs. om also checks the claim after the
+verdict: for a `major` finding that says symbols are undeclared, om searches the review
+tree (`git grep -w`, untracked files included) and lowers the finding to `info` only
+when every symbol it names is **declared** in a file the change does not touch — a Go
+`func`/`type`/`const`/`var` line (or a name in a `const`/`var` group), or a shell
+function definition. A mention is not a declaration: a call site, a comment or a string
+that names the symbol leaves the finding as the reviewer wrote it. The lowered detail
+records the declaration as `file:line`, and the score gains back what the withdrawn
+finding took, capped so it never rises above what a finding still open allows — the
+verdict the landing reads follows that score. A symbol the tree does not declare keeps
+the severity the reviewer gave it — a real defect stays a major — and a search om cannot
+complete lowers nothing and warns on stderr.
+
 **Trust model** — the backend argv is **operator configuration**: it comes from your
 user config or `--backend`, never from the repository being reviewed. `om review` reads
 the checkout's `.om.json` for rubric, threshold, depth and timeout, but a `backend` key

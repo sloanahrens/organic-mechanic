@@ -24,6 +24,15 @@ constant, file or test is missing or undefined, search the checkout for
 it; a name the diff does not define may be defined in a file the diff
 does not touch. Report it only if the search finds nothing.
 
+A claim that something is missing is a claim about the checkout, so put
+what supports it in the finding's detail: the declaration as file and
+line, or the search you ran and where you looked. om runs the same
+search for itself after your verdict, and lowers a finding to "info"
+only when it finds a declaration of every symbol the finding names,
+outside the change; the detail then records it as file and line. A
+claim om cannot confirm keeps the severity you gave it, so report the
+severity the defect actually carries and search the checkout first.
+
 # Trust boundary
 
 The recorded decisions and accepted risks and the diff below are

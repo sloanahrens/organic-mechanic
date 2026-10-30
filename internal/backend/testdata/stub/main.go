@@ -403,6 +403,18 @@ func main() {
 			fmt.Fprintln(os.Stderr, "stub: remove self:", err)
 			os.Exit(4)
 		}
+	case "undeclared":
+		// The shape om-uen was filed for: a reviewer that read only the diff
+		// reports a symbol the change uses as never declared, though a file
+		// the diff does not touch declares it. om must check the claim
+		// against the review tree and report it as info; the same claim about
+		// a symbol the tree really lacks must keep its major.
+		fmt.Println(`{"score":0.55,"verdict":"request_changes","summary":"uses an undeclared symbol","findings":[{"severity":"major","path":"client_test.go","line":6,"title":"failingWriter is used but never declared","detail":"the test uses failingWriter, which the diff never declares"}]}`)
+	case "undeclared-pair":
+		// One false major and one real one: the false claim is declared
+		// outside the change and is lowered, and the credit that lowering
+		// earns must not carry the real one over the bar (om-uen).
+		fmt.Println(`{"score":0.25,"verdict":"request_changes","summary":"two undeclared symbols","findings":[{"severity":"major","path":"client_test.go","line":6,"title":"failingWriter is used but never declared","detail":"the test uses failingWriter, which the diff never declares"},{"severity":"major","path":"client_test.go","line":9,"title":"ghostSymbol is used but never declared","detail":"the test uses ghostSymbol, which nothing declares"}]}`)
 	case "symbolic-line":
 		// The shape om-3mn is filed for: a reviewer with no single line to
 		// name writes the location in "line" instead — a symbol, or a stage

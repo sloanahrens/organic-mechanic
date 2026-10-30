@@ -210,6 +210,21 @@ func Assemble(in Input) (string, error) {
 	b.WriteString("constant, file or test is missing or undefined, search the checkout for\n")
 	b.WriteString("it; a name the diff does not define may be defined in a file the diff\n")
 	b.WriteString("does not touch. Report it only if the search finds nothing.\n")
+	b.WriteString("\n")
+	// The second paragraph is what the search owes the reader (om-uen): a
+	// claim that something is missing is a claim about the checkout, so it
+	// carries the evidence, and om's own lookup is what decides whether the
+	// claim survives. It offers no severity to fall back on — the cap the
+	// first head of om-uen put here let a real undefined symbol reach info
+	// with nothing checking it.
+	b.WriteString("A claim that something is missing is a claim about the checkout, so put\n")
+	b.WriteString("what supports it in the finding's detail: the declaration as file and\n")
+	b.WriteString("line, or the search you ran and where you looked. om runs the same\n")
+	b.WriteString("search for itself after your verdict, and lowers a finding to \"info\"\n")
+	b.WriteString("only when it finds a declaration of every symbol the finding names,\n")
+	b.WriteString("outside the change; the detail then records it as file and line. A\n")
+	b.WriteString("claim om cannot confirm keeps the severity you gave it, so report the\n")
+	b.WriteString("severity the defect actually carries and search the checkout first.\n")
 
 	history := strings.TrimSpace(in.History)
 	criteria := strings.TrimSpace(in.Criteria)

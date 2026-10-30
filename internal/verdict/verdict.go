@@ -566,3 +566,57 @@ func Derive(score, threshold float64) Decision {
 	}
 	return RequestChanges
 }
+
+// SeverityWeight is the share of the score one finding of this severity takes
+// away — and so the credit the score gains back when om withdraws that
+// finding (om-uen). The three scored values are set by what the default bar
+// makes of one such finding on an otherwise clean change: a critical takes the
+// whole score, a major takes half so a single major leaves 0.50, under the
+// 0.60 bar (a major blocks a landing), and a minor takes 0.15 so a single
+// minor still passes. Info costs nothing.
+func SeverityWeight(s Severity) float64 {
+	switch s {
+	case SeverityCritical:
+		return 1
+	case SeverityMajor:
+		return 0.5
+	case SeverityMinor:
+		return 0.15
+	}
+	return 0
+}
+
+// Ceiling is the highest score a review carrying these findings may be
+// scored: one less the weight of the most severe of them. A critical floors
+// it, a major holds it under the default bar, and findings om does not score
+// leave it at a clean 1.
+func Ceiling(findings []Finding) float64 {
+	ceiling := 1.0
+	for _, f := range findings {
+		if w := SeverityWeight(f.Severity); w > 1-ceiling {
+			ceiling = 1 - w
+		}
+	}
+	return ceiling
+}
+
+// Credited returns the score a review is judged on once om has withdrawn the
+// findings it lowered. withdrawn holds the severity each lowered finding
+// carried: the reviewer's score is its judgment about the change, and om
+// struck part of what it weighed, so the score gains back what those findings
+// took. The credit never lifts the review above the ceiling its most severe
+// OPEN finding allows — withdrawing one false major must not carry a real one
+// over the bar — and a review with nothing withdrawn is returned unchanged,
+// which is the path every review without a lowering takes.
+func Credited(score float64, withdrawn []Severity, open []Finding) float64 {
+	if len(withdrawn) == 0 {
+		return score
+	}
+	for _, s := range withdrawn {
+		score += SeverityWeight(s)
+	}
+	if ceiling := Ceiling(open); score > ceiling {
+		score = ceiling
+	}
+	return score
+}

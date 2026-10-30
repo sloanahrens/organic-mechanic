@@ -128,6 +128,44 @@ func TestAssembleNoRubric(t *testing.T) {
 	}
 }
 
+// TestAssembleCheckoutSection pins the second paragraph of the Checkout
+// section (om-uen), the one the search owes its reader: a claim about the
+// checkout carries the evidence for it, om runs the same search and lowers a
+// finding only when it verifies a declaration, and a claim om cannot confirm
+// keeps the severity the reviewer gave it. It sits under the heading om-l6lf
+// added, so the two rules reach the reviewer as one section.
+func TestAssembleCheckoutSection(t *testing.T) {
+	got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	i := strings.Index(got, "# Checkout")
+	if i < 0 {
+		t.Fatalf("prompt has no checkout section:\n%s", got)
+	}
+	section := got[i:]
+	if j := strings.Index(section, "\n# "); j >= 0 {
+		section = section[:j]
+	}
+	for _, want := range []string{
+		"Your working directory is the checkout of the change under review",
+		"A claim that something is missing is a claim about the checkout",
+		"the declaration as file and\nline, or the search you ran and where you looked",
+		"lowers a finding to \"info\"\nonly when it finds a declaration of every symbol the finding names",
+		"claim om cannot confirm keeps the severity you gave it",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("checkout section does not say %q:\n%s", want, section)
+		}
+	}
+	// The cap offered to every reviewer is what the rework removed: an
+	// unverified claim keeps the severity it was given, so a real undefined
+	// symbol cannot reach info with nothing checking it.
+	if strings.Contains(got, "never as major or critical") {
+		t.Errorf("prompt still offers a severity cap to an unverified claim:\n%s", got)
+	}
+}
+
 // TestAssembleNoContext confirms the repository-context section is omitted
 // entirely when Context is empty or blank — the unchanged default behavior
 // the with/without-context goldens depend on.
