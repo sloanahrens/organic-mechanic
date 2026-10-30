@@ -1,6 +1,7 @@
 package gitdiff
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -426,67 +427,111 @@ func TestParseLog(t *testing.T) {
 	}
 }
 
-// TestWordFiles pins the lookup that checks a reviewer's "undeclared"
-// claim against the review tree (om-uen): a whole-word match anywhere in the
-// working tree, untracked files included, and "no match" told apart from
-// "could not look".
-func TestWordFiles(t *testing.T) {
-	t.Run("finds a tracked file", func(t *testing.T) {
-		dir := initRepo(t)
-		writeFile(t, dir, "internal/util/decl.go", "package util\n\ntype failingWriter struct{}\n")
-		git(t, dir, "add", ".")
-		git(t, dir, "commit", "-m", "add util")
+// fakeGit is a Runner whose answer the test writes down, and which records the
+// arguments git was asked for. Nothing here starts a process: the real binary
+// is exercised by the e2e review tests, which is where a change to git grep's
+// framing would show up.
+type fakeGit struct {
+	stdout string
+	stderr string
+	exit   int
+	err    error
 
-		files, err := WordFiles(dir, "failingWriter")
+	gotDir  string
+	gotArgs []string
+}
+
+func (f *fakeGit) run(dir string, args ...string) (string, string, int, error) {
+	f.gotDir, f.gotArgs = dir, args
+	return f.stdout, f.stderr, f.exit, f.err
+}
+
+// TestOccurrences pins the framing and the failure reading that check a
+// reviewer's "undeclared" claim against the review tree (om-uen). The bytes
+// are the ones git grep -n -z writes: path NUL line NUL text NEWLINE.
+func TestOccurrences(t *testing.T) {
+	t.Run("reads path, line and text of every match", func(t *testing.T) {
+		// A path holding a colon is why the separators are NUL: split on the
+		// colon instead and this record names the wrong file, so a claim about
+		// a symbol in it is checked against a path that does not exist.
+		f := &fakeGit{stdout: "internal/util/decl.go\x0041\x00type failingWriter struct{}\n" +
+			"cmd/a:b.go\x0012\x00failingWriter{}\n"}
+		got, err := occurrences(f.run, "/checkout", "failingWriter")
 		if err != nil {
-			t.Fatalf("WordFiles: %v", err)
+			t.Fatalf("occurrences: %v", err)
 		}
-		if len(files) != 1 || files[0] != "internal/util/decl.go" {
-			t.Errorf("WordFiles = %v, want [internal/util/decl.go]", files)
+		want := []Match{
+			{Path: "internal/util/decl.go", Line: 41, Text: "type failingWriter struct{}"},
+			{Path: "cmd/a:b.go", Line: 12, Text: "failingWriter{}"},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("occurrences = %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("match %d = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+		if f.gotDir != "/checkout" {
+			t.Errorf("git ran in %q, want the review tree", f.gotDir)
 		}
 	})
 
-	t.Run("finds an untracked file", func(t *testing.T) {
-		dir := initRepo(t)
-		writeFile(t, dir, "decl.go", "type failingWriter struct{}\n")
-
-		files, err := WordFiles(dir, "failingWriter")
-		if err != nil {
-			t.Fatalf("WordFiles: %v", err)
+	t.Run("asks for a literal whole word in the working tree", func(t *testing.T) {
+		f := &fakeGit{}
+		if _, err := occurrences(f.run, "/checkout", "failingWriter"); err != nil {
+			t.Fatalf("occurrences: %v", err)
 		}
-		if len(files) != 1 || files[0] != "decl.go" {
-			t.Errorf("WordFiles = %v, want [decl.go]", files)
-		}
-	})
-
-	t.Run("matches whole words only", func(t *testing.T) {
-		dir := initRepo(t)
-		writeFile(t, dir, "decl.go", "type failingWriterX struct{}\n")
-
-		files, err := WordFiles(dir, "failingWriter")
-		if err != nil {
-			t.Fatalf("WordFiles: %v", err)
-		}
-		if len(files) != 0 {
-			t.Errorf("WordFiles = %v, want no match for a prefix of another name", files)
+		joined := strings.Join(f.gotArgs, " ")
+		for _, want := range []string{"grep", "--untracked", "-w", "-F", "-- failingWriter"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("git args %q do not ask for %q", joined, want)
+			}
 		}
 	})
 
-	t.Run("no match is not an error", func(t *testing.T) {
-		dir := initRepo(t)
-
-		files, err := WordFiles(dir, "failingWriter")
+	t.Run("no match is an answer, not an error", func(t *testing.T) {
+		got, err := occurrences((&fakeGit{exit: 1}).run, "/checkout", "failingWriter")
 		if err != nil {
-			t.Fatalf("WordFiles: %v", err)
+			t.Fatalf("occurrences: %v", err)
 		}
-		if len(files) != 0 {
-			t.Errorf("WordFiles = %v, want none", files)
+		if len(got) != 0 {
+			t.Errorf("occurrences = %+v, want none", got)
 		}
 	})
 
-	t.Run("outside a repository is an error", func(t *testing.T) {
-		if _, err := WordFiles(t.TempDir(), "failingWriter"); err == nil {
-			t.Fatal("WordFiles outside a repository returned no error; an unread tree must not read as an absent word")
+	t.Run("a failed lookup is an error, never an absent symbol", func(t *testing.T) {
+		// git grep exits 1 with something on stderr when it could not look
+		// (outside a repository, for one), and reading that as "no match"
+		// would lower a finding on a tree nobody read.
+		_, err := occurrences((&fakeGit{exit: 1, stderr: "fatal: not a git repository"}).run, "/checkout", "failingWriter")
+		if err == nil {
+			t.Fatal("a grep that failed with a message returned no error")
+		}
+		if !strings.Contains(err.Error(), "not a git repository") {
+			t.Errorf("error = %v, want git's own explanation", err)
+		}
+	})
+
+	t.Run("git that cannot start is an error", func(t *testing.T) {
+		if _, err := occurrences((&fakeGit{exit: -1, err: errors.New("exec: git: not found")}).run, "/checkout", "failingWriter"); err == nil {
+			t.Fatal("a git that could not be run returned no error")
+		}
+	})
+
+	t.Run("a record without its separators is a failure, not a match", func(t *testing.T) {
+		_, err := occurrences((&fakeGit{stdout: "decl.go\x0041\x00type failingWriter struct{}\nnot a record\n"}).run, "/checkout", "failingWriter")
+		if err == nil {
+			t.Fatal("a malformed record was read as a match")
+		}
+		if strings.Contains(err.Error(), "not a record") {
+			t.Errorf("error = %v, want it to leave the reviewed tree's text out", err)
+		}
+	})
+
+	t.Run("an empty word is refused", func(t *testing.T) {
+		if _, err := occurrences((&fakeGit{}).run, "/checkout", ""); err == nil {
+			t.Fatal("an empty word was searched for")
 		}
 	})
 }

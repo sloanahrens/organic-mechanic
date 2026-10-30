@@ -93,8 +93,9 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   is by the derived id with a path-and-title fallback, so a reworded title does
   not read as a new finding; a prior finding matching no current finding is
   still classified in exactly one bucket rather than dropped. The score itself
-  is never recomputed: the rule reaches the reviewer as prompt text, and om
-  records the severity the rule implies. Round 1 — no prior findings named —
+  is never recomputed for this rule: it reaches the reviewer as prompt text, and
+  om records the severity the rule implies. (The one score om moves is a finding
+  it withdraws itself — see undeclared-symbol claims.) Round 1 — no prior findings named —
   behaves exactly as before, prompt and verdict byte-identical.
   `bead` echoes an `--bead <id>` input (`om review … --bead om-uq6`): om names
   the work item in the prompt, as its own short section after the repository
@@ -110,14 +111,26 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   symbol the change uses as "used but never declared" though a file the diff does not
   touch declares it — a false major on any change stacked on earlier work, and a major
   blocks a landing at any score. The prompt names the checkout the reviewer is rooted
-  in and puts an unverified claim at `info`; after the verdict om also checks the claim
-  itself: for a `major` finding whose title or detail says symbols are undeclared, om
-  searches the review tree (`git grep -w`, untracked files included) and lowers the
-  finding to `info` only when every symbol it names is found in a file outside the
-  changed set, appending `(om: <symbol> at <path> — declared outside this change)` to
-  the detail. A symbol the tree does not have keeps the severity the reviewer gave it,
-  so a real defect stays a major; a search om cannot complete lowers nothing and warns
-  on stderr, because an unread tree is not an absent symbol.
+  in and asks for the evidence a claim about the tree needs (the declaration as
+  `file:line`, or the search that found no declaration); it offers no severity cap for
+  an unverified claim. After the verdict om checks the claim itself: for a `major`
+  finding whose title or detail says symbols are undeclared, om searches the review
+  tree (`git grep -w`, untracked files included) and lowers the finding to `info` only
+  when every symbol it names is DECLARED in a file outside the changed set, appending
+  `(om: <symbol> at <path>:<line> — declared outside this change)` to the detail. A
+  declaration is a per-language pattern — a Go `func`/method/`type`/`const`/`var`
+  declaration line, a name defined in a `const`/`var` group, a shell function
+  definition — never a bare mention: a call site, a comment or a string that names the
+  symbol leaves the finding at the severity the reviewer gave it, and so does a file
+  in a language om has no pattern for. A symbol the tree does not declare keeps its
+  severity, so a real defect stays a major; a search or a file read om cannot complete
+  lowers nothing and warns on stderr, because an unread tree is not an absent symbol
+  and not a declaration either. The lowering reaches the landing: the score is
+  credited with the weight of each withdrawn finding (`critical` 1.0, `major` 0.5,
+  `minor` 0.15), capped at what the most severe finding still open allows
+  (`1 - weight`), and the verdict is derived from that score by the one `Derive` call
+  every review makes. A review with nothing lowered keeps the reviewer's score
+  untouched, and the lowered ids are reported on stderr.
 - **Exit codes**: 0 approve, 1 request_changes, 2 execution error. Exit 2 always fails
   closed: an unobtainable verdict is never an approval (om-yed), and a stalled merge
   queue is the accepted tradeoff over an unreviewed merge. This is the fail-open/

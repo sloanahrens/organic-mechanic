@@ -10,29 +10,48 @@
 //
 // The claim is checked mechanically rather than argued with the reviewer: the
 // symbols it names are searched for in the review tree, and a finding is
-// lowered to info only when every symbol it calls undeclared is found in a
-// file the change does not touch. A symbol the tree does not have keeps the
-// severity the reviewer gave it — a genuinely undefined symbol is a defect
-// and stays one — and so does a claim om cannot read with confidence.
+// lowered to info only when the tree DECLARES every symbol it calls
+// undeclared, in a file the change does not touch. A mention is not a
+// declaration — a call site, a comment or a string that names the symbol is
+// what a reviewer can see without the declaration being anywhere — so the
+// line is matched against a per-language declaration pattern before it
+// counts. A symbol the tree does not declare keeps the severity the reviewer
+// gave it: a genuinely undefined symbol is a defect and stays one, and so
+// does a claim om cannot read with confidence.
 package symclaim
 
 import (
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
-// Locate reports the repo-relative paths in the review tree in which symbol
-// appears as a whole word. An error means the lookup did not complete, which
-// is never read as "absent": the finding being checked keeps its severity.
-type Locate func(symbol string) ([]string, error)
+// Occurrence is one line of the review tree where a claimed symbol appears:
+// the file, the line's number and the line's own text.
+type Occurrence struct {
+	Path string
+	Line int
+	Text string
+}
 
-// Outcome is one finding lowered to info: the symbols it called undeclared
-// and where each was found, as "<symbol> at <path>" in the claim's order.
+// Tree is the checkout a claim is checked against. Occurrences is where a
+// symbol is mentioned; Read is what tells a name in a const or var group from
+// an assignment that happens to start a line.
+type Tree interface {
+	Occurrences(symbol string) ([]Occurrence, error)
+	Read(path string) (string, error)
+}
+
+// Outcome is one finding lowered to info: the finding, the severity it was
+// lowered from, the symbols it called undeclared, and where each is declared,
+// as "<symbol> at <path>:<line>" in the claim's order.
 type Outcome struct {
+	ID      string
+	From    verdict.Severity
 	Symbols []string
 	Found   []string
 }
@@ -292,15 +311,16 @@ func containsSymbol(syms []string, tok string) bool {
 // declares from being lowered. diffText is the change's unified diff, used to
 // read a plain lowercase name as a symbol.
 //
-// A finding is lowered only when every symbol it names is found outside the
-// changed files; one symbol the tree does not have keeps the finding at the
-// severity the reviewer gave it, because that claim is the defect the finding
-// says it is. A lookup that fails lowers nothing and is returned as an error
-// for the caller to report — an unread tree is not an absent symbol.
-func Resolve(res *verdict.Result, changed []string, diffText string, locate Locate) ([]Outcome, error) {
-	unchanged := make(map[string]bool, len(changed))
+// A finding is lowered only when every symbol it names is DECLARED outside
+// the changed files; a symbol the tree does not declare keeps the finding at
+// the severity the reviewer gave it, because that claim is the defect the
+// finding says it is. A lookup that fails lowers nothing and is returned as
+// an error for the caller to report — an unread tree is not an absent symbol,
+// and it is not a declaration either.
+func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) ([]Outcome, error) {
+	changedFiles := make(map[string]bool, len(changed))
 	for _, f := range changed {
-		unchanged[f] = true
+		changedFiles[f] = true
 	}
 	var (
 		outcomes []Outcome
@@ -315,7 +335,7 @@ func Resolve(res *verdict.Result, changed []string, diffText string, locate Loca
 		if len(symbols) == 0 {
 			continue
 		}
-		files, ok, err := locateOutside(symbols, unchanged, locate)
+		found, ok, err := declaredOutside(symbols, changedFiles, tree)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -323,39 +343,153 @@ func Resolve(res *verdict.Result, changed []string, diffText string, locate Loca
 		if !ok {
 			continue
 		}
+		from := f.Severity
 		f.Severity = verdict.SeverityInfo
-		f.Detail += note(files)
-		outcomes = append(outcomes, Outcome{Symbols: symbols, Found: files})
+		f.Detail += note(found)
+		outcomes = append(outcomes, Outcome{ID: f.ID, From: from, Symbols: symbols, Found: found})
 	}
 	return outcomes, errors.Join(errs...)
 }
 
-// locateOutside finds, for each symbol, a file the change does not touch that
-// has it. It reports ok only when every symbol has one.
-func locateOutside(symbols []string, unchanged map[string]bool, locate Locate) ([]string, bool, error) {
-	var outside []string
+// declaredOutside finds, for each symbol, a declaration of it in a file the
+// change does not touch. It reports ok only when every symbol has one.
+func declaredOutside(symbols []string, changed map[string]bool, tree Tree) ([]string, bool, error) {
+	var found []string
 	for _, sym := range symbols {
-		paths, err := locate(sym)
+		occurrences, err := tree.Occurrences(sym)
 		if err != nil {
 			return nil, false, fmt.Errorf("undeclared-symbol check for %q: %w", sym, err)
 		}
-		found := ""
-		for _, p := range paths {
-			if !unchanged[p] {
-				found = p
+		where := ""
+		for _, occ := range occurrences {
+			if changed[occ.Path] {
+				continue
+			}
+			ok, err := declares(occ, sym, tree.Read)
+			if err != nil {
+				return nil, false, fmt.Errorf("undeclared-symbol check for %q: %w", sym, err)
+			}
+			if ok {
+				where = fmt.Sprintf("%s:%d", occ.Path, occ.Line)
 				break
 			}
 		}
-		if found == "" {
+		if where == "" {
 			return nil, false, nil
 		}
-		outside = append(outside, sym+" at "+found)
+		found = append(found, sym+" at "+where)
 	}
-	return outside, true, nil
+	return found, true, nil
+}
+
+// declares reports whether occ is a declaration of symbol rather than a
+// mention of it. Only languages with a pattern om can read are judged;
+// everything else — a document, a data file, a language not listed — is not a
+// declaration, so a claim about it keeps its severity (fail closed).
+//
+// read supplies the file's text, which a name in a const or var group needs:
+// the line alone cannot tell a definition from an assignment.
+func declares(occ Occurrence, symbol string, read func(string) (string, error)) (bool, error) {
+	switch strings.ToLower(path.Ext(occ.Path)) {
+	case ".go":
+		return goDeclares(occ, symbol, read)
+	case ".sh", ".bash":
+		return shDeclares(occ.Text, symbol), nil
+	}
+	return false, nil
+}
+
+// goDeclares reports whether a Go line declares symbol: a function or method
+// ("func Name(", "func (r T) Name("), a type ("type Name"), a const or var
+// ("const Name", "var Name"), or a name defined inside a const or var group.
+func goDeclares(occ Occurrence, symbol string, read func(string) (string, error)) (bool, error) {
+	name := regexp.QuoteMeta(symbol)
+	line := strings.TrimSpace(occ.Text)
+	for _, pattern := range []string{
+		`^func\s+` + name + `\s*(?:\[[^\]]*\]\s*)?\(`,
+		`^func\s*\([^)]*\)\s*` + name + `\s*(?:\[[^\]]*\]\s*)?\(`,
+		`^type\s+` + name + `\b`,
+		`^(?:const|var)\s+` + name + `\b`,
+	} {
+		if regexp.MustCompile(pattern).MatchString(line) {
+			return true, nil
+		}
+	}
+	if !goBlockMember(line, symbol) {
+		return false, nil
+	}
+	src, err := read(occ.Path)
+	if err != nil {
+		return false, err
+	}
+	return inDeclBlock(src, occ.Line), nil
+}
+
+// goGroupOpener is the line that opens a const or var group, which is what
+// makes the bare names inside it definitions.
+var goGroupOpener = regexp.MustCompile(`^(?:const|var)\s*\($`)
+
+// goBlockMember reports whether a trimmed line is written the way a name is
+// defined inside a const or var group: "Name = value" or "Name Type = value".
+// A short declaration (":=") and a comparison ("==") are excluded here, and
+// inDeclBlock decides the rest.
+func goBlockMember(line, symbol string) bool {
+	rest, ok := strings.CutPrefix(line, symbol)
+	if !ok {
+		return false
+	}
+	if rest != "" && isIdentByte(rest[0]) {
+		return false
+	}
+	i := strings.Index(rest, "=")
+	if i < 0 {
+		return false
+	}
+	if i > 0 && rest[i-1] == ':' {
+		return false
+	}
+	if i+1 < len(rest) && rest[i+1] == '=' {
+		return false
+	}
+	return !strings.ContainsAny(strings.TrimSpace(rest[:i]), "([{.+/")
+}
+
+// isIdentByte reports whether b can be part of an identifier.
+func isIdentByte(b byte) bool {
+	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+}
+
+// inDeclBlock reports whether a 1-based line sits inside a const or var
+// group. Walking up to the group's opening parenthesis is what tells a
+// definition from an assignment without parsing the language: the first line
+// that leaves one paren unclosed is the one that opened the group the line is
+// in, and a group is a definition's home only when it is a const or var one.
+func inDeclBlock(src string, line int) bool {
+	lines := strings.Split(src, "\n")
+	if line > len(lines) {
+		line = len(lines)
+	}
+	depth := 0
+	for i := line - 2; i >= 0; i-- {
+		depth += strings.Count(lines[i], ")") - strings.Count(lines[i], "(")
+		if depth < 0 {
+			return goGroupOpener.MatchString(strings.TrimSpace(lines[i]))
+		}
+	}
+	return false
+}
+
+// shDeclares reports whether a shell line defines symbol as a function:
+// "name() {" or "function name {".
+func shDeclares(line, symbol string) bool {
+	name := regexp.QuoteMeta(symbol)
+	line = strings.TrimSpace(line)
+	return regexp.MustCompile(`^`+name+`\s*\(\)`).MatchString(line) ||
+		regexp.MustCompile(`^function\s+`+name+`\b`).MatchString(line)
 }
 
 // note is the sentence appended to a lowered finding's detail, so a reader
-// can see why its severity changed and where the symbol lives.
-func note(files []string) string {
-	return " (om: " + strings.Join(files, ", ") + " — declared outside this change)"
+// can see why its severity changed and where the declaration is.
+func note(found []string) string {
+	return " (om: " + strings.Join(found, ", ") + " — declared outside this change)"
 }

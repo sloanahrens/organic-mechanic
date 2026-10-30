@@ -467,22 +467,28 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// and false of the checkout, and a major blocks a landing at any score
 	// (om-uen). om checks the claim against the tree the reviewer was rooted
 	// in — the same tree its Read/Grep/Glob saw — and lowers to info only a
-	// finding whose every named symbol is declared outside the changed files.
-	// A symbol the tree does not have, or a tree om cannot read, leaves the
-	// finding at the severity the reviewer gave it.
-	lowered, lerr := symclaim.Resolve(res, diff.Files, diff.Text, func(symbol string) ([]string, error) {
-		return gitdiff.WordFiles(root, symbol)
-	})
+	// finding whose every named symbol is DECLARED, in a file outside the
+	// changed set. A symbol the tree does not declare, or a tree om cannot
+	// read, leaves the finding at the severity the reviewer gave it.
+	lowered, lerr := symclaim.Resolve(res, diff.Files, diff.Text, reviewTree{root: root})
 	for _, o := range lowered {
-		fmt.Fprintf(stderr, "om: finding lowered to info: %s — declared outside the change\n",
-			strings.Join(o.Found, ", "))
+		fmt.Fprintf(stderr, "om: finding %s lowered to info: %s — declared outside the change\n",
+			o.ID, strings.Join(o.Found, ", "))
+	}
+	if n := len(lowered); n > 0 {
+		fmt.Fprintf(stderr, "om: %d finding(s) lowered to info: %s\n", n, loweredIDs(lowered))
 	}
 	if lerr != nil {
 		fmt.Fprintln(stderr, "om: warning: undeclared-symbol check unavailable:", lerr)
 	}
 
 	// The threshold is om's contract, not the backend's opinion: the final
-	// verdict is always derived from score and configured threshold.
+	// verdict is always derived from score and configured threshold. A score
+	// is credited for the findings om withdrew, so a false major no longer
+	// blocks the landing it was filed against, and never above what the most
+	// severe finding still open allows — one code path for a review om
+	// changed and one it did not.
+	res.Score = verdict.Credited(res.Score, loweredFrom(lowered), res.Findings)
 	res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
 
 	// With prior findings this is a rework round, and a finding new to it
@@ -513,6 +519,26 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return ExitApprove
 	}
 	return ExitRequestChanges
+}
+
+// loweredFrom is the severity each finding om lowered carried, which is the
+// share of the score the review gains back (verdict.Credited).
+func loweredFrom(lowered []symclaim.Outcome) []verdict.Severity {
+	from := make([]verdict.Severity, 0, len(lowered))
+	for _, o := range lowered {
+		from = append(from, o.From)
+	}
+	return from
+}
+
+// loweredIDs names the lowered findings, so the operator's summary says which
+// findings changed severity and not only how many.
+func loweredIDs(lowered []symclaim.Outcome) string {
+	ids := make([]string, 0, len(lowered))
+	for _, o := range lowered {
+		ids = append(ids, o.ID)
+	}
+	return strings.Join(ids, ", ")
 }
 
 // validatePriorFindings rejects a --prior-findings entry that could never

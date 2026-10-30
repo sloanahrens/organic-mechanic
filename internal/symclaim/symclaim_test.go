@@ -12,8 +12,8 @@ import (
 // the reviews of om-uen actually wrote, plus the prose that must not be read
 // as a symbol list.
 func TestSymbols(t *testing.T) {
-	const diff = "--- a/client_test.go\n+++ b/client_test.go\n+	failingWriter := newFailingWriter()\n" +
-		"+	canonicalPath, Resolve, Options, Refusal, ExitRefused, Program and vars\n"
+	const diff = "--- a/client_test.go\n+++ b/client_test.go\n+\tfailingWriter := newFailingWriter()\n" +
+		"+\tcanonicalPath, Resolve, Options, Refusal, ExitRefused, Program and vars\n"
 
 	cases := []struct {
 		name   string
@@ -98,14 +98,89 @@ func TestSymbols(t *testing.T) {
 	}
 }
 
-// located is a Locate fake: symbol → paths, with "err" making every lookup
-// fail.
-func located(files map[string][]string, err error) Locate {
-	return func(symbol string) ([]string, error) {
-		if err != nil {
-			return nil, err
-		}
-		return files[symbol], nil
+// fakeTree is the checkout a test writes down: the lines each symbol is
+// mentioned on, and the files those lines are in. A readError makes Read fail
+// for one path, the way a file that vanished between the search and the read
+// does.
+type fakeTree struct {
+	occurrences map[string][]Occurrence
+	files       map[string]string
+	readError   string
+	lookupError error
+}
+
+func (f fakeTree) Occurrences(symbol string) ([]Occurrence, error) {
+	if f.lookupError != nil {
+		return nil, f.lookupError
+	}
+	return f.occurrences[symbol], nil
+}
+
+func (f fakeTree) Read(path string) (string, error) {
+	if path == f.readError {
+		return "", errors.New("no such file")
+	}
+	return f.files[path], nil
+}
+
+// TestDeclares pins what counts as a declaration: the finding says the symbol
+// is missing, so a line that only mentions it leaves the claim standing. Each
+// case is one line of the tree, with the file it sits in.
+func TestDeclares(t *testing.T) {
+	const (
+		blockFile = `package util
+
+const (
+	helperVar = 1
+	otherVar  = 2
+)
+
+func use() {
+	helperVar = 3
+}
+`
+	)
+
+	cases := []struct {
+		name   string
+		path   string
+		line   int
+		text   string
+		symbol string
+		files  map[string]string
+		want   bool
+	}{
+		{name: "a function", path: "a.go", line: 1, text: "func ValidateVersion(opts Options) error {", symbol: "ValidateVersion", want: true},
+		{name: "a generic function", path: "a.go", line: 1, text: "func ValidateVersion[T any](v T) error {", symbol: "ValidateVersion", want: true},
+		{name: "a method", path: "a.go", line: 1, text: "func (o Options) ValidateVersion() error {", symbol: "ValidateVersion", want: true},
+		{name: "a type", path: "a.go", line: 1, text: "type Options struct {", symbol: "Options", want: true},
+		{name: "a const", path: "a.go", line: 1, text: "const Options = 3", symbol: "Options", want: true},
+		{name: "a var", path: "a.go", line: 1, text: "var Options = map[string]bool{}", symbol: "Options", want: true},
+		{name: "a name in a const group", path: "a.go", line: 4, text: "\thelperVar = 1", symbol: "helperVar", files: map[string]string{"a.go": blockFile}, want: true},
+		{name: "an assignment inside a function", path: "a.go", line: 9, text: "\thelperVar = 3", symbol: "helperVar", files: map[string]string{"a.go": blockFile}, want: false},
+		{name: "a call site", path: "a.go", line: 1, text: "\tfailingWriter{}", symbol: "failingWriter", want: false},
+		{name: "a comment", path: "a.go", line: 1, text: "// failingWriter is used but never declared", symbol: "failingWriter", want: false},
+		{name: "a string", path: "a.go", line: 1, text: `s := "failingWriter is used but never declared"`, symbol: "failingWriter", want: false},
+		{name: "a short declaration", path: "a.go", line: 1, text: "failingWriter := newFailingWriter()", symbol: "failingWriter", want: false},
+		{name: "a comparison", path: "a.go", line: 1, text: "failingWriter == nil", symbol: "failingWriter", want: false},
+		{name: "a shell function", path: "run.sh", line: 1, text: "canonicalPath() {", symbol: "canonicalPath", want: true},
+		{name: "a shell function keyword", path: "run.sh", line: 1, text: "function canonicalPath {", symbol: "canonicalPath", want: true},
+		{name: "a shell assignment", path: "run.sh", line: 1, text: "canonicalPath=/usr/bin/realpath", symbol: "canonicalPath", want: false},
+		{name: "a document that names the symbol", path: "README.md", line: 1, text: "`failingWriter` is used by the test", symbol: "failingWriter", want: false},
+		{name: "a language om cannot read", path: "main.rs", line: 1, text: "fn failingWriter() {}", symbol: "failingWriter", want: false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tree := fakeTree{files: c.files}
+			got, err := declares(Occurrence{Path: c.path, Line: c.line, Text: c.text}, c.symbol, tree.Read)
+			if err != nil {
+				t.Fatalf("declares: %v", err)
+			}
+			if got != c.want {
+				t.Errorf("declares(%q in %s) = %v, want %v", c.text, c.path, got, c.want)
+			}
+		})
 	}
 }
 
@@ -124,37 +199,65 @@ func TestResolve(t *testing.T) {
 		name       string
 		findings   []verdict.Finding
 		changed    []string
-		locate     Locate
+		tree       fakeTree
 		wantSev    []verdict.Severity
 		wantDetail string // substring required on the finding lowered
+		wantID     string
 		wantErr    bool
 	}{
 		{
-			name:       "declared in a file the change does not touch",
-			findings:   []verdict.Finding{claim},
-			locate:     located(map[string][]string{"helperVar": {"internal/util/decl.go"}}, nil),
+			name:     "declared in a file the change does not touch",
+			findings: []verdict.Finding{claim},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {{Path: "internal/util/decl.go", Line: 41, Text: "type helperVar struct{}"}},
+			}},
 			wantSev:    []verdict.Severity{verdict.SeverityInfo},
-			wantDetail: "helperVar at internal/util/decl.go — declared outside this change",
+			wantDetail: "helperVar at internal/util/decl.go:41 — declared outside this change",
+		},
+		{
+			name:     "only mentioned, never declared, keeps the major",
+			findings: []verdict.Finding{claim},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {
+					{Path: "internal/util/use.go", Line: 7, Text: "\thelperVar := helperCall()"},
+					{Path: "internal/util/use.go", Line: 9, Text: "// helperVar comes from the caller"},
+				},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
 			name:     "declared only in a changed file keeps the major",
 			findings: []verdict.Finding{claim},
 			changed:  []string{"internal/util/decl.go"},
-			locate:   located(map[string][]string{"helperVar": {"internal/util/decl.go"}}, nil),
-			wantSev:  []verdict.Severity{verdict.SeverityMajor},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {{Path: "internal/util/decl.go", Line: 41, Text: "type helperVar struct{}"}},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
 			name:     "a symbol the tree does not have keeps the major",
 			findings: []verdict.Finding{claim},
-			locate:   located(map[string][]string{}, nil),
+			tree:     fakeTree{},
 			wantSev:  []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
 			name:     "a failed lookup keeps the major",
 			findings: []verdict.Finding{claim},
-			locate:   located(nil, errors.New("not a repository")),
+			tree:     fakeTree{lookupError: errors.New("not a repository")},
 			wantSev:  []verdict.Severity{verdict.SeverityMajor},
 			wantErr:  true,
+		},
+		{
+			name:     "a file that cannot be read keeps the major",
+			findings: []verdict.Finding{claim},
+			tree: fakeTree{
+				occurrences: map[string][]Occurrence{
+					"helperVar": {{Path: "internal/util/decl.go", Line: 3, Text: "\thelperVar = 1"}},
+				},
+				readError: "internal/util/decl.go",
+			},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+			wantErr: true,
 		},
 		{
 			name: "one symbol of a multi-symbol claim missing keeps the major",
@@ -164,7 +267,9 @@ func TestResolve(t *testing.T) {
 				Title:    "helperVar and helperCall are used but not defined",
 				Detail:   "two names",
 			}},
-			locate:  located(map[string][]string{"helperVar": {"decl.go"}}, nil),
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {{Path: "decl.go", Line: 3, Text: "var helperVar = 1"}},
+			}},
 			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
@@ -175,7 +280,9 @@ func TestResolve(t *testing.T) {
 				Title:    "helperVar is used but never declared",
 				Detail:   "the build breaks",
 			}},
-			locate:  located(map[string][]string{"helperVar": {"decl.go"}}, nil),
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {{Path: "decl.go", Line: 3, Text: "var helperVar = 1"}},
+			}},
 			wantSev: []verdict.Severity{verdict.SeverityCritical},
 		},
 		{
@@ -186,14 +293,16 @@ func TestResolve(t *testing.T) {
 				Title:    "the retry loop never resets",
 				Detail:   "helperVar is incremented once",
 			}},
-			locate:  located(map[string][]string{"helperVar": {"decl.go"}}, nil),
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"helperVar": {{Path: "decl.go", Line: 3, Text: "var helperVar = 1"}},
+			}},
 			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			res := &verdict.Result{Findings: c.findings}
-			outcomes, err := Resolve(res, c.changed, diff, c.locate)
+			outcomes, err := Resolve(res, c.changed, diff, c.tree)
 			if (err != nil) != c.wantErr {
 				t.Fatalf("Resolve error = %v, want error %v", err, c.wantErr)
 			}
@@ -210,8 +319,13 @@ func TestResolve(t *testing.T) {
 					t.Errorf("lowered detail lost the reviewer's own text: %q", res.Findings[0].Detail)
 				}
 			}
-			if len(outcomes) > 0 && res.Findings[0].Severity != verdict.SeverityInfo {
-				t.Errorf("outcome reported for a finding that was not lowered")
+			if len(outcomes) > 0 {
+				if res.Findings[0].Severity != verdict.SeverityInfo {
+					t.Errorf("outcome reported for a finding that was not lowered")
+				}
+				if outcomes[0].From != verdict.SeverityMajor {
+					t.Errorf("outcome From = %q, want the severity it was lowered from", outcomes[0].From)
+				}
 			}
 		})
 	}
