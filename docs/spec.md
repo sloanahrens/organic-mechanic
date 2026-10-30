@@ -146,19 +146,26 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   content failure, and a spawn that failed, timed out or exited nonzero is an execution
   failure, so neither sends a second request. Two shapes are not re-asked either (om-y85),
   because the request carries no diff and an answer to it could only be invented: an answer
-  that stopped before its document closed — the cut is read at the end of the object om
-  parsed, so a document cut off inside prose is caught too — and an answer holding no
-  single document (prose only, or more than one object).
+  that stopped before its document closed — the cut is read at the end of the document om
+  parsed, so a document cut off inside prose is caught too, and it is a cut only when json
+  says its input ended or when something is still open at the end (a brace or bracket, an
+  unclosed string), never for a stray byte after a complete document — and an answer
+  holding no single document (prose only, or more than one object).
 
   The re-ask ends exactly one of four ways, and only the first is a verdict. A corrected
   answer is read through the same ladder as any other answer — extraction and punctuation
-  repair included — and one that reads and carries the first answer's words is the run's
-  result, announced on stderr like every other tolerance. Words are what is left once
-  whitespace and JSON punctuation are stripped from each answer; an answer with words of
-  its own — a score or a finding the first answer never had — is a different verdict, and
+  repair included — and one that reads and carries the first document's words and findings
+  is the run's result, announced on stderr like every other tolerance. The comparison is
+  against the document om extracted from the first answer, not the answer around it: the
+  re-ask asks for the bare document, so a prose-wrapped answer would otherwise be refused
+  for the prose the backend was told to drop (om-y85). Words are what is left once
+  whitespace and JSON punctuation are stripped from each text, and the findings are
+  compared by count and severity sequence as well, since punctuation alone can move a brace
+  and merge two findings into one. An answer with words or findings of its own — a score, a
+  finding or a regrouping the first answer never had — is a different verdict, and
   accepting it would let the re-ask write the review (om-y85). An answer that reads no
-  better or has words of its own spends the run's whole budget of one and leaves both
-  answers on disk, each under its own name. A re-ask the OS refuses to spawn is not
+  better or diverges spends the run's whole budget of one and leaves both answers on
+  disk, each under its own name. A re-ask the OS refuses to spawn is not
   retried either; it is one stderr line beside the run's outcome. In each of the latter
   three the run has no verdict: it reports the first answer's error (exit 2), which names
   the bytes om could not read, and the stderr line says which of the three happened.

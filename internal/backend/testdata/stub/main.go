@@ -342,6 +342,52 @@ func main() {
 		default:
 			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
 		}
+	case "reask-prose", "reask-prose-keeps-prose", "reask-prose-adds-finding", "reask-prose-changes-severity", "reask-prose-changes-score":
+		// A prose-wrapped first answer: a document the reviewer meant, with
+		// chat around it and one value the punctuation repair cannot quote.
+		// The re-ask prompt asks for the bare document, so that is what the
+		// second answer is — and om has to accept it, comparing it against
+		// the document inside the prose and not against the prose itself
+		// (om-y85 review). The two refusal modes answer with the same words
+		// apart from one thing the reviewer never wrote: a finding and a
+		// severity.
+		n := recordInvocation(prompt)
+		if n == 1 {
+			fmt.Println("Here is my review:\n" +
+				`{"score":0.5,"verdict":request_changes,"summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}` +
+				"\nLet me know if that helps.")
+			return
+		}
+		switch mode {
+		case "reask-prose-keeps-prose":
+			// The backend ignored "no prose around it" and kept chatting, but
+			// returned the same document. The wrapper is not the verdict, so
+			// om still reads it as the first answer's document.
+			fmt.Println("Corrected:\n" +
+				`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}` +
+				"\nHope that helps.")
+		case "reask-prose-adds-finding":
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"},{"severity":"major","path":"b.go","line":2,"title":"second","detail":"two"}]}`)
+		case "reask-prose-changes-severity":
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"critical","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		case "reask-prose-changes-score":
+			fmt.Println(`{"score":0.9,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		default:
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		}
+	case "reask-regroups-findings":
+		// The corrected answer carries the first answer's words exactly: the
+		// closing brace of the first finding is moved after the second one's
+		// members, merging two findings into one. Only the findings' shape
+		// can tell the two documents apart, which is what this mode is for
+		// (om-y85 review).
+		n := recordInvocation(prompt)
+		if n == 1 {
+			fmt.Println("Here is my review:\n" +
+				`{"score":0.5,"verdict":request_changes,"summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"},{"severity":"minor","path":"b.go","line":2,"title":"second","detail":"two"}]}`)
+			return
+		}
+		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one","severity":"minor","path":"b.go","line":2,"title":"second","detail":"two"}]}`)
 	case "reask-spawn-fail":
 		// The re-ask om makes is a second spawn of this same argv, so the one
 		// way a test can drive Run's spawn-failure branch from a real backend
