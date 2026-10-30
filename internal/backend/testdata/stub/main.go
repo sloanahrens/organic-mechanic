@@ -127,6 +127,7 @@ func main() {
 		fmt.Println("```json")
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 	case "malformed":
+		recordInvocation(prompt)
 		fmt.Println("I reviewed the change and it looks pretty good overall!")
 	case "preamble":
 		// The om-was shape: a chat-tuned backend introduces the document
@@ -141,6 +142,7 @@ func main() {
 	case "two-objects":
 		// Two candidate documents: om has no basis for preferring either,
 		// so the output stays malformed rather than one being picked.
+		recordInvocation(prompt)
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"first","findings":[]}`)
 		fmt.Println()
 		fmt.Println(`{"score":0.2,"verdict":"request_changes","summary":"second","findings":[]}`)
@@ -153,6 +155,7 @@ func main() {
 	case "unterminated":
 		// An object that never closes, in prose: the document was begun
 		// and abandoned, which is not a document.
+		recordInvocation(prompt)
 		fmt.Println("Here is my verdict:")
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"unterminated","findings":[]`)
 	case "nested-braces":
@@ -253,33 +256,149 @@ func main() {
 		// "invalid character '\"' after object key:value pair" (gt-tpg0p.39,
 		// 2026-10-30). The document is otherwise the one the reviewer meant.
 		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major" "findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
-	case "reask-recovers", "reask-after-repair", "reask-fails":
-		// The first request yields no verdict — prose in reask-recovers and
-		// reask-fails, and an object whose syntax the punctuation repair
-		// cannot fix in reask-after-repair — and the re-ask then gets a valid
-		// verdict in the two recovering modes and no better answer in
-		// reask-fails. Run's one re-ask is the only behavior in this package
-		// a test can see across two processes, so the count and each request
-		// that carried it are left in the working directory — which is the
-		// test's temp dir — for it to read back.
+	case "reask-after-repair", "reask-fails":
+		// The first request yields no verdict — an object whose syntax the
+		// punctuation repair cannot fix in reask-after-repair, prose in
+		// reask-fails — and the re-ask then gets the same document with the
+		// one byte fixed, or no better answer. Run's one re-ask is the only
+		// behavior in this package a test can see across two processes, so
+		// the count and each request that carried it are left in the working
+		// directory — which is the test's temp dir — for it to read back.
+		//
+		// The corrected answer repeats the first answer's words exactly; a
+		// re-ask that answers with words of its own is refused (om-y85), so a
+		// mode that succeeded with a differently-worded answer would no
+		// longer describe the run it is here to drive.
 		n := recordInvocation(prompt)
 		switch {
-		case n == 2 && mode != "reask-fails":
-			fmt.Println(`{"score":0.9,"verdict":"approve","summary":"corrected","findings":[]}`)
+		case n == 2 && mode == "reask-after-repair":
+			fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 		case n == 1 && mode == "reask-after-repair":
-			fmt.Println(`{"score":0.9,"verdict":approve,"summary":"unquoted","findings":[]}`)
+			fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
+		case mode == "reask-fails":
+			// The first answer is one complete-looking object the punctuation
+			// repair cannot fix (an unquoted value), so the re-ask is earned;
+			// the second is prose, which is neither the verdict nor the first
+			// answer's words. A prose-only first answer would earn no re-ask at
+			// all (om-y85).
+			if n == 1 {
+				fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
+				return
+			}
+			fmt.Println("I reviewed the change and it looks pretty good overall!")
 		default:
 			fmt.Println("I reviewed the change and it looks pretty good overall!")
 		}
+	case "truncated-object":
+		// A cut-off verdict with no prose around it: the answer stops after
+		// the finding object closes but before the verdict object does, so
+		// no document was ever finished (om-y85).
+		recordInvocation(prompt)
+		fmt.Print(`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}`)
+	case "truncated-array-in-findings":
+		// The verdict object closes, but the findings array inside it never
+		// does — the brace that should have been a bracket is the last byte.
+		// Braces balance, so extraction finds one object, and only the parse
+		// error's position says the document was cut off (om-y85 review).
+		recordInvocation(prompt)
+		fmt.Print(`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}}`)
+	case "reask-truncated":
+		// The shape om-y85 was filed for: a request_changes verdict cut off
+		// before its object closes, here mid-string inside the only finding.
+		// The re-ask (call 2) would answer with a complete approve; om must
+		// never ask, because the request would carry no diff for the missing
+		// part and the approve would be written from nothing.
+		n := recordInvocation(prompt)
+		if n == 2 {
+			fmt.Println(`{"score":0.97,"verdict":"approve","summary":"finished","findings":[]}`)
+			return
+		}
+		fmt.Print(`{"verdict":"request_changes","summary":"auth bypass in login","findings":[{"severity":"critical","path":"auth.go","line":42,"title":"bypass","detail":"the session check is skipped when the header is absent`)
+	case "reask-stray-bracket", "reask-adds-score", "reask-adds-finding":
+		// A first answer whose text is complete and whose document is the
+		// reviewer's, with one stray opening bracket the punctuation repair
+		// cannot place — no repair reads it, so om asks again. The second
+		// answer is the same words with the bracket gone, in
+		// reask-stray-bracket, and the same words plus a member the first
+		// answer never had in the two refusal modes: a score in
+		// reask-adds-score (its first answer carries none) and a second
+		// finding in reask-adds-finding. Those two are the om-y85 hazard in
+		// miniature — a re-ask that writes a verdict of its own — and om must
+		// refuse them (see sameWords).
+		n := recordInvocation(prompt)
+		if n == 1 {
+			if mode == "reask-adds-score" {
+				fmt.Println(`{[ "verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+				return
+			}
+			fmt.Println(`{[ "score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+			return
+		}
+		switch mode {
+		case "reask-adds-score":
+			fmt.Println(`{"score":0.9,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		case "reask-adds-finding":
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"},{"severity":"major","path":"b.go","line":2,"title":"second","detail":"two"}]}`)
+		default:
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		}
+	case "reask-prose", "reask-prose-keeps-prose", "reask-prose-adds-finding", "reask-prose-changes-severity", "reask-prose-changes-score":
+		// A prose-wrapped first answer: a document the reviewer meant, with
+		// chat around it and one value the punctuation repair cannot quote.
+		// The re-ask prompt asks for the bare document, so that is what the
+		// second answer is — and om has to accept it, comparing it against
+		// the document inside the prose and not against the prose itself
+		// (om-y85 review). The two refusal modes answer with the same words
+		// apart from one thing the reviewer never wrote: a finding and a
+		// severity.
+		n := recordInvocation(prompt)
+		if n == 1 {
+			fmt.Println("Here is my review:\n" +
+				`{"score":0.5,"verdict":request_changes,"summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}` +
+				"\nLet me know if that helps.")
+			return
+		}
+		switch mode {
+		case "reask-prose-keeps-prose":
+			// The backend ignored "no prose around it" and kept chatting, but
+			// returned the same document. The wrapper is not the verdict, so
+			// om still reads it as the first answer's document.
+			fmt.Println("Corrected:\n" +
+				`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}` +
+				"\nHope that helps.")
+		case "reask-prose-adds-finding":
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"},{"severity":"major","path":"b.go","line":2,"title":"second","detail":"two"}]}`)
+		case "reask-prose-changes-severity":
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"critical","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		case "reask-prose-changes-score":
+			fmt.Println(`{"score":0.9,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		default:
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+		}
+	case "reask-regroups-findings":
+		// The corrected answer carries the first answer's words exactly: the
+		// closing brace of the first finding is moved after the second one's
+		// members, merging two findings into one. Only the findings' shape
+		// can tell the two documents apart, which is what this mode is for
+		// (om-y85 review).
+		n := recordInvocation(prompt)
+		if n == 1 {
+			fmt.Println("Here is my review:\n" +
+				`{"score":0.5,"verdict":request_changes,"summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"},{"severity":"minor","path":"b.go","line":2,"title":"second","detail":"two"}]}`)
+			return
+		}
+		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one","severity":"minor","path":"b.go","line":2,"title":"second","detail":"two"}]}`)
 	case "reask-spawn-fail":
 		// The re-ask om makes is a second spawn of this same argv, so the one
 		// way a test can drive Run's spawn-failure branch from a real backend
-		// is to make that second spawn impossible: this run answers with prose
-		// and then deletes the executable it was started from. The test hands
-		// the stub a private copy for it, since TestMain builds one binary for
-		// the whole package.
+		// is to make that second spawn impossible: this run answers with one
+		// complete-looking object the repair cannot fix (an unquoted value),
+		// which earns the re-ask, and then deletes the executable it was
+		// started from. A prose-only answer would earn no re-ask at all
+		// (om-y85). The test hands the stub a private copy for it, since
+		// TestMain builds one binary for the whole package.
 		recordInvocation(prompt)
-		fmt.Println("I reviewed the change and it looks pretty good overall!")
+		fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
 		if err := os.Remove(os.Args[0]); err != nil {
 			fmt.Fprintln(os.Stderr, "stub: remove self:", err)
 			os.Exit(4)

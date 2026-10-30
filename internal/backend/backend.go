@@ -18,7 +18,12 @@
 // yields no verdict at all, the backend is asked once more for the verdict
 // alone — a short second request carrying the text om could not read — so a
 // bad shape costs one short exchange instead of a whole second review; see
-// reaskPrompt and warnReaskedVerdict.
+// reaskPrompt and warnReaskedVerdict. That second request is only for an
+// answer that holds exactly one document, all there, written with the
+// punctuation wrong: an answer that stopped before its document closed, and
+// one holding no single document for om to correct, are not re-asked, and a
+// corrected answer is taken only when it carries the first document's words
+// and findings; see reaskCandidate, sameWords and sameFindingsShape.
 // saveUnparseableOutput documents the bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
@@ -32,6 +37,7 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -39,6 +45,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sloanahrens/organic-mechanic/internal/config"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
@@ -90,18 +97,25 @@ func (o Options) rawDir() string {
 // verdict.ParseWithPriorFindings). An empty priorFindingIDs behaves like
 // Parse: nothing was asked, so nothing is required.
 //
-// An answer that yields no verdict because it could not be read as JSON at
-// all earns one short second request for the verdict alone, so a run spawns
-// the backend at most twice; see reaskPrompt. Callers that bill or count
-// invocations see that second spawn only on a run that would otherwise have
-// failed, and never see the review prompt sent again.
+// An answer that holds exactly one document and could not be read as JSON
+// because its punctuation is wrong earns one short second request for the
+// verdict alone, so a run spawns the backend at most twice; see reaskPrompt.
+// Callers that bill or count invocations see that second spawn only on a run
+// that would otherwise have failed, and never see the review prompt sent
+// again. Two shapes are not re-asked at all, because the request carries no
+// diff and could only be answered from nothing: an answer that stopped
+// before its document closed, and an answer with no single document in it
+// (prose only, or two documents); see reaskCandidate.
 //
-// The re-ask has three outcomes and only one of them is a verdict. A
-// corrected answer that reads is the run's result. An answer that reads no
-// better spends the whole budget of one, and a re-ask the OS refuses to
-// spawn is not retried either: both end the run with the first answer's
-// error, which names the bytes om could not read, and which of the two
-// happened is one stderr line beside that error.
+// The re-ask has four outcomes and only one of them is a verdict. A
+// corrected answer that reads and carries the first document's words and
+// findings is the run's result (see correctedAnswerDiverges: an answer with
+// words or findings of its own is a different verdict, whatever score it puts
+// on them). An answer that reads no better, an answer that reads but
+// diverges, and a re-ask the OS refuses to spawn are not retried either: each
+// ends the run with the first answer's error, which names the bytes om could
+// not read, and which of the three happened is one stderr line beside that
+// error.
 //
 // opts pins where this run's backend-output artifacts go; see Options.RawDir.
 //
@@ -150,15 +164,16 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 	}
 	// The answer yielded no verdict. One shape of that is worth a second
 	// request rather than a second review: an answer om could not read as
-	// JSON at all. The verdict's content is already in those bytes — what is
-	// wrong with them is punctuation — so asking the backend to write the
-	// same document again, correctly, costs one short exchange instead of the
-	// landing worker's full re-roll, whose independent re-reading can replace
-	// the verdict the reviewer gave (om-90a). Anything else — a document that
-	// parsed and broke the schema — is a content failure, and telling the
-	// backend its JSON was malformed would be untrue; it is reported as it
-	// always was.
-	if !isJSONSyntaxError(err) {
+	// JSON at all, whose text is nonetheless complete. The verdict's content
+	// is already in those bytes — what is wrong with them is punctuation —
+	// so asking the backend to write the same document again, correctly,
+	// costs one short exchange instead of the landing worker's full re-roll,
+	// whose independent re-reading can replace the verdict the reviewer gave
+	// (om-90a). Anything else — a document that parsed and broke the schema,
+	// or an answer that stopped before its object closed — is reported as it
+	// always was; see reaskCandidate.
+	candidate, reask := reaskCandidate(err, out)
+	if !reask {
 		return nil, err
 	}
 	second, rerr := runBackend(ctx, argv, dir, reaskPrompt(out))
@@ -170,12 +185,34 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: %v\n", rerr)
 		return nil, err
 	}
-	corrected, cerr := readVerdict(argv[0], unfence(second), rawDir, rawReaskFile, priorFindingIDs)
+	correctedText := unfence(second)
+	corrected, cerr := readVerdict(argv[0], correctedText, rawDir, rawReaskFile, priorFindingIDs)
 	if cerr != nil {
 		// One re-ask is the whole budget: a second answer that is no better
 		// ends the run with the error the first one earned, and the corrected
 		// answer's bytes are already saved and named beside it (om-90a).
 		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: the corrected answer yielded no verdict either; the run reports the first answer's failure\n")
+		return nil, err
+	}
+	// The corrected answer is compared against the document om could not read
+	// — what the re-ask was asked to write again — and not against the whole
+	// first answer. A first answer wearing prose around its document would
+	// otherwise never match: the re-ask prompt asks for the bare document, the
+	// answer obliges, and the words of the prose itself would refuse it. That
+	// is a spawn spent with no chance of recovery, which is the defect class
+	// this guard exists to close rather than to open. The
+	// corrected answer's own wrapper is dropped the same way, for the backend
+	// that keeps chatting around the document om's extraction already reads
+	// everywhere else.
+	if reason := correctedAnswerDiverges(candidate, correctedDocument(correctedText), corrected); reason != "" {
+		// The corrected answer reads as a verdict, but it is not the
+		// reviewer's. The re-ask hands the backend the text om could not read
+		// and nothing of the diff, so an answer that differs is a verdict
+		// written from nothing — a score, a finding, or a regrouping the
+		// reviewer never gave. The run keeps the verdict om could not
+		// read, and leaves the refused answer beside it for the operator.
+		where := saveUnparseableOutput(rawDir, rawReaskFile, []byte(correctedText))
+		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: %s (%s); the run reports the first answer's failure\n", reason, where)
 		return nil, err
 	}
 	warnReaskedVerdict()
@@ -295,6 +332,366 @@ func reaskPrompt(malformed string) string {
 		malformed + "\n\n" +
 		"Reply with the corrected verdict document and nothing else: one JSON object, " +
 		"no prose around it, no code fence, no comments, and no trailing commas.\n"
+}
+
+// unexpectedEOFMessage is encoding/json's message for an answer that ended
+// before its JSON did. json.SyntaxError keeps its message unexported, so the
+// text is what endedBeforeClosing has to compare; it has been stable in the
+// standard library for the whole life of that type.
+const unexpectedEOFMessage = "unexpected end of JSON input"
+
+// reaskCandidate reports whether err is a failure the one re-ask can repair,
+// and on what document: the text om parsed and could not read, which is what
+// a corrected answer is compared against.
+//
+// Those are two separate guards, and either one alone is a hole. A document
+// that stops before it closes is a *json.SyntaxError too, and re-asking for
+// it is worse than failing: the request carries the cut-off text and nothing
+// of the diff, so the backend would be asked to finish a verdict it never
+// gave — and, before om-y85, its answer was accepted as long as it validated,
+// so a truncated request_changes could come back an approve at any score. An
+// answer holding no single document — prose only, or two documents — has
+// nothing for om to correct, and the answer guard refuses whatever comes
+// back, so spending a spawn to ask is a cost with no outcome.
+//
+// The returned document is the extracted object, not the answer around it:
+// that is the text readVerdict reported the error for, and the text the
+// re-ask is asked to write again. Comparing a corrected answer against the
+// whole answer instead would refuse every prose-wrapped answer that came
+// back as the bare document it was asked for.
+//
+// The truncation guard reads the text om parsed — the extracted object once
+// extraction has succeeded — because that is the document the error
+// describes; reading it against the whole answer, as one attempt did, lets an
+// object cut off inside a longer answer look like a complete one.
+func reaskCandidate(err error, answer string) (string, bool) {
+	if !isJSONSyntaxError(err) {
+		return "", false
+	}
+	obj, _, ok := extractSingleJSONObject([]byte(answer))
+	if !ok {
+		return "", false
+	}
+	// The offset in err belongs to whichever text readVerdict parsed; the cut
+	// test reads the object, so the syntax error is taken from the object
+	// itself and offset and text always describe the same bytes.
+	var probe any
+	perr := json.Unmarshal(obj, &probe)
+	if perr == nil || endedBeforeClosing(perr, string(obj)) {
+		return "", false
+	}
+	return string(obj), true
+}
+
+// endedBeforeClosing reports whether err describes a document that stopped
+// before it closed. encoding/json's "unexpected end of JSON input" is that
+// fact said outright. Any other syntax error is at the byte json choked on,
+// and it names a cut only when that byte is the last one and the text still
+// has something open at the end — a findings array that closed with the
+// object's brace, a string that never closed.
+//
+// The offset alone is not the fact. A stray byte after a complete document
+// ("{}x") reports the last offset too, and a stray opening bracket keeps the
+// tail of the text open however complete the document inside it is
+// (`{[ "score":…}`) — calling either a cut would refuse the re-ask that a
+// complete, mispunctuated answer earns. Both have to hold: the error is at
+// the end, and what it left open is still open.
+func endedBeforeClosing(err error, text string) bool {
+	var syntax *json.SyntaxError
+	if !errors.As(err, &syntax) {
+		return false
+	}
+	if syntax.Error() == unexpectedEOFMessage {
+		return true
+	}
+	return syntax.Offset >= int64(len(text)) && openAtEnd(text)
+}
+
+// openAtEnd reports whether a JSON text ends with a brace or a bracket still
+// open, or inside a string literal. Braces and brackets are counted
+// separately: a findings array closed with the object's brace (`{…[{…}}`)
+// balances the two against each other and is still a cut, so one shared
+// depth would read it as closed.
+func openAtEnd(s string) bool {
+	var (
+		braces, brackets int
+		inString         bool
+	)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{':
+			braces++
+		case '}':
+			braces--
+		case '[':
+			brackets++
+		case ']':
+			brackets--
+		}
+	}
+	return inString || braces > 0 || brackets > 0
+}
+
+// correctedDocument returns the document om read out of a corrected answer:
+// the one JSON object inside a wrapper when the backend kept talking around
+// it, and the answer as written otherwise. A wrapper is not part of the
+// verdict — om's extraction tolerance reads past prose on every path (om-was)
+// — so it has no place in the comparison that decides whether the corrected
+// answer is the reviewer's document.
+func correctedDocument(correctedText string) string {
+	if obj, _, ok := extractSingleJSONObject([]byte(correctedText)); ok {
+		return string(obj)
+	}
+	return correctedText
+}
+
+// correctedAnswerDiverges returns "" when the corrected answer is the
+// document the first answer held, and otherwise a short reason for refusing
+// it. Both checks are needed: the words alone let punctuation move a finding
+// from one entry of the array to another, and the shape alone would accept a
+// document whose severities were regrouped as long as the whole verdict has
+// the same number of findings.
+func correctedAnswerDiverges(candidate, correctedText string, corrected *verdict.Result) string {
+	if !sameWords(candidate, correctedText) {
+		return "the corrected answer does not carry the first answer's words"
+	}
+	if !sameFindingsShape(candidate, corrected) {
+		return "the corrected answer does not carry the first answer's findings"
+	}
+	return ""
+}
+
+// sameWords reports whether two backend answers carry the same words: the
+// text each has left once whitespace and the JSON punctuation around them is
+// removed. It is how Run decides that a corrected answer is the first
+// answer's document and not a different one.
+func sameWords(a, b string) bool {
+	return stripWords(a) == stripWords(b)
+}
+
+// stripWords removes whitespace and the characters that make a JSON document
+// a document — its quotes, braces, brackets, commas and colons — so that two
+// answers written with different punctuation compare by the words in them.
+// Digits and everything inside string values stay, which is what makes a
+// changed score or an added finding a difference of words rather than a
+// difference of punctuation.
+func stripWords(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		switch r {
+		case ',', ':', '{', '}', '[', ']', '"':
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// sameFindingsShape reports whether corrected carries the first document's
+// findings structure: the same number of entries in the top-level findings
+// array, with the same severity in each position.
+//
+// sameWords alone is not enough. It compares what is left once punctuation is
+// stripped, so a document that merges two finding objects into one — the
+// closing brace of the first moved after the second's members — carries the
+// first answer's words exactly and is a different review, one om would be
+// accepting as the reviewer's. The shape is read lexically:
+// first is a document that did not parse, so its findings cannot come from a
+// decoder. When the array cannot be followed to its closing bracket the
+// shape is read loosely instead (looseSeverities), so the comparison is never
+// skipped.
+func sameFindingsShape(first string, corrected *verdict.Result) bool {
+	severities, ok := findingSeverities(first)
+	if !ok {
+		// The array cannot be followed (a stray bracket, a regrouped entry):
+		// fall back to every severity the first document names, in order, so
+		// a corrected answer still cannot add, drop or reorder a finding. An
+		// unreadable shape never passes by default.
+		severities = looseSeverities(first)
+	}
+	if len(severities) != len(corrected.Findings) {
+		return false
+	}
+	for i, sev := range severities {
+		if sev != corrected.Findings[i].Severity {
+			return false
+		}
+	}
+	return true
+}
+
+// looseSeverities returns, in order, the value of every "severity" key the
+// document names, wherever it sits. It is the shape of a document whose
+// findings array cannot be followed: string-aware, so a severity word inside a
+// finding's detail is content and not a key.
+func looseSeverities(doc string) []verdict.Severity {
+	var out []verdict.Severity
+	for i := 0; i < len(doc); i++ {
+		if doc[i] != '"' {
+			continue
+		}
+		end := endOfJSONString(doc, i)
+		if end < 0 {
+			break
+		}
+		if doc[i+1:end] == "severity" {
+			j := nextNonSpace(doc, end+1)
+			if j < len(doc) && doc[j] == ':' {
+				j = nextNonSpace(doc, j+1)
+				if j < len(doc) && doc[j] == '"' {
+					if stop := endOfJSONString(doc, j); stop > j {
+						out = append(out, verdict.Severity(doc[j+1:stop]))
+						end = stop
+					}
+				}
+			}
+		}
+		i = end
+	}
+	return out
+}
+
+// findingSeverities returns the severity of each entry in doc's top-level
+// findings array, in document order, and whether that array was found and
+// followed to its closing bracket. The scan is string-aware, so a brace,
+// bracket or the word severity inside a finding's detail is content and not
+// structure, and it records one severity per object entry, in order. An entry
+// that opens as a container and does not close as an object makes the shape
+// unreadable rather than empty — it is not a findings array om can compare.
+func findingSeverities(doc string) ([]verdict.Severity, bool) {
+	i, ok := findingsArray(doc)
+	if !ok {
+		return nil, false
+	}
+	var (
+		severities []verdict.Severity
+		depth      int
+		start      = -1
+	)
+	for ; i < len(doc); i++ {
+		switch doc[i] {
+		case '"':
+			end := endOfJSONString(doc, i)
+			if end < 0 {
+				return nil, false
+			}
+			i = end
+		case '{', '[':
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		case '}', ']':
+			if depth == 0 {
+				if doc[i] == ']' {
+					return severities, true
+				}
+				return nil, false
+			}
+			depth--
+			if depth == 0 {
+				if doc[i] != '}' || start < 0 || doc[start] != '{' {
+					return nil, false
+				}
+				severities = append(severities, objectSeverity(doc[start:i+1]))
+				start = -1
+			}
+		}
+	}
+	return nil, false
+}
+
+// findingsArray returns the index just past the '[' of doc's top-level
+// findings array. depth 1 is inside the verdict object, which is where the
+// key lives; the first array-valued key spelled "findings" there is the one
+// the verdict's findings are in.
+func findingsArray(doc string) (int, bool) {
+	depth := 0
+	for i := 0; i < len(doc); i++ {
+		switch doc[i] {
+		case '"':
+			end := endOfJSONString(doc, i)
+			if end < 0 {
+				return 0, false
+			}
+			if depth == 1 && doc[i+1:end] == "findings" {
+				j := nextNonSpace(doc, end+1)
+				if j < len(doc) && doc[j] == ':' {
+					j = nextNonSpace(doc, j+1)
+					if j < len(doc) && doc[j] == '[' {
+						return j + 1, true
+					}
+				}
+			}
+			i = end
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		}
+	}
+	return 0, false
+}
+
+// objectSeverity returns the value of obj's own "severity" member, or "" when
+// it has none om can read — a finding written without a severity is not a
+// severity sequence either document can match.
+func objectSeverity(obj string) verdict.Severity {
+	depth := 0
+	for i := 0; i < len(obj); i++ {
+		switch obj[i] {
+		case '"':
+			end := endOfJSONString(obj, i)
+			if end < 0 {
+				return ""
+			}
+			if depth == 1 && obj[i+1:end] == "severity" {
+				j := nextNonSpace(obj, end+1)
+				if j < len(obj) && obj[j] == ':' {
+					j = nextNonSpace(obj, j+1)
+					if j < len(obj) && obj[j] == '"' {
+						if stop := endOfJSONString(obj, j); stop > j {
+							return verdict.Severity(obj[j+1 : stop])
+						}
+					}
+				}
+			}
+			i = end
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		}
+	}
+	return ""
+}
+
+// endOfJSONString returns the index of the quote that closes the string
+// literal starting at s[i], or -1 when the string is never closed. A
+// backslash escapes the byte after it, so a quote written as \" is content.
+func endOfJSONString(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '"':
+			return j
+		}
+	}
+	return -1
 }
 
 // warnReaskedVerdict reports on stderr that the verdict om is returning came

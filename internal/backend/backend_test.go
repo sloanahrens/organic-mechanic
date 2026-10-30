@@ -738,23 +738,154 @@ func TestRunRepairsPunctuationShapes(t *testing.T) {
 }
 
 // TestRunReasksOnceForAnUnreadableVerdict covers om-90a's second half: an
-// answer with no verdict in it at all gets one short second request for the
-// verdict alone, and a corrected answer is the run's verdict. The point is
-// the cost — one short exchange instead of the landing worker's whole second
-// review, whose independent re-roll can replace the verdict the reviewer gave.
+// answer that is the verdict document but not readable JSON earns one short
+// second request for the verdict alone, and a corrected answer that carries
+// the first answer's words is the run's verdict. The point is the cost — one
+// short exchange instead of the landing worker's whole second review, whose
+// independent re-roll can replace the verdict the reviewer gave.
+//
+// The first answer's text is complete and mispunctuated in one byte, which is
+// the shape the re-ask exists for: an answer that stopped early is never
+// asked again (om-y85, see TestRunDoesNotReaskATruncatedAnswer).
 //
 // The stub records each request in its working directory, which is what makes
 // "exactly one re-ask" and "the second request carried the text om could not
 // read" observable across the two processes.
 func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
-	// Both ways om reaches the re-ask: an answer with no document in it at
-	// all, and an object whose syntax the punctuation repair could not fix.
-	// The repair having been tried and failed is the case the criterion
-	// names, so it is driven separately from the one where there was nothing
-	// to repair.
-	cases := []struct{ mode, first string }{
-		{"reask-recovers", "I reviewed the change and it looks pretty good overall!\n"},
-		{"reask-after-repair", `{"score":0.9,"verdict":approve,"summary":"unquoted","findings":[]}` + "\n"},
+	const first = `{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}` + "\n"
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-after-repair"}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Verdict != verdict.Approve || res.Summary != "ok" {
+		t.Errorf("verdict = %q/%q, want the corrected answer's approve/ok", res.Verdict, res.Summary)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+	}
+	if got := readRequest(t, dir, 1); got != "the original prompt" {
+		t.Errorf("first request = %q, want the prompt om was given", got)
+	}
+	second := readRequest(t, dir, 2)
+	if !strings.Contains(second, strings.TrimSpace(first)) {
+		t.Errorf("re-ask = %q, want it to show the text om could not read", second)
+	}
+	if !strings.Contains(second, "JSON") || !strings.Contains(second, "verdict") {
+		t.Errorf("re-ask = %q, want it to ask for the corrected verdict JSON", second)
+	}
+	if !strings.Contains(stderr, "re-asked the backend once") {
+		t.Errorf("stderr = %q, want the re-ask announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the answer om could not read was not saved: %v", rerr)
+	}
+	if string(saved) != first {
+		t.Errorf("saved = %q, want the first answer %q", saved, first)
+	}
+	if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+		t.Errorf("re-ask bytes saved for a corrected answer (stat err = %v), want nothing written", rerr)
+	}
+}
+
+// TestRunDoesNotReaskATruncatedAnswer is om-y85's first acceptance, at every
+// place a cut can fall: inside the whole answer, inside the object extracted
+// from prose, inside a findings array that closed with the object's brace
+// instead of its bracket, and inside a string literal. The stub would answer
+// a re-ask with a complete approve, which is exactly the hazard — the request
+// carries the cut-off text and nothing of the diff, so that approve would be
+// a verdict written from nothing. Run reports the answer's execution error
+// (the caller's non-zero exit) after exactly one spawn, and leaves the
+// truncated bytes on disk under the raw-stdout name.
+//
+// The findings-array row is the one the whole-answer offset check missed: its
+// braces balance, so extraction finds an object, and the cut is visible only
+// at the object's own last byte (om-y85 review).
+func TestRunDoesNotReaskATruncatedAnswer(t *testing.T) {
+	cases := []struct {
+		mode string
+		cut  string // what the answer is cut in, for the test name
+		want string // the backend's output exactly as Run received it
+	}{
+		{
+			"reask-truncated", "string",
+			`{"verdict":"request_changes","summary":"auth bypass in login","findings":[{"severity":"critical","path":"auth.go","line":42,"title":"bypass","detail":"the session check is skipped when the header is absent`,
+		},
+		{
+			"truncated-object", "object",
+			`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}`,
+		},
+		{
+			"unterminated", "prose",
+			"Here is my verdict:\n" + `{"score":0.9,"verdict":"approve","summary":"unterminated","findings":[]` + "\n",
+		},
+		{
+			"truncated-array-in-findings", "array",
+			`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.cut, func(t *testing.T) {
+			dir := t.TempDir() // the backend's cwd, where the stub records its runs
+			rawDir := t.TempDir()
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "prompt", nil, Options{RawDir: rawDir})
+			})
+			if res != nil {
+				t.Fatalf("verdict = %+v, want none: a truncated answer is not a verdict", res)
+			}
+			if err == nil {
+				t.Fatal("Run error = nil, want the truncated answer's execution error")
+			}
+			for _, want := range []string{"malformed output", rawStdoutFile} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Run error = %v, want it to contain %q", err, want)
+				}
+			}
+			if n := invocationCount(t, dir); n != 1 {
+				t.Errorf("backend ran %d times, want 1: a truncated answer earns no re-ask", n)
+			}
+			if strings.Contains(stderr, "om: re-ask for the verdict:") {
+				t.Errorf("stderr = %q, want no re-ask announced", stderr)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+			if rerr != nil {
+				t.Fatalf("the truncated answer was not saved: %v", rerr)
+			}
+			if string(saved) != tc.want {
+				t.Errorf("saved = %q, want the backend's truncated answer %q", saved, tc.want)
+			}
+			if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+				t.Errorf("re-ask artifact stat err = %v, want nothing written: no re-ask happened", rerr)
+			}
+		})
+	}
+}
+
+// TestRunDoesNotReaskAnAnswerWithNoDocument covers om-y85's second hole: an
+// answer that holds no single document — prose only, or two documents — is
+// not re-asked. The request carries no diff, so an answer to it could only be
+// invented, and the same-words guard refuses any answer that came back;
+// spending the spawn buys nothing. Run returns the no-verdict error after
+// exactly one call and fabricates no verdict from either shape.
+func TestRunDoesNotReaskAnAnswerWithNoDocument(t *testing.T) {
+	cases := []struct {
+		mode string
+		want string // the backend's output exactly as Run received it
+	}{
+		{"malformed", "I reviewed the change and it looks pretty good overall!\n"},
+		{"two-objects", `{"score":0.9,"verdict":"approve","summary":"first","findings":[]}` + "\n\n" +
+			`{"score":0.2,"verdict":"request_changes","summary":"second","findings":[]}` + "\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -764,39 +895,321 @@ func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
 			var res *verdict.Result
 			var err error
 			stderr := captureStderr(t, func() {
-				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "prompt", nil, Options{RawDir: rawDir})
 			})
-			if err != nil {
-				t.Fatalf("Run: %v", err)
+			if res != nil {
+				t.Fatalf("verdict = %+v, want none: the answer holds no document to correct", res)
 			}
-			if res.Verdict != verdict.Approve || res.Summary != "corrected" {
-				t.Errorf("verdict = %q/%q, want the corrected answer's approve/corrected", res.Verdict, res.Summary)
+			if err == nil || !strings.Contains(err.Error(), "malformed output") {
+				t.Fatalf("Run error = %v, want the no-verdict error", err)
 			}
-			if n := invocationCount(t, dir); n != 2 {
-				t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+			if n := invocationCount(t, dir); n != 1 {
+				t.Errorf("backend ran %d times, want 1: an answer with no document earns no re-ask", n)
 			}
-			if got := readRequest(t, dir, 1); got != "the original prompt" {
-				t.Errorf("first request = %q, want the prompt om was given", got)
-			}
-			second := readRequest(t, dir, 2)
-			if !strings.Contains(second, strings.TrimSpace(tc.first)) {
-				t.Errorf("re-ask = %q, want it to show the text om could not read", second)
-			}
-			if !strings.Contains(second, "JSON") || !strings.Contains(second, "verdict") {
-				t.Errorf("re-ask = %q, want it to ask for the corrected verdict JSON", second)
-			}
-			if !strings.Contains(stderr, "re-asked the backend once") {
-				t.Errorf("stderr = %q, want the re-ask announced", stderr)
+			if strings.Contains(stderr, "om: re-ask for the verdict:") {
+				t.Errorf("stderr = %q, want no re-ask announced", stderr)
 			}
 			saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
 			if rerr != nil {
-				t.Fatalf("the answer om could not read was not saved: %v", rerr)
+				t.Fatalf("the answer was not saved: %v", rerr)
 			}
-			if string(saved) != tc.first {
-				t.Errorf("saved = %q, want the first answer %q", saved, tc.first)
+			if string(saved) != tc.want {
+				t.Errorf("saved = %q, want the backend's own output %q", saved, tc.want)
 			}
 			if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
-				t.Errorf("re-ask bytes saved for a corrected answer (stat err = %v), want nothing written", rerr)
+				t.Errorf("re-ask artifact stat err = %v, want nothing written: no re-ask happened", rerr)
+			}
+		})
+	}
+}
+
+// TestRunReaskKeepsOnlyTheFirstAnswersWords is om-y85's second acceptance and
+// its second guard. A first answer whose text is complete and mispunctuated in
+// a way the repair cannot place is re-asked; the corrected answer is taken
+// only when it carries the same words with the punctuation fixed. An answer
+// that adds a score or a finding the first lacked is a different verdict, and
+// the run keeps the first answer's error instead — in the stub's refusal modes
+// the second answer would otherwise be a clean, valid request_changes that om
+// had no basis for accepting.
+//
+// On a refusal the second answer is still left on disk under the re-ask name:
+// it is what the operator needs to see what the backend tried to pass off, and
+// the run's error names only the first answer's bytes.
+func TestRunReaskKeepsOnlyTheFirstAnswersWords(t *testing.T) {
+	cases := []struct {
+		mode    string
+		refused bool
+	}{
+		{"reask-stray-bracket", false},
+		{"reask-adds-score", true},
+		{"reask-adds-finding", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir() // the backend's cwd, where the stub records its runs
+			rawDir := t.TempDir()
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "prompt", nil, Options{RawDir: rawDir})
+			})
+			if n := invocationCount(t, dir); n != 2 {
+				t.Fatalf("backend ran %d times, want 2: the request and its one re-ask", n)
+			}
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				if res.Verdict != verdict.RequestChanges || res.Score != 0.5 {
+					t.Errorf("verdict = %q at %v, want the first answer's request_changes at 0.5", res.Verdict, res.Score)
+				}
+				if !strings.Contains(stderr, "re-asked the backend once") {
+					t.Errorf("stderr = %q, want the re-ask announced", stderr)
+				}
+				if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
+					t.Errorf("re-ask bytes saved for an accepted answer (stat err = %v), want nothing written", rerr)
+				}
+				return
+			}
+			if res != nil {
+				t.Errorf("verdict = %+v, want none: the corrected answer is not the reviewer's", res)
+			}
+			if err == nil || !strings.Contains(err.Error(), "malformed output") || !strings.Contains(err.Error(), rawStdoutFile) {
+				t.Fatalf("Run error = %v, want the first answer's malformed-output error naming its bytes", err)
+			}
+			if !strings.Contains(stderr, "does not carry the first answer's words") {
+				t.Errorf("stderr = %q, want the refusal announced", stderr)
+			}
+			if strings.Contains(stderr, "re-asked the backend once") {
+				t.Errorf("stderr = %q, want no accepted verdict announced", stderr)
+			}
+			saved, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile))
+			if rerr != nil {
+				t.Fatalf("the refused answer was not saved: %v", rerr)
+			}
+			if !strings.Contains(string(saved), `"verdict":"request_changes"`) {
+				t.Errorf("saved re-ask = %q, want the refused corrected answer", saved)
+			}
+		})
+	}
+}
+
+// TestRunReasksAProseWrappedAnswer pins the fix for the review's major
+// finding: a first answer wearing prose around its document is one om can
+// re-ask. The re-ask prompt asks for the bare document, so the corrected
+// answer is the document alone — and om compares it against the document it
+// extracted from the prose, not against the prose as well, which would refuse
+// every such answer and spend the spawn for nothing (om-y85 review).
+//
+// The refusal modes are the same shape as the words guard's: the corrected
+// answer carries one thing the reviewer never wrote — a finding, a severity,
+// a score — and the run reports the first answer's error instead.
+func TestRunReasksAProseWrappedAnswer(t *testing.T) {
+	cases := []struct {
+		mode    string
+		refused string // the refusal to read on stderr, "" when it is accepted
+		wrapped bool   // the corrected answer keeps prose, so om saves it as the extraction artifact
+	}{
+		{"reask-prose", "", false},
+		{"reask-prose-keeps-prose", "", true},
+		{"reask-prose-adds-finding", "does not carry the first answer's words", false},
+		{"reask-prose-changes-severity", "does not carry the first answer's words", false},
+		{"reask-prose-changes-score", "does not carry the first answer's words", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir := t.TempDir() // the backend's cwd, where the stub records its runs
+			rawDir := t.TempDir()
+
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, tc.mode}, dir, "prompt", nil, Options{RawDir: rawDir})
+			})
+			if n := invocationCount(t, dir); n != 2 {
+				t.Fatalf("backend ran %d times, want 2: the request and its one re-ask", n)
+			}
+			second := readRequest(t, dir, 2)
+			if !strings.Contains(second, `"score":0.5`) {
+				t.Errorf("re-ask = %q, want it to carry the document om could not read", second)
+			}
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				if res.Verdict != verdict.RequestChanges || res.Score != 0.5 || len(res.Findings) != 1 {
+					t.Errorf("verdict = %q at %v with %d findings, want the first answer's request_changes at 0.5 with one major", res.Verdict, res.Score, len(res.Findings))
+				}
+				if !strings.Contains(stderr, "re-asked the backend once") {
+					t.Errorf("stderr = %q, want the re-ask announced", stderr)
+				}
+				// An answer om had to unwrap is saved under the re-ask name
+				// like any other extracted answer; a bare one leaves nothing.
+				saved, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile))
+				switch {
+				case !tc.wrapped && !os.IsNotExist(rerr):
+					t.Errorf("re-ask bytes saved for a bare accepted answer (stat err = %v), want nothing written", rerr)
+				case tc.wrapped && (rerr != nil || !strings.Contains(string(saved), "Hope that helps")):
+					t.Errorf("saved re-ask = %q, %v; want the wrapped corrected answer", saved, rerr)
+				}
+				return
+			}
+			if res != nil {
+				t.Errorf("verdict = %+v, want none: the corrected answer is not the reviewer's", res)
+			}
+			if err == nil || !strings.Contains(err.Error(), "malformed output") || !strings.Contains(err.Error(), rawStdoutFile) {
+				t.Fatalf("Run error = %v, want the first answer's malformed-output error naming its bytes", err)
+			}
+			if !strings.Contains(stderr, tc.refused) {
+				t.Errorf("stderr = %q, want the refusal %q", stderr, tc.refused)
+			}
+			if strings.Contains(stderr, "re-asked the backend once") {
+				t.Errorf("stderr = %q, want no accepted verdict announced", stderr)
+			}
+			if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); rerr != nil {
+				t.Errorf("the refused answer was not saved: %v", rerr)
+			}
+		})
+	}
+}
+
+// TestRunRefusesARegroupedCorrectedAnswer pins the structural half of the
+// guard. The corrected answer carries the first answer's words exactly — the
+// closing brace of the first finding moved after the second one's members, so
+// two findings become one — and is a different review for all that (om-y85
+// review). The corrected answer must carry the same number of findings with
+// the same severities, or the run keeps no verdict.
+func TestRunRefusesARegroupedCorrectedAnswer(t *testing.T) {
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-regroups-findings"}, dir, "prompt", nil, Options{RawDir: rawDir})
+	})
+	if n := invocationCount(t, dir); n != 2 {
+		t.Fatalf("backend ran %d times, want 2: the request and its one re-ask", n)
+	}
+	if res != nil {
+		t.Fatalf("verdict = %+v, want none: a regrouped findings array is not the reviewer's", res)
+	}
+	if err == nil || !strings.Contains(err.Error(), "malformed output") {
+		t.Fatalf("Run error = %v, want the first answer's malformed-output error", err)
+	}
+	if !strings.Contains(stderr, "does not carry the first answer's findings") {
+		t.Errorf("stderr = %q, want the regrouped answer refused on its findings", stderr)
+	}
+	if strings.Contains(stderr, "re-asked the backend once") {
+		t.Errorf("stderr = %q, want no accepted verdict announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile))
+	if rerr != nil {
+		t.Fatalf("the refused answer was not saved: %v", rerr)
+	}
+	if !strings.Contains(string(saved), `"findings":[{"severity":"major"`) {
+		t.Errorf("saved re-ask = %q, want the refused corrected answer", saved)
+	}
+}
+
+// TestEndedBeforeClosing pins what "the answer stopped before its document
+// closed" means. json's offset alone is not it: a stray byte after a complete
+// document reports the same last offset a cut does, and a stray opening
+// bracket early in the answer leaves its tail open however complete the
+// document is. Only a cut — json saying the input ended, or a syntax error on
+// the last byte of text that still has a brace or bracket open, or a string
+// that never closed — is truncation (om-y85 review).
+//
+// Each row is read the way Run reads it: encoding/json is handed the text and
+// whatever error it reports is the one the guard classifies.
+func TestEndedBeforeClosing(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"object cut off", `{"score":0.5`, true},
+		{"findings array closed with the object's brace", `{"score":0.5,"findings":[{"severity":"major"}}`, true},
+		{"string cut off", `{"summary":"two`, true},
+		{"trailing comma at the end", `{"score":0.5,`, true},
+		{"complete", `{"score":0.5}`, false},
+		{"trailing whitespace", "{\"score\":0.5}  \t", false},
+		{"trailing newline", "{\"score\":0.5}\n", false},
+		{"stray byte after the document", `{"score":0.5}x`, false},
+		{"stray closing brace after the document", `{"score":0.5}}`, false},
+		{"stray closing bracket after the document", `{"score":0.5}]`, false},
+		{"stray opening bracket before the document", `{[ "score":0.5}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var v any
+			err := json.Unmarshal([]byte(tc.text), &v)
+			if got := endedBeforeClosing(err, tc.text); got != tc.want {
+				t.Errorf("endedBeforeClosing(%q) with %v = %v, want %v", tc.text, err, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestSameWords pins the guard that decides a corrected answer is the first
+// answer's document. Only punctuation and whitespace may differ: any word of
+// its own — an added finding, a changed score, a severity swapped — is a
+// different verdict, and the re-ask is refused (om-y85). The comparison is
+// the text with punctuation removed, in order, so a reordered answer is
+// refused too: the guard errs toward reporting the reviewer's own error.
+func TestSameWords(t *testing.T) {
+	cases := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{"identical", `{"score":0.5,"verdict":"request_changes"}`, `{"score":0.5,"verdict":"request_changes"}`, true},
+		{"whitespace and punctuation", `{"a":1,"b":2}`, "{ \"a\" : 1 ,\n \"b\" : 2 }", true},
+		{"members reordered", `{"a":1,"b":2}`, `{"b":2,"a":1}`, false},
+		{"punctuation outside a document", `{"summary":"one,two"}`, `summary:one,two`, true},
+		{"unicode words with different spacing", "été approuvé", "  été\tapprouvé ", true},
+		{"empty answers", "", "", true},
+		{"no words at all", `,{}[]:"`, ``, true},
+		{"extra word", `{"a":1}`, `{"a":1,"b":2}`, false},
+		{"missing word", `{"a":1,"b":2}`, `{"a":1}`, false},
+		{"changed score", `"score":0.5`, `"score":0.9`, false},
+		{"changed severity", `"severity":"major"`, `"severity":"minor"`, false},
+		{"changed case", "Approve", "approve", false},
+		{"changed unicode word", "été", "hiver", false},
+		{"repeated word", "a a", "a", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sameWords(tc.a, tc.b); got != tc.want {
+				t.Errorf("sameWords(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+			}
+			if got := sameWords(tc.b, tc.a); got != tc.want {
+				t.Errorf("sameWords(%q, %q) = %v, want %v (the comparison must be symmetric)", tc.b, tc.a, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestStripWords pins what "the words" are: whitespace, quotes, braces,
+// brackets, commas and colons go, and everything else — digits, other
+// punctuation, and every letter — stays. A score that changes or a severity
+// that is swapped therefore reads as a different answer (om-y85).
+func TestStripWords(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"bare document", `{"a": [1,2]}`, "a12"},
+		{"whitespace", " a \t b\r\n", "ab"},
+		{"json punctuation only", `,{}[]:"`, ""},
+		{"other punctuation kept", "a-b.c_d!e", "a-b.c_d!e"},
+		{"digits and their point kept", `"score":0.5`, "score0.5"},
+		{"unicode letters kept", "café", "café"},
+		{"string content kept, its whitespace too", `"summary":"one two"`, "summaryonetwo"},
+		{"empty", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stripWords(tc.in); got != tc.want {
+				t.Errorf("stripWords(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}
@@ -809,7 +1222,8 @@ func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
 // both answers on disk under names of their own so an operator can read what
 // the second one said.
 func TestRunReaskThatAlsoFailsReturnsTheFirstError(t *testing.T) {
-	const unreadable = "I reviewed the change and it looks pretty good overall!\n"
+	const unreadable = `{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}` + "\n"
+	const prose = "I reviewed the change and it looks pretty good overall!\n"
 	dir := t.TempDir()
 	rawDir := t.TempDir()
 
@@ -830,13 +1244,13 @@ func TestRunReaskThatAlsoFailsReturnsTheFirstError(t *testing.T) {
 	if n := invocationCount(t, dir); n != 2 {
 		t.Errorf("backend ran %d times, want 2: one re-ask, never a loop", n)
 	}
-	for _, file := range []string{rawStdoutFile, rawReaskFile} {
+	for file, want := range map[string]string{rawStdoutFile: unreadable, rawReaskFile: prose} {
 		saved, rerr := os.ReadFile(filepath.Join(rawDir, file))
 		if rerr != nil {
 			t.Fatalf("%s not persisted: %v", file, rerr)
 		}
-		if string(saved) != unreadable {
-			t.Errorf("%s = %q, want the answer that yielded no verdict", file, saved)
+		if string(saved) != want {
+			t.Errorf("%s = %q, want the answer that yielded no verdict %q", file, saved, want)
 		}
 	}
 	if !strings.Contains(stderr, "the corrected answer yielded no verdict either") {
@@ -846,10 +1260,12 @@ func TestRunReaskThatAlsoFailsReturnsTheFirstError(t *testing.T) {
 
 // TestRunReaskSpawnFailureReturnsTheFirstError covers the re-ask's third
 // outcome, and the one nothing else can reach: the second spawn never
-// happens. The stub answers with prose and then deletes itself, so om's
-// re-ask fails at exec. That is not a second answer that was read and
-// rejected — nothing was asked — and it earns no retry either: the run ends
-// with the first answer's error after exactly one attempt at the re-ask.
+// happens. The stub answers with one complete-looking object the repair
+// cannot fix — the shape that earns a re-ask (om-y85) — and then deletes
+// itself, so om's re-ask fails at exec. That is not a second answer that was
+// read and rejected — nothing was asked — and it earns no retry either: the
+// run ends with the first answer's error after exactly one attempt at the
+// re-ask.
 //
 // Telling the two apart is the point of the test, because they look alike
 // from outside: both leave the reviewer with no verdict and the same first
@@ -858,7 +1274,7 @@ func TestRunReaskThatAlsoFailsReturnsTheFirstError(t *testing.T) {
 // and answered badly says the corrected answer yielded no verdict either and
 // leaves both answers behind.
 func TestRunReaskSpawnFailureReturnsTheFirstError(t *testing.T) {
-	const unreadable = "I reviewed the change and it looks pretty good overall!\n"
+	const unreadable = `{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}` + "\n"
 	dir := t.TempDir() // the backend's cwd, where the stub records its runs
 	rawDir := t.TempDir()
 	stubCopy := deletingStub(t)
@@ -1256,24 +1672,29 @@ func TestRunUnknownPriorRef(t *testing.T) {
 // have to be inventing a verdict to change any of them.
 //
 // reask says whether the one re-ask (om-90a) is spent on that shape. It is
-// spent on an answer om could not read as JSON at all; a document that
-// parsed and broke the schema is a content failure, and a second request
-// telling the backend its JSON was malformed would be untrue, so the run
-// reports it as it always did.
+// spent only on an answer that holds exactly one complete document written
+// with the punctuation wrong — unquoted-value here; a document that parsed
+// and broke the schema is a content failure, and a second request telling the
+// backend its JSON was malformed would be untrue, so the run reports it as it
+// always did. An answer with no single document for om to correct (prose
+// only, more than one, a stray brace) and an answer that stopped before its
+// document closed are not re-asked either: the text is all there is, and
+// nothing in it is a document the re-ask could hand back (om-y85).
 func TestRunBadOutput(t *testing.T) {
 	cases := []struct {
 		mode  string
 		want  string
 		reask bool
 	}{
-		{"malformed", "malformed output", true},
-		{"two-objects", "malformed output", true},
-		{"bracketed-second", "malformed output", true},
-		{"unterminated", "malformed output", true},
-		{"stray-close", "malformed output", true},
+		{"malformed", "malformed output", false},
+		{"two-objects", "malformed output", false},
+		{"bracketed-second", "malformed output", false},
+		{"unterminated", "malformed output", false},
+		{"stray-close", "malformed output", false},
+		{"unquoted-value", "malformed output", true},
 		{"missing-score", "score is required", false},
 		{"bad-enum", `verdict "maybe"`, false},
-		{"empty", "malformed output", true},
+		{"empty", "malformed output", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.mode, func(t *testing.T) {
