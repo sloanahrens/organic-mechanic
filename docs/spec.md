@@ -116,7 +116,10 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   an unverified claim. After the verdict om checks the claim itself: for a `major`
   finding whose title or detail says symbols are undeclared, om searches the review
   tree (`git grep -w`, untracked files included) and lowers the finding to `info` only
-  when every symbol it names is DECLARED in a file outside the changed set, appending
+  when every symbol it names is DECLARED in a file outside the changed set and in a
+  place the name it writes could resolve: the finding's own language and directory,
+  with a Go declaration in a `_test.go` file counted only when the finding is in one,
+  and no declaration lowering a finding that names no file (om-zz7k) — appending
   `(om: <symbol> at <path>:<line> — declared outside this change)` to the detail. A
   declaration is a per-language pattern — a Go `func`/method/`type`/`const`/`var`
   declaration line, a name defined in a `const`/`var` group, a shell function

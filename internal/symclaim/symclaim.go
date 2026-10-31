@@ -11,7 +11,12 @@
 // The claim is checked mechanically rather than argued with the reviewer: the
 // symbols it names are searched for in the review tree, and a finding is
 // lowered to info only when the tree DECLARES every symbol it calls
-// undeclared, in a file the change does not touch. A mention is not a
+// undeclared, in a file the change does not touch and in which the name the
+// claim writes could resolve. That second part is what keeps a real defect
+// from being withdrawn: an unqualified name can only be satisfied inside its
+// own package or script, so a declaration in another directory, or written in
+// another language, says nothing about the file the finding names (om-zz7k).
+// A mention is not a
 // declaration — a call site, a comment or a string that names the symbol is
 // what a reviewer can see without the declaration being anywhere — so the
 // line is matched against a per-language declaration pattern before it
@@ -312,11 +317,15 @@ func containsSymbol(syms []string, tok string) bool {
 // read a plain lowercase name as a symbol.
 //
 // A finding is lowered only when every symbol it names is DECLARED outside
-// the changed files; a symbol the tree does not declare keeps the finding at
-// the severity the reviewer gave it, because that claim is the defect the
-// finding says it is. A lookup that fails lowers nothing and is returned as
-// an error for the caller to report — an unread tree is not an absent symbol,
-// and it is not a declaration either.
+// the changed files and in a place the name it writes could resolve — the
+// finding's own language and directory, with a Go declaration in a _test.go
+// file counted only when the finding is in one (om-zz7k). A symbol the tree does not
+// declare keeps the finding at the severity the reviewer gave it, because that
+// claim is the defect the finding says it is, and so does a finding that names
+// no file: with no place the name could resolve there is nothing to check. A
+// lookup that fails lowers nothing and is returned as an error for the caller
+// to report — an unread tree is not an absent symbol, and it is not a
+// declaration either.
 func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) ([]Outcome, error) {
 	changedFiles := make(map[string]bool, len(changed))
 	for _, f := range changed {
@@ -335,7 +344,7 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 		if len(symbols) == 0 {
 			continue
 		}
-		found, ok, err := declaredOutside(symbols, changedFiles, tree)
+		found, ok, err := declaredOutside(symbols, f.Path, changedFiles, tree)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -352,8 +361,9 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 }
 
 // declaredOutside finds, for each symbol, a declaration of it in a file the
-// change does not touch. It reports ok only when every symbol has one.
-func declaredOutside(symbols []string, changed map[string]bool, tree Tree) ([]string, bool, error) {
+// change does not touch and that a finding in findingPath could be about. It
+// reports ok only when every symbol has one.
+func declaredOutside(symbols []string, findingPath string, changed map[string]bool, tree Tree) ([]string, bool, error) {
 	var found []string
 	for _, sym := range symbols {
 		occurrences, err := tree.Occurrences(sym)
@@ -365,7 +375,7 @@ func declaredOutside(symbols []string, changed map[string]bool, tree Tree) ([]st
 			if changed[occ.Path] {
 				continue
 			}
-			ok, err := declares(occ, sym, tree.Read)
+			ok, err := declares(occ, sym, findingPath, tree.Read)
 			if err != nil {
 				return nil, false, fmt.Errorf("undeclared-symbol check for %q: %w", sym, err)
 			}
@@ -382,21 +392,46 @@ func declaredOutside(symbols []string, changed map[string]bool, tree Tree) ([]st
 	return found, true, nil
 }
 
-// declares reports whether occ is a declaration of symbol rather than a
-// mention of it. Only languages with a pattern om can read are judged;
-// everything else — a document, a data file, a language not listed — is not a
-// declaration, so a claim about it keeps its severity (fail closed).
+// declares reports whether occ is a declaration of symbol that the finding at
+// findingPath could be about, rather than a mention of it. The finding names
+// an unqualified symbol, so only a declaration where that name could resolve
+// counts: in the same language, in the same directory, and for Go not in a
+// _test.go file unless the finding is in one (om-zz7k). A finding that names
+// no file, or one written in a language om has no declaration pattern for,
+// gives the name no place to resolve, so nothing is a declaration for it.
 //
 // read supplies the file's text, which a name in a const or var group needs:
 // the line alone cannot tell a definition from an assignment.
-func declares(occ Occurrence, symbol string, read func(string) (string, error)) (bool, error) {
-	switch strings.ToLower(path.Ext(occ.Path)) {
-	case ".go":
+func declares(occ Occurrence, symbol, findingPath string, read func(string) (string, error)) (bool, error) {
+	lang := language(occ.Path)
+	if findingPath == "" || lang != language(findingPath) ||
+		path.Dir(occ.Path) != path.Dir(findingPath) {
+		return false, nil
+	}
+	switch lang {
+	case "go":
+		if strings.HasSuffix(occ.Path, "_test.go") && !strings.HasSuffix(findingPath, "_test.go") {
+			return false, nil
+		}
 		return goDeclares(occ, symbol, read)
-	case ".sh", ".bash":
+	case "sh":
 		return shDeclares(occ.Text, symbol), nil
 	}
 	return false, nil
+}
+
+// language is the declaration syntax a file is written in, as the family two
+// files must share to be about the same unqualified name: om reads Go and
+// shell, and a file in neither is no package or script a name of one could
+// resolve in.
+func language(p string) string {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".go":
+		return "go"
+	case ".sh", ".bash":
+		return "sh"
+	}
+	return ""
 }
 
 // goDeclares reports whether a Go line declares symbol: a function or method

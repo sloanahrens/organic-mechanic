@@ -1133,11 +1133,13 @@ func TestReviewRootsReviewerToolsInTargetRepo(t *testing.T) {
 func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 	// stagedRepo builds the stacked-bead shape: a declaration that landed on
 	// main before the feature branch, so the diff never mentions it and the
-	// checkout om reviews in has it. stubMode picks the reviewer's verdict.
+	// checkout om reviews in has it. The declaration sits in the finding's own
+	// directory, which is the only place the unqualified name could resolve
+	// (om-zz7k). stubMode picks the reviewer's verdict.
 	stagedRepo := func(t *testing.T, stubMode string) string {
 		t.Helper()
 		dir := initRepo(t, stubMode, nil)
-		writeFile(t, dir, "internal/util/decl.go", "package util\n\ntype failingWriter struct{}\n")
+		writeFile(t, dir, "decl.go", "package greet\n\ntype failingWriter struct{}\n")
 		git(t, dir, "add", ".")
 		git(t, dir, "commit", "-m", "declare failingWriter")
 
@@ -1158,7 +1160,7 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 			t.Fatalf("findings = %d, want 1", len(v.Findings))
 		}
 		if got := v.Findings[0].Severity; got != verdict.SeverityInfo {
-			t.Errorf("severity = %q, want info — the symbol is declared at internal/util/decl.go:3", got)
+			t.Errorf("severity = %q, want info — the symbol is declared at decl.go:3", got)
 		}
 		// The reviewer scored 0.55 with the false major counted. With the
 		// major withdrawn, om gives back what that finding took, and the
@@ -1171,7 +1173,7 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 			t.Errorf("verdict = %q exit = %d, want approve and exit 0\nstderr:\n%s", v.Verdict, res.exit, res.stderr)
 		}
 		if !strings.Contains(v.Findings[0].Detail, "declared outside this change") ||
-			!strings.Contains(v.Findings[0].Detail, "internal/util/decl.go:3") {
+			!strings.Contains(v.Findings[0].Detail, "decl.go:3") {
 			t.Errorf("detail = %q, want the note naming where the declaration is", v.Findings[0].Detail)
 		}
 		if !strings.Contains(v.Findings[0].Detail, "the test uses failingWriter") {
@@ -1203,6 +1205,44 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 		}
 		if strings.Contains(v.Findings[0].Detail, "om:") {
 			t.Errorf("detail = %q, want it untouched", v.Findings[0].Detail)
+		}
+		if strings.Contains(res.stderr, "lowered to info") {
+			t.Errorf("stderr = %q, want no lowering", res.stderr)
+		}
+	})
+
+	t.Run("a declaration in another package does not lower the claim", func(t *testing.T) {
+		// The om-zz7k repro: the claim is about the root package, and the
+		// only declaration of the name is in a/. An unqualified name can only
+		// be satisfied inside its own package, so a/a.go says nothing about
+		// client_test.go: the major stands and the reviewer's 0.55 with it.
+		dir := initRepo(t, "undeclared", nil)
+		writeFile(t, dir, "a/a.go", "package a\n\ntype failingWriter struct{}\n")
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-m", "declare failingWriter in another package")
+
+		git(t, dir, "checkout", "feature")
+		writeFile(t, dir, "client_test.go", "package greet\n\nfunc TestGreet(t *testing.T) {\n\tfailingWriter{}\n}\n")
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-m", "use failingWriter")
+		git(t, dir, "checkout", "main")
+
+		res := runOM(t, dir, "", "review", "-C", dir, "--branch", "feature")
+		if res.exit != 1 {
+			t.Fatalf("exit = %d, want 1 — the finding's own package declares nothing\nstderr:\n%s", res.exit, res.stderr)
+		}
+		v := parseVerdict(t, res.stdout)
+		if len(v.Findings) != 1 {
+			t.Fatalf("findings = %d, want 1", len(v.Findings))
+		}
+		if got := v.Findings[0].Severity; got != verdict.SeverityMajor {
+			t.Errorf("severity = %q, want major — a/a.go is another package", got)
+		}
+		if v.Score != 0.55 {
+			t.Errorf("score = %v, want the reviewer's 0.55 — nothing was withdrawn", v.Score)
+		}
+		if v.Verdict != verdict.RequestChanges {
+			t.Errorf("verdict = %q, want request_changes", v.Verdict)
 		}
 		if strings.Contains(res.stderr, "lowered to info") {
 			t.Errorf("stderr = %q, want no lowering", res.stderr)

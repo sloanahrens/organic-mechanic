@@ -117,7 +117,9 @@ landing at any score. The prompt names the checkout the reviewer is rooted in an
 for the evidence a claim about the tree needs. om also checks the claim after the
 verdict: for a `major` finding that says symbols are undeclared, om searches the review
 tree (`git grep -w`, untracked files included) and lowers the finding to `info` only
-when every symbol it names is **declared** in a file the change does not touch — a Go
+when every symbol it names is **declared** in a file the change does not touch and where
+the name could actually resolve — the finding's own language and directory, with a Go
+`_test.go` declaration counting only for a finding in a test file — as a Go
 `func`/`type`/`const`/`var` line (or a name in a `const`/`var` group), or a shell
 function definition. A mention is not a declaration: a call site, a comment or a string
 that names the symbol leaves the finding as the reviewer wrote it. The lowered detail
