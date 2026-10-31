@@ -99,9 +99,11 @@ func TestSymbols(t *testing.T) {
 }
 
 // fakeTree is the checkout a test writes down: the lines each symbol is
-// mentioned on, and the files those lines are in. A readError makes Read fail
-// for one path, the way a file that vanished between the search and the read
-// does.
+// mentioned on, and the files those lines are in. A Go file a test does not
+// spell out is in package p, the one package every such file shares, so a row
+// about build constraints is not also a row about packages. A readError makes
+// Read fail for one path, the way a file that vanished between the search and
+// the read does.
 type fakeTree struct {
 	occurrences map[string][]Occurrence
 	files       map[string]string
@@ -120,7 +122,10 @@ func (f fakeTree) Read(path string) (string, error) {
 	if path == f.readError {
 		return "", errors.New("no such file")
 	}
-	return f.files[path], nil
+	if src, ok := f.files[path]; ok || !strings.HasSuffix(path, ".go") {
+		return src, nil
+	}
+	return "package p\n", nil
 }
 
 // TestDeclares pins what counts as a declaration: the finding says the symbol
@@ -182,6 +187,27 @@ func use() {
 		{name: "a Go declaration for a finding in a document", path: "a/a.go", finding: "a/README.md", line: 1, text: "type Options struct {", symbol: "Options", want: false},
 		{name: "a document that names the symbol", path: "README.md", finding: "a.go", line: 1, text: "`failingWriter` is used by the test", symbol: "failingWriter", want: false},
 		{name: "a language om cannot read", path: "main.rs", finding: "a.go", line: 1, text: "fn failingWriter() {}", symbol: "failingWriter", want: false},
+		{name: "a windows-only declaration for a linux finding", path: "b/c_windows.go", finding: "b/b_linux.go", line: 1, text: "type Options struct {", symbol: "Options", want: false},
+		{name: "a linux declaration for a linux finding", path: "b/c_linux.go", finding: "b/b_linux.go", line: 1, text: "type Options struct {", symbol: "Options", want: true},
+		{name: "an untagged declaration for a linux finding", path: "b/c.go", finding: "b/b_linux.go", line: 1, text: "type Options struct {", symbol: "Options", want: true},
+		{name: "a unix declaration for a linux finding", path: "b/c.go", finding: "b/b_linux.go", line: 1, text: "type Options struct {", symbol: "Options", files: map[string]string{"b/c.go": "//go:build unix\n\npackage p\n"}, want: true},
+		{name: "a unix declaration for a windows finding", path: "b/c.go", finding: "b/b_windows.go", line: 1, text: "type Options struct {", symbol: "Options", files: map[string]string{"b/c.go": "//go:build unix\n\npackage p\n"}, want: false},
+		{name: "a declaration whose build constraint excludes the finding's", path: "b/c.go", finding: "b/b.go", line: 1, text: "type Options struct {", symbol: "Options",
+			files: map[string]string{"b/c.go": "//go:build !linux\n\npackage p\n", "b/b.go": "//go:build linux\n\npackage p\n"}, want: false},
+		{name: "a declaration whose build constraint the finding's allows", path: "b/c.go", finding: "b/b.go", line: 1, text: "type Options struct {", symbol: "Options",
+			files: map[string]string{"b/c.go": "//go:build !windows\n\npackage p\n", "b/b.go": "//go:build linux\n\npackage p\n"}, want: true},
+		{name: "a declaration that no build can hold with the finding's", path: "b/c.go", finding: "b/b.go", line: 1, text: "type Options struct {", symbol: "Options",
+			files: map[string]string{"b/c.go": "//go:build linux && windows\n\npackage p\n"}, want: false},
+		{name: "a declaration in an ignored file", path: "b/gen.go", finding: "b/b.go", line: 1, text: "type Options struct {", symbol: "Options",
+			files: map[string]string{"b/gen.go": "//go:build ignore\n\npackage p\n"}, want: false},
+		{name: "a declaration in a package b for a finding in external package b_test", path: "b/b.go", finding: "b/b_test.go", line: 1, text: "type Options struct {", symbol: "Options",
+			files: map[string]string{"b/b.go": "package b\n\ntype Options struct {}\n", "b/b_test.go": "package b_test\n"}, want: false},
+		{name: "a declaration in external package b_test for a finding in package b", path: "b/x_test.go", finding: "b/b.go", line: 1, text: "type Options struct {", symbol: "Options",
+			files: map[string]string{"b/x_test.go": "package b_test\n", "b/b.go": "package b\n"}, want: false},
+		{name: "a declaration in package b for an internal test file in package b", path: "b/b.go", finding: "b/b_test.go", line: 1, text: "type Options struct {", symbol: "Options",
+			files: map[string]string{"b/b.go": "package b\n\ntype Options struct {}\n", "b/b_test.go": "package b\n"}, want: true},
+		{name: "a declaration in external package b_test for a finding in external package b_test", path: "b/x_test.go", finding: "b/y_test.go", line: 1, text: "type Options struct {", symbol: "Options",
+			files: map[string]string{"b/x_test.go": "package b_test\n", "b/y_test.go": "package b_test\n"}, want: true},
 	}
 
 	for _, c := range cases {
@@ -213,6 +239,7 @@ func TestResolve(t *testing.T) {
 		name       string
 		findings   []verdict.Finding
 		changed    []string
+		diff       string // the change's text; the shared diff when empty
 		tree       fakeTree
 		wantSev    []verdict.Severity
 		wantDetail string // substring required on the finding lowered
@@ -335,6 +362,93 @@ func TestResolve(t *testing.T) {
 			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
+			// The om-z5x5 repro: the linux gate never compiles c_windows.go, so
+			// its declaration is no evidence about b_linux.go, and the major
+			// stays.
+			name: "a declaration only a windows build compiles keeps the major for a linux finding",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b_linux.go",
+				Title:    "Options is used but never declared",
+				Detail:   "b/b_linux.go uses Options without declaring it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"Options": {{Path: "b/c_windows.go", Line: 3, Text: "type Options struct{}"}},
+			}},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+		},
+		{
+			name: "a declaration in a file every build compiles lowers a linux finding",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b_linux.go",
+				Title:    "Options is used but never declared",
+				Detail:   "b/b_linux.go uses Options without declaring it",
+			}},
+			tree: fakeTree{occurrences: map[string][]Occurrence{
+				"Options": {{Path: "b/c.go", Line: 3, Text: "type Options struct{}"}},
+			}},
+			wantSev:    []verdict.Severity{verdict.SeverityInfo},
+			wantDetail: "Options at b/c.go:3 — declared outside this change",
+		},
+		{
+			// A constraint om cannot read is not a constraint it may treat as
+			// satisfied: the error keeps the major and is reported.
+			name: "a declaration whose build constraint does not parse keeps the major",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b.go",
+				Title:    "Options is used but never declared",
+				Detail:   "b/b.go uses Options without declaring it",
+			}},
+			tree: fakeTree{
+				occurrences: map[string][]Occurrence{
+					"Options": {{Path: "b/c.go", Line: 3, Text: "type Options struct{}"}},
+				},
+				files: map[string]string{"b/c.go": "//go:build linux &&\n\npackage p\n"},
+			},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+			wantErr: true,
+		},
+		{
+			// The finding's file is one the change adds, so the review tree
+			// does not have it: its //go:build line is read from the diff.
+			// Read from the tree instead, this file has no constraint and the
+			// linux declaration would lower the finding.
+			name: "a windows-only file the change adds is not lowered by a linux declaration",
+			diff: "--- /dev/null\n+++ b/b/b.go\n+//go:build windows\n+\n+package p\n+\n+func use() { Options{} }\n",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b.go",
+				Title:    "Options is used but never declared",
+				Detail:   "b/b.go uses Options without declaring it",
+			}},
+			tree: fakeTree{
+				occurrences: map[string][]Occurrence{
+					"Options": {{Path: "b/c.go", Line: 3, Text: "type Options struct{}"}},
+				},
+				files: map[string]string{"b/c.go": "//go:build linux\n\npackage p\n\ntype Options struct{}\n"},
+			},
+			wantSev: []verdict.Severity{verdict.SeverityMajor},
+		},
+		{
+			name: "an untagged file the change adds is lowered by a declaration in its package",
+			diff: "--- /dev/null\n+++ b/b/b.go\n+package p\n+\n+func use() { Options{} }\n",
+			findings: []verdict.Finding{{
+				Severity: verdict.SeverityMajor,
+				Path:     "b/b.go",
+				Title:    "Options is used but never declared",
+				Detail:   "b/b.go uses Options without declaring it",
+			}},
+			tree: fakeTree{
+				occurrences: map[string][]Occurrence{
+					"Options": {{Path: "b/c.go", Line: 3, Text: "type Options struct{}"}},
+				},
+			},
+			wantSev:    []verdict.Severity{verdict.SeverityInfo},
+			wantDetail: "Options at b/c.go:3 — declared outside this change",
+		},
+		{
 			name: "a finding with no path lowers nothing",
 			findings: []verdict.Finding{{
 				Severity: verdict.SeverityMajor,
@@ -436,7 +550,11 @@ func TestResolve(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			original := c.findings[0].Detail
 			res := &verdict.Result{Findings: c.findings}
-			outcomes, err := Resolve(res, c.changed, diff, c.tree)
+			text := diff
+			if c.diff != "" {
+				text = c.diff
+			}
+			outcomes, err := Resolve(res, c.changed, text, c.tree)
 			if (err != nil) != c.wantErr {
 				t.Fatalf("Resolve error = %v, want error %v", err, c.wantErr)
 			}

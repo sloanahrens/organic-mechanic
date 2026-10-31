@@ -319,7 +319,8 @@ func containsSymbol(syms []string, tok string) bool {
 // A finding is lowered only when every symbol it names is DECLARED outside
 // the changed files and in a place the name it writes could resolve — the
 // finding's own language and directory, with a Go declaration in a _test.go
-// file counted only when the finding is in one (om-zz7k). A symbol the tree does not
+// file counted only when the finding is in one (om-zz7k), and only from a
+// package and a build the finding's file is compiled in (om-z5x5). A symbol the tree does not
 // declare keeps the finding at the severity the reviewer gave it, because that
 // claim is the defect the finding says it is, and so does a finding that names
 // no file: with no place the name could resolve there is nothing to check. A
@@ -330,6 +331,13 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 	changedFiles := make(map[string]bool, len(changed))
 	for _, f := range changed {
 		changedFiles[f] = true
+	}
+	added := addedFiles(diffText)
+	read := func(p string) (string, error) {
+		if src, ok := added[p]; ok {
+			return src, nil
+		}
+		return tree.Read(p)
 	}
 	var (
 		outcomes []Outcome
@@ -344,7 +352,7 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 		if len(symbols) == 0 {
 			continue
 		}
-		found, ok, err := declaredOutside(symbols, f.Path, changedFiles, tree)
+		found, ok, err := declaredOutside(symbols, f.Path, changedFiles, tree, read)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -360,10 +368,43 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 	return outcomes, errors.Join(errs...)
 }
 
+// addedFiles returns the text of every file the diff adds, as the "+" lines
+// of its section. A file the change adds is not in the review tree, but the
+// finding about it still has a package and a build, which only its own text
+// shows.
+func addedFiles(diffText string) map[string]string {
+	bodies := make(map[string]*strings.Builder)
+	cur, oldNull := "", false
+	for _, line := range strings.Split(diffText, "\n") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			cur, oldNull = "", false
+		case strings.HasPrefix(line, "--- "):
+			oldNull = line == "--- /dev/null"
+		case strings.HasPrefix(line, "+++ "):
+			cur = ""
+			if oldNull && line != "+++ /dev/null" {
+				cur = strings.TrimPrefix(line[len("+++ "):], "b/")
+				bodies[cur] = &strings.Builder{}
+			}
+		case cur != "" && strings.HasPrefix(line, "+"):
+			bodies[cur].WriteString(line[1:])
+			bodies[cur].WriteString("\n")
+		}
+	}
+	added := make(map[string]string, len(bodies))
+	for p, b := range bodies {
+		added[p] = b.String()
+	}
+	return added
+}
+
 // declaredOutside finds, for each symbol, a declaration of it in a file the
 // change does not touch and that a finding in findingPath could be about. It
-// reports ok only when every symbol has one.
-func declaredOutside(symbols []string, findingPath string, changed map[string]bool, tree Tree) ([]string, bool, error) {
+// reports ok only when every symbol has one. read is the text of a file the
+// finding's checks need: the review tree's, or the diff's for a file the
+// change adds.
+func declaredOutside(symbols []string, findingPath string, changed map[string]bool, tree Tree, read func(string) (string, error)) ([]string, bool, error) {
 	var found []string
 	for _, sym := range symbols {
 		occurrences, err := tree.Occurrences(sym)
@@ -375,7 +416,7 @@ func declaredOutside(symbols []string, findingPath string, changed map[string]bo
 			if changed[occ.Path] {
 				continue
 			}
-			ok, err := declares(occ, sym, findingPath, tree.Read)
+			ok, err := declares(occ, sym, findingPath, read)
 			if err != nil {
 				return nil, false, fmt.Errorf("undeclared-symbol check for %q: %w", sym, err)
 			}
@@ -396,9 +437,11 @@ func declaredOutside(symbols []string, findingPath string, changed map[string]bo
 // findingPath could be about, rather than a mention of it. The finding names
 // an unqualified symbol, so only a declaration where that name could resolve
 // counts: in the same language, in the same directory, and for Go not in a
-// _test.go file unless the finding is in one (om-zz7k). A finding that names
-// no file, or one written in a language om has no declaration pattern for,
-// gives the name no place to resolve, so nothing is a declaration for it.
+// _test.go file unless the finding is in one (om-zz7k). A Go declaration
+// also has to be in the finding's package and in a build the finding's file
+// is compiled in (om-z5x5). A finding that names no file, or one written in a
+// language om has no declaration pattern for, gives the name no place to
+// resolve, so nothing is a declaration for it.
 //
 // read supplies the file's text, which a name in a const or var group needs:
 // the line alone cannot tell a definition from an assignment.
@@ -413,7 +456,11 @@ func declares(occ Occurrence, symbol, findingPath string, read func(string) (str
 		if strings.HasSuffix(occ.Path, "_test.go") && !strings.HasSuffix(findingPath, "_test.go") {
 			return false, nil
 		}
-		return goDeclares(occ, symbol, read)
+		ok, err := goDeclares(occ, symbol, read)
+		if err != nil || !ok {
+			return false, err
+		}
+		return goSameBuild(occ.Path, findingPath, read)
 	case "sh":
 		return shDeclares(occ.Text, symbol), nil
 	}
@@ -512,6 +559,316 @@ func inDeclBlock(src string, line int) bool {
 		}
 	}
 	return false
+}
+
+// packageClause matches a package clause, which every Go file has once.
+var packageClause = regexp.MustCompile(`(?m)^package\s+([A-Za-z_][A-Za-z0-9_]*)`)
+
+// goSameBuild reports whether a Go file that declares a name and the finding's
+// file can be compiled together: in one package, and in one build that holds
+// both files' constraints. An unqualified name resolves only inside one package
+// and one build, so a declaration in a file the finding's build never compiles
+// says nothing about the finding (om-z5x5). A file whose package or constraint
+// cannot be read is an error, not a compatible file, so the finding keeps its
+// severity.
+func goSameBuild(declPath, findingPath string, read func(string) (string, error)) (bool, error) {
+	declSrc, err := read(declPath)
+	if err != nil {
+		return false, err
+	}
+	findSrc, err := read(findingPath)
+	if err != nil {
+		return false, err
+	}
+	declPkg, err := packageName(declPath, declSrc)
+	if err != nil {
+		return false, err
+	}
+	findPkg, err := packageName(findingPath, findSrc)
+	if err != nil {
+		return false, err
+	}
+	if declPkg != findPkg {
+		return false, nil
+	}
+	declCons, err := buildConstraints(declPath, declSrc)
+	if err != nil {
+		return false, err
+	}
+	findCons, err := buildConstraints(findingPath, findSrc)
+	if err != nil {
+		return false, err
+	}
+	return satisfiable(append(declCons, findCons...)), nil
+}
+
+// packageName returns the name in a Go file's package clause.
+func packageName(p, src string) (string, error) {
+	m := packageClause.FindStringSubmatch(src)
+	if m == nil {
+		return "", fmt.Errorf("%s: no package clause", p)
+	}
+	return m[1], nil
+}
+
+// buildConstraints returns what a Go file requires of a build: the GOOS or
+// GOARCH its name names, and the expression of its leading //go:build line.
+// Every one of them has to hold for the file to be compiled.
+func buildConstraints(p, src string) ([]*buildNode, error) {
+	var nodes []*buildNode
+	for _, tag := range fileNameTags(p) {
+		nodes = append(nodes, &buildNode{op: "tag", tag: tag})
+	}
+	expr, ok := buildLine(src)
+	if !ok {
+		return nodes, nil
+	}
+	n, err := parseBuild(expr)
+	if err != nil {
+		return nil, fmt.Errorf("%s: //go:build: %w", p, err)
+	}
+	return append(nodes, n), nil
+}
+
+// fileNameTags returns the GOOS and GOARCH a file's name constrains it to. The
+// name is read the way go/build reads it: the text before the first underscore
+// names nothing, a trailing _test is dropped, and the last one or two parts are
+// GOOS_GOARCH, GOOS or GOARCH.
+func fileNameTags(p string) []string {
+	name, _, _ := strings.Cut(path.Base(p), ".")
+	i := strings.Index(name, "_")
+	if i < 0 {
+		return nil
+	}
+	parts := strings.Split(name[i:], "_")
+	if n := len(parts); parts[n-1] == "test" {
+		parts = parts[:n-1]
+	}
+	n := len(parts)
+	switch {
+	case n >= 2 && isOS[parts[n-2]] && isArch[parts[n-1]]:
+		return []string{parts[n-2], parts[n-1]}
+	case n >= 1 && isOS[parts[n-1]]:
+		return []string{parts[n-1]}
+	case n >= 1 && isArch[parts[n-1]]:
+		return []string{parts[n-1]}
+	}
+	return nil
+}
+
+// buildLine returns the expression of a file's //go:build line, the one line a
+// header may carry before the package clause, and whether there is one.
+func buildLine(src string) (string, bool) {
+	for _, line := range strings.Split(src, "\n") {
+		t := strings.TrimSpace(line)
+		if packageClause.MatchString(t) {
+			break
+		}
+		rest, ok := strings.CutPrefix(t, "//go:build")
+		if ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			return strings.TrimSpace(rest), true
+		}
+	}
+	return "", false
+}
+
+// The GOOS and GOARCH values go/build knows, and the GOOS values "unix" covers.
+var (
+	osNames = []string{
+		"aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js",
+		"linux", "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos",
+	}
+	archNames = []string{
+		"386", "amd64", "amd64p32", "arm", "armbe", "arm64", "arm64be", "loong64", "mips",
+		"mipsle", "mips64", "mips64le", "mips64p32", "mips64p32le", "ppc", "ppc64", "ppc64le",
+		"riscv", "riscv64", "s390", "s390x", "sparc", "sparc64", "wasm",
+	}
+	unixOS = map[string]bool{
+		"aix": true, "android": true, "darwin": true, "dragonfly": true, "freebsd": true,
+		"hurd": true, "illumos": true, "ios": true, "linux": true, "netbsd": true,
+		"openbsd": true, "solaris": true,
+	}
+	isOS   = toSet(osNames)
+	isArch = toSet(archNames)
+)
+
+// toSet returns the members of list as a set.
+func toSet(list []string) map[string]bool {
+	set := make(map[string]bool, len(list))
+	for _, s := range list {
+		set[s] = true
+	}
+	return set
+}
+
+// buildNode is one parsed //go:build expression: a tag, or a "!", "&&" or "||"
+// over its kids.
+type buildNode struct {
+	op   string
+	tag  string
+	kids []*buildNode
+}
+
+// eval reports whether the expression holds in a build whose tags are env.
+func (n *buildNode) eval(env map[string]bool) bool {
+	switch n.op {
+	case "tag":
+		return env[n.tag]
+	case "!":
+		return !n.kids[0].eval(env)
+	case "&&":
+		return n.kids[0].eval(env) && n.kids[1].eval(env)
+	}
+	return n.kids[0].eval(env) || n.kids[1].eval(env)
+}
+
+// tags adds every tag the expression names to set.
+func (n *buildNode) tags(set map[string]bool) {
+	if n.op == "tag" {
+		set[n.tag] = true
+	}
+	for _, k := range n.kids {
+		k.tags(set)
+	}
+}
+
+// buildToken splits a //go:build expression into its operators and tags.
+var buildToken = regexp.MustCompile(`&&|\|\||[()!]|[A-Za-z0-9_.]+`)
+
+// parseBuild parses a //go:build expression. Its grammar is go/build's: "||"
+// binds loosest, then "&&", then "!" and parentheses.
+func parseBuild(expr string) (*buildNode, error) {
+	toks := buildToken.FindAllString(expr, -1)
+	if strings.Join(toks, "") != strings.Join(strings.Fields(expr), "") {
+		return nil, fmt.Errorf("unexpected character in %q", expr)
+	}
+	p := &buildParser{toks: toks}
+	n, err := p.or()
+	if err != nil {
+		return nil, err
+	}
+	if p.pos != len(toks) {
+		return nil, fmt.Errorf("unexpected %q in %q", toks[p.pos], expr)
+	}
+	return n, nil
+}
+
+// buildParser is the recursive-descent state of parseBuild.
+type buildParser struct {
+	toks []string
+	pos  int
+}
+
+// next returns the token at the cursor, or "" at the end.
+func (p *buildParser) next() string {
+	if p.pos >= len(p.toks) {
+		return ""
+	}
+	return p.toks[p.pos]
+}
+
+// or parses "||" chains.
+func (p *buildParser) or() (*buildNode, error) {
+	return p.binary("||", p.and)
+}
+
+// and parses "&&" chains.
+func (p *buildParser) and() (*buildNode, error) {
+	return p.binary("&&", p.not)
+}
+
+// binary parses operand chains joined by op, left to right.
+func (p *buildParser) binary(op string, operand func() (*buildNode, error)) (*buildNode, error) {
+	left, err := operand()
+	if err != nil {
+		return nil, err
+	}
+	for p.next() == op {
+		p.pos++
+		right, err := operand()
+		if err != nil {
+			return nil, err
+		}
+		left = &buildNode{op: op, kids: []*buildNode{left, right}}
+	}
+	return left, nil
+}
+
+// not parses "!" operands, parentheses and tags.
+func (p *buildParser) not() (*buildNode, error) {
+	tok := p.next()
+	switch tok {
+	case "!":
+		p.pos++
+		kid, err := p.not()
+		if err != nil {
+			return nil, err
+		}
+		return &buildNode{op: "!", kids: []*buildNode{kid}}, nil
+	case "(":
+		p.pos++
+		n, err := p.or()
+		if err != nil {
+			return nil, err
+		}
+		if p.next() != ")" {
+			return nil, errors.New("missing )")
+		}
+		p.pos++
+		return n, nil
+	case "", ")", "&&", "||":
+		return nil, fmt.Errorf("expected a tag, found %q", tok)
+	}
+	p.pos++
+	return &buildNode{op: "tag", tag: tok}, nil
+}
+
+// satisfiable reports whether some build holds every expression. A build is
+// one GOOS and one GOARCH, with "unix" following the GOOS; "ignore" is never
+// set, since go build never includes a file that names it; any other tag may
+// or may not be set. Two files whose constraints no build can satisfy together
+// are never compiled together.
+func satisfiable(nodes []*buildNode) bool {
+	tags := make(map[string]bool)
+	for _, n := range nodes {
+		n.tags(tags)
+	}
+	var free []string
+	for tag := range tags {
+		if !isOS[tag] && !isArch[tag] && tag != "unix" && tag != "ignore" {
+			free = append(free, tag)
+		}
+	}
+	for _, goos := range osNames {
+		for _, arch := range archNames {
+			for bits := 0; bits < 1<<len(free); bits++ {
+				env := map[string]bool{"unix": unixOS[goos]}
+				for _, o := range osNames {
+					env[o] = o == goos
+				}
+				for _, a := range archNames {
+					env[a] = a == arch
+				}
+				for i, tag := range free {
+					env[tag] = bits&(1<<i) != 0
+				}
+				if holdsAll(nodes, env) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// holdsAll reports whether every expression holds in the build env.
+func holdsAll(nodes []*buildNode, env map[string]bool) bool {
+	for _, n := range nodes {
+		if !n.eval(env) {
+			return false
+		}
+	}
+	return true
 }
 
 // shDeclares reports whether a shell line defines symbol as a function:
