@@ -10,7 +10,7 @@ backends, GitHub + self-hosted runner CI, rigs-day-one layout. Research basis:
 Agent-produced work merges on mechanical gates alone. Gastown's refinery rebases, runs
 build/lint/tests, and merges; its judgment step scores diffs but is measurement-only and
 never gates. Nothing editorial stands between a polecat's self-review and main. That
-blocks the configuration Sloan actually wants: cheap local-model workers producing volume,
+blocks the configuration the operator actually wants: cheap local-model workers producing volume,
 a stronger model holding the quality line, work iterating until it converges — without a
 human reading every diff.
 
