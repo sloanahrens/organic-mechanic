@@ -1,6 +1,6 @@
 # Decision Memo: om Editorial Gate Policy and Pending Review Decisions
 
-**To:** Sloan (overseer)
+**To:** the operator (overseer)
 **From:** om rig (polecat granite, on assignment from mayor)
 **Date:** 2026-09-09
 **Bead:** om-299

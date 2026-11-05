@@ -251,8 +251,8 @@ func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
 	}{
 		{
 			name:        "wrapper backend keeps -p and gains the confinement",
-			userFile:    `{"backend": ["/Users/sloan/.local/bin/claude-deepseek-pro", "-p"]}`,
-			wantBackend: append([]string{"/Users/sloan/.local/bin/claude-deepseek-pro", "-p"}, confinement...),
+			userFile:    `{"backend": ["/Users/example/.local/bin/claude-deepseek-pro", "-p"]}`,
+			wantBackend: append([]string{"/Users/example/.local/bin/claude-deepseek-pro", "-p"}, confinement...),
 			wantWarn:    true,
 		},
 		{
@@ -384,7 +384,7 @@ func TestHardenBackendClaudeLikeBackends(t *testing.T) {
 // re-checks the result, so applying it twice must not append the flags
 // twice.
 func TestHardenBackendIsIdempotent(t *testing.T) {
-	argv := []string{"/Users/sloan/.local/bin/claude-deepseek-pro", "-p"}
+	argv := []string{"/Users/example/.local/bin/claude-deepseek-pro", "-p"}
 	once := HardenBackend(argv)
 	twice := HardenBackend(once)
 	if !slices.Equal(twice, once) {
