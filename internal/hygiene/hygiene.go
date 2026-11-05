@@ -46,11 +46,29 @@ const handleDigest = "e935640741692c6145bec1cafb0069a99f90baa514bf2e3be6b0ce0c08
 var (
 	// wordPattern matches a word: a maximal run of Unicode letters and digits.
 	// Every other character, underscore and hyphen included, separates words.
-	wordPattern   = regexp.MustCompile(`[\p{L}\p{N}]+`)
-	homePattern   = regexp.MustCompile(`(?i)/(?:users|home)/([A-Za-z0-9._-]+)`)
+	wordPattern = regexp.MustCompile(`[\p{L}\p{N}]+`)
+	homePattern = regexp.MustCompile(`(?i)/(?:users|home)/([A-Za-z0-9._-]+)`)
+	// emailPattern matches local@domain. The final label is at least two
+	// letters and starts with a letter, so a label that is shorter or holds a
+	// non-letter (a@b.c, a@x.1, x@pkg.F) is not an address.
 	emailPattern  = regexp.MustCompile(`([A-Za-z0-9._%+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})`)
 	digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+// reservedDomains are example domains an address may name. They match on whole
+// labels: the domain itself or a subdomain of it. A domain that merely ends in
+// one of these names is not reserved (notexample.com, example.com.evil.io).
+var reservedDomains = []string{"example.com", "example.org", "example.net"}
+
+// reservedLabels are final labels reserved for documentation or the local
+// network. An address whose last label is one of these is not a person's
+// (x.example, a.test).
+var reservedLabels = map[string]bool{
+	"invalid": true, "example": true, "test": true, "localhost": true,
+}
+
+// agentDomain is the town's own domain, used by agent identities.
+const agentDomain = "gastown.local"
 
 // placeholderHomes are account names a fixture may use in a home path. A
 // home path with any other name is a finding.
@@ -135,13 +153,19 @@ func Scan(fsys fs.FS, paths []string, rules []Rule, blocked map[string]bool, all
 // ValidateAllow returns an error naming each entry that is refused. An entry is
 // refused when it has an empty reason, an empty path, an unknown rule, or a
 // path no tracked file has. A text-rule entry is refused when it has no line
-// hash (a file-scoped excuse) or when its hash matches no line (stale). A
-// binary-file entry is refused when its file is not binary. An excuse must be
-// justified and must still be in use.
+// hash (a file-scoped excuse), when its hash matches no line (stale), or when
+// the rule does not fire on any line that matches (the finding it excuses is
+// gone). The blocked-word rule reads the embedded digests. A binary-file entry
+// is refused when its file is not binary. An excuse must be justified and must
+// still be in use.
 func ValidateAllow(allow []Allow, fsys fs.FS, paths []string) error {
+	blocked, err := LoadEmbeddedBlocked()
+	if err != nil {
+		return fmt.Errorf("load blocked digests: %w", err)
+	}
 	var problems []string
 	for _, a := range allow {
-		problem, err := allowProblem(a, fsys, paths)
+		problem, err := allowProblem(a, fsys, paths, blocked)
 		if err != nil {
 			return err
 		}
@@ -155,17 +179,30 @@ func ValidateAllow(allow []Allow, fsys fs.FS, paths []string) error {
 	return nil
 }
 
+// ruleNamed returns the line rule called name, and whether one exists.
+func ruleNamed(name string) (Rule, bool) {
+	for _, r := range DefaultRules() {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return Rule{}, false
+}
+
 // allowProblem returns why an entry is refused, or "" when the entry is sound.
 // It returns an error only when a tracked file cannot be read.
-func allowProblem(a Allow, fsys fs.FS, paths []string) (string, error) {
+func allowProblem(a Allow, fsys fs.FS, paths []string, blocked map[string]bool) (string, error) {
 	switch {
 	case strings.TrimSpace(a.Reason) == "":
 		return "has no reason", nil
 	case a.Path == "":
 		return "has an empty path, which would excuse the rule everywhere", nil
-	case !knownRule(a.Rule):
+	}
+	rule, textRule := ruleNamed(a.Rule)
+	if !textRule && a.Rule != RuleBinaryFile {
 		return "names no known rule", nil
-	case !slices.Contains(paths, a.Path):
+	}
+	if !slices.Contains(paths, a.Path) {
 		return "matches no tracked file", nil
 	}
 	data, err := fs.ReadFile(fsys, a.Path)
@@ -187,10 +224,18 @@ func allowProblem(a Allow, fsys fs.FS, paths []string) (string, error) {
 	if a.LineSHA256 == "" {
 		return "is file-scoped: a text rule needs the SHA-256 of the exact line", nil
 	}
+	matched := false
 	for _, line := range strings.Split(string(data), "\n") {
-		if HashLine(line) == a.LineSHA256 {
+		if HashLine(line) != a.LineSHA256 {
+			continue
+		}
+		matched = true
+		if rule.match(line, blocked) {
 			return "", nil
 		}
+	}
+	if matched {
+		return "excuses a line the rule does not flag", nil
 	}
 	return "matches no tracked line (stale hash)", nil
 }
@@ -280,14 +325,6 @@ func isBinary(data []byte) bool {
 	return bytes.IndexByte(data, 0) >= 0
 }
 
-func knownRule(name string) bool {
-	switch name {
-	case RuleBlockedWord, RuleHomePath, RuleEmail, RuleBinaryFile:
-		return true
-	}
-	return false
-}
-
 func lineExcused(allow []Allow, path, rule, line string) bool {
 	if len(allow) == 0 {
 		return false
@@ -316,7 +353,8 @@ func binaryExcused(allow []Allow, path string) bool {
 // word on that line still matches.
 func matchBlockedWord(line string, blocked map[string]bool) bool {
 	lower := strings.ToLower(line)
-	inURL := strings.Contains(lower, "github.com/") || strings.Contains(lower, "git@github.com:")
+	// The second needle is split so this line does not itself form an address.
+	inURL := strings.Contains(lower, "github.com/") || strings.Contains(lower, "git@"+"github.com:")
 	for _, w := range wordPattern.FindAllString(line, -1) {
 		d := HashWord(w)
 		if !blocked[d] || (inURL && d == handleDigest) {
@@ -339,18 +377,48 @@ func matchHomePath(line string, _ map[string]bool) bool {
 }
 
 // matchEmail reports whether the line holds an email-shaped string that is not
-// a reserved example, test or invalid address. The git@github.com clone URL is
-// not a person's address, so it does not match.
+// one of the exact shapes that are nobody's address: a reserved domain, the
+// town's agent domain, or an ssh remote. An address is a finding when a colon
+// follows it, unless it is the ssh-remote shape.
 func matchEmail(line string, _ map[string]bool) bool {
-	for _, m := range emailPattern.FindAllStringSubmatch(line, -1) {
-		local, domain := strings.ToLower(m[1]), strings.ToLower(m[2])
-		if local == "git" && domain == "github.com" {
-			continue
+	for _, m := range emailPattern.FindAllStringSubmatchIndex(line, -1) {
+		local := strings.ToLower(line[m[2]:m[3]])
+		domain := strings.ToLower(line[m[4]:m[5]])
+		if end := m[1]; end < len(line) && line[end] == ':' {
+			if local == "git" && end+1 < len(line) && isRemotePathChar(line[end+1]) {
+				continue
+			}
+			return true
 		}
-		if strings.HasPrefix(domain, "example.") || strings.HasSuffix(domain, ".test") || strings.HasSuffix(domain, ".invalid") {
+		if reservedDomain(domain) {
 			continue
 		}
 		return true
 	}
 	return false
+}
+
+// reservedDomain reports whether domain is reserved: the agent domain or a
+// subdomain of it, an example domain matched on whole labels, or a domain whose
+// last label is reserved.
+func reservedDomain(domain string) bool {
+	if domain == agentDomain || strings.HasSuffix(domain, "."+agentDomain) {
+		return true
+	}
+	for _, d := range reservedDomains {
+		if domain == d || strings.HasSuffix(domain, "."+d) {
+			return true
+		}
+	}
+	return reservedLabels[domain[strings.LastIndexByte(domain, '.')+1:]]
+}
+
+// remotePathChars are the characters that may start the path of an ssh remote.
+// One of them right after the colon is what tells the remote from prose that
+// names the address before a colon.
+const remotePathChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-~"
+
+// isRemotePathChar reports whether c is a remote path character.
+func isRemotePathChar(c byte) bool {
+	return strings.IndexByte(remotePathChars, c) >= 0
 }
