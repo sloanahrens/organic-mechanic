@@ -28,7 +28,7 @@ func TestNoOperatorNameInTree(t *testing.T) {
 	if len(tracked) == 0 {
 		t.Fatal("git lists no files in the repository: refusing to pass an empty scan")
 	}
-	if err := ValidateAllow(DefaultAllow, tracked); err != nil {
+	if err := ValidateAllow(DefaultAllow, os.DirFS(root), tracked); err != nil {
 		t.Fatalf("allowlist: %v", err)
 	}
 	findings, err := Scan(os.DirFS(root), tracked, DefaultRules(), blocked, DefaultAllow)

@@ -23,9 +23,10 @@ func TestScanReportsFindings(t *testing.T) {
 			"path /Users/" + "jdoe/bin",
 			"contact dev@" + "mail.net",
 		}, "\n") + "\n")},
+		"bin/tool": {Data: []byte("\x7fELF\x00" + plantedName())},
 	}
 
-	findings, err := Scan(fsys, []string{"notes/a.txt"}, DefaultRules(), blocked, nil)
+	findings, err := Scan(fsys, []string{"notes/a.txt", "bin/tool"}, DefaultRules(), blocked, nil)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
@@ -33,10 +34,39 @@ func TestScanReportsFindings(t *testing.T) {
 		{Path: "notes/a.txt", Line: 1, Rule: RuleBlockedWord},
 		{Path: "notes/a.txt", Line: 2, Rule: RuleHomePath},
 		{Path: "notes/a.txt", Line: 3, Rule: RuleEmail},
+		{Path: "bin/tool", Line: 0, Rule: RuleBinaryFile},
 	}
 	if !slices.Equal(findings, want) {
 		t.Errorf("findings = %+v, want %+v", findings, want)
 	}
+}
+
+func TestTrackedBinaryIsAFinding(t *testing.T) {
+	blocked := map[string]bool{HashWord(plantedName()): true}
+	// The binary holds a blocked word, but its content is never scanned: the
+	// only finding is the binary itself.
+	fsys := fstest.MapFS{"bin/tool": {Data: []byte("\x7fELF\x00" + plantedName())}}
+
+	t.Run("unexcused binary is one whole-file finding", func(t *testing.T) {
+		findings, err := Scan(fsys, []string{"bin/tool"}, DefaultRules(), blocked, nil)
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		want := []Finding{{Path: "bin/tool", Line: 0, Rule: RuleBinaryFile}}
+		if !slices.Equal(findings, want) {
+			t.Errorf("findings = %+v, want %+v", findings, want)
+		}
+	})
+	t.Run("binary excused by path is clean", func(t *testing.T) {
+		excused := []Allow{{Path: "bin/tool", Rule: RuleBinaryFile, Reason: "icon"}}
+		findings, err := Scan(fsys, []string{"bin/tool"}, DefaultRules(), blocked, excused)
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		if len(findings) != 0 {
+			t.Errorf("findings = %+v, want none: the path excuses the binary", findings)
+		}
+	})
 }
 
 func TestBlockedWordsWholeWord(t *testing.T) {
@@ -49,10 +79,14 @@ func TestBlockedWordsWholeWord(t *testing.T) {
 		{"plain " + name, true},
 		{"(" + name + ")", true},
 		{name + "-be-wgs", true},
+		{"crew/" + name, true},
+		{name + "_x", true},
 		{strings.ToUpper(name), true},
 		{"x" + name, false},
 		{name + "x", false},
+		{name + "2x", false},
 		{name + "Config", false},
+		{name + "é", false},
 	}
 	for i, c := range cases {
 		t.Run(fmt.Sprintf("case %d", i), func(t *testing.T) {
@@ -69,44 +103,70 @@ func TestBlockedWordsWholeWord(t *testing.T) {
 }
 
 func TestAllowlistIsValid(t *testing.T) {
-	tracked := []string{"docs/a.md", "go.mod"}
+	emailLine := "contact dev@" + "mail.net"
+	fsys := fstest.MapFS{
+		"docs/a.md": {Data: []byte("intro\n" + emailLine + "\n")},
+		"bin/tool":  {Data: []byte("\x7fELF\x00" + plantedName())},
+		"go.mod":    {Data: []byte("module example.test/fixture\n")},
+	}
+	tracked := []string{"docs/a.md", "bin/tool", "go.mod"}
+	lineHash := HashLine(emailLine)
 
+	// wantReason is the refusal each bad entry must get, so that every refusal
+	// branch is the one that fires. An empty wantReason means the entry passes.
 	cases := []struct {
-		name    string
-		allow   []Allow
-		wantErr bool
+		name       string
+		allow      []Allow
+		wantReason string
 	}{
-		{"reasoned entry on a tracked file", []Allow{{Path: "docs/a.md", Rule: RuleEmail, Reason: "fixture"}}, false},
-		{"reasoned prefix over tracked files", []Allow{{Path: "docs/", Rule: RuleEmail, Reason: "fixture"}}, false},
-		{"empty reason", []Allow{{Path: "docs/a.md", Rule: RuleEmail}}, true},
-		{"whitespace reason", []Allow{{Path: "docs/a.md", Rule: RuleEmail, Reason: "  "}}, true},
-		{"file matches no tracked file", []Allow{{Path: "gone.md", Rule: RuleEmail, Reason: "fixture"}}, true},
-		{"prefix matches no tracked file", []Allow{{Path: "scratch/", Rule: RuleEmail, Reason: "fixture"}}, true},
+		{"line-hashed entry on a tracked line", []Allow{{Path: "docs/a.md", Rule: RuleEmail, LineSHA256: lineHash, Reason: "fixture"}}, ""},
+		{"binary entry by path", []Allow{{Path: "bin/tool", Rule: RuleBinaryFile, Reason: "icon"}}, ""},
+		{"empty reason", []Allow{{Path: "docs/a.md", Rule: RuleEmail, LineSHA256: lineHash}}, "has no reason"},
+		{"whitespace reason", []Allow{{Path: "docs/a.md", Rule: RuleEmail, LineSHA256: lineHash, Reason: "  "}}, "has no reason"},
+		{"empty path", []Allow{{Rule: RuleEmail, LineSHA256: lineHash, Reason: "fixture"}}, "empty path"},
+		{"file-scoped text excuse", []Allow{{Path: "docs/a.md", Rule: RuleEmail, Reason: "fixture"}}, "file-scoped"},
+		{"stale line hash", []Allow{{Path: "docs/a.md", Rule: RuleEmail, LineSHA256: HashLine("gone"), Reason: "fixture"}}, "stale hash"},
+		{"path matches no tracked file", []Allow{{Path: "gone.md", Rule: RuleEmail, LineSHA256: lineHash, Reason: "fixture"}}, "matches no tracked file"},
+		{"binary excuse on a text file", []Allow{{Path: "docs/a.md", Rule: RuleBinaryFile, Reason: "icon"}}, "matches no binary file"},
+		{"binary excuse carrying a line hash", []Allow{{Path: "bin/tool", Rule: RuleBinaryFile, LineSHA256: lineHash, Reason: "icon"}}, "by path only"},
+		{"text excuse on a binary file", []Allow{{Path: "bin/tool", Rule: RuleEmail, LineSHA256: lineHash, Reason: "fixture"}}, "is a binary file"},
+		{"unknown rule", []Allow{{Path: "docs/a.md", Rule: "made-up", LineSHA256: lineHash, Reason: "fixture"}}, "no known rule"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := ValidateAllow(c.allow, tracked)
-			if got := err != nil; got != c.wantErr {
-				t.Errorf("ValidateAllow error = %v, want error %v", err, c.wantErr)
+			err := ValidateAllow(c.allow, fsys, tracked)
+			if c.wantReason == "" {
+				if err != nil {
+					t.Errorf("ValidateAllow error = %v, want none", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.wantReason) {
+				t.Errorf("ValidateAllow error = %v, want a refusal containing %q", err, c.wantReason)
 			}
 		})
 	}
 
-	t.Run("entry excuses only its rule", func(t *testing.T) {
+	t.Run("line excuse covers only its line", func(t *testing.T) {
 		blocked := map[string]bool{HashWord(plantedName()): true}
-		fsys := fstest.MapFS{"docs/a.md": {Data: []byte("contact dev@" + "mail.net\n")}}
-		excused := []Allow{{Path: "docs/a.md", Rule: RuleEmail, Reason: "fixture"}}
+		body := fstest.MapFS{"docs/a.md": {Data: []byte(emailLine + "\n" + emailLine + " again\n")}}
+		excused := []Allow{{Path: "docs/a.md", Rule: RuleEmail, LineSHA256: lineHash, Reason: "fixture"}}
 
-		findings, err := Scan(fsys, []string{"docs/a.md"}, DefaultRules(), blocked, excused)
+		findings, err := Scan(body, []string{"docs/a.md"}, DefaultRules(), blocked, excused)
 		if err != nil {
 			t.Fatalf("Scan: %v", err)
 		}
-		if len(findings) != 0 {
-			t.Errorf("findings = %+v, want none: the email rule is excused", findings)
+		want := []Finding{{Path: "docs/a.md", Line: 2, Rule: RuleEmail}}
+		if !slices.Equal(findings, want) {
+			t.Errorf("findings = %+v, want %+v: the excuse covers line 1 only", findings, want)
 		}
+	})
 
-		other := []Allow{{Path: "docs/a.md", Rule: RuleHomePath, Reason: "fixture"}}
-		findings, err = Scan(fsys, []string{"docs/a.md"}, DefaultRules(), blocked, other)
+	t.Run("excuse names its rule", func(t *testing.T) {
+		blocked := map[string]bool{HashWord(plantedName()): true}
+		excused := []Allow{{Path: "docs/a.md", Rule: RuleHomePath, LineSHA256: lineHash, Reason: "fixture"}}
+
+		findings, err := Scan(fsys, []string{"docs/a.md"}, DefaultRules(), blocked, excused)
 		if err != nil {
 			t.Fatalf("Scan: %v", err)
 		}
