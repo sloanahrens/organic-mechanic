@@ -10,8 +10,11 @@ LDFLAGS := -X main.version=$(GIT_COMMIT)
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/om
 
+# The hygiene scan reads git's file list, which the test cache cannot see, so
+# its package runs uncached as a step of its own (om-q23s).
 test:
 	go test ./...
+	go test -count=1 ./internal/hygiene
 
 lint:
 	test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }

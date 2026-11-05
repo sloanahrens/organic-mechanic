@@ -1045,7 +1045,7 @@ func TestContextWiring(t *testing.T) {
 // TestReviewRootsReviewerToolsInTargetRepo pins om-bw2: `-C <repo>` must
 // root the reviewer's own file tools in that repo, never in the directory om
 // was invoked from. The incident: `cd ~/.claude && om review -C
-// ~/gt/beads/crew/sloan-be-wgs --branch be-wgs` reported, twice and as a
+// ~/gt/beads/crew/operator-be-wgs --branch be-wgs` reported, twice and as a
 // verified fact, that a method was "absent from the entire repo" — while the
 // same review run from inside the repo approved. The diff was never wrong
 // (git -C fetched it, so the path and line were right); only the reviewer's
