@@ -93,7 +93,8 @@ func DefaultRules() []Rule {
 }
 
 // Finding is one match: the file and line it is on, and the rule it breaks.
-// Line is 0 for a whole-file finding, which is the binary-file rule.
+// Line is 0 for a whole-file finding: the binary-file rule, and a blocked word
+// in the path itself.
 type Finding struct {
 	Path string
 	Line int
@@ -116,10 +117,12 @@ type Allow struct {
 var DefaultAllow []Allow
 
 // Scan reads each path in fsys and returns the findings that no allow entry
-// covers, one per line and rule. A tracked file with a NUL byte is a
-// binary-file finding, and its content is never scanned. An unreadable path is
-// an error, never a clean pass. So is a scan with no blocked digests or no
-// rules: either would find nothing and read as clean.
+// covers, one per line and rule. A path that holds a blocked word is one
+// blocked-word finding, with no line, and no allow entry excuses it: the file
+// is renamed. A tracked file with a NUL byte is a binary-file finding, and its
+// content is never scanned. An unreadable path is an error, never a clean
+// pass. So is a scan with no blocked digests or no rules: either would find
+// nothing and read as clean.
 func Scan(fsys fs.FS, paths []string, rules []Rule, blocked map[string]bool, allow []Allow) ([]Finding, error) {
 	if len(blocked) == 0 {
 		return nil, errors.New("no blocked digests loaded: refusing to scan")
@@ -129,6 +132,9 @@ func Scan(fsys fs.FS, paths []string, rules []Rule, blocked map[string]bool, all
 	}
 	var findings []Finding
 	for _, p := range paths {
+		if pathBlocked(p, blocked) {
+			findings = append(findings, Finding{Path: p, Rule: RuleBlockedWord})
+		}
 		data, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", p, err)
@@ -341,6 +347,18 @@ func lineExcused(allow []Allow, path, rule, line string) bool {
 func binaryExcused(allow []Allow, path string) bool {
 	for _, a := range allow {
 		if a.Path == path && a.Rule == RuleBinaryFile {
+			return true
+		}
+	}
+	return false
+}
+
+// pathBlocked reports whether a whole word in the tracked path has a blocked
+// digest, split as the content rule splits a line. It has no GitHub-handle
+// excuse: a path is renamed, never excused.
+func pathBlocked(path string, blocked map[string]bool) bool {
+	for _, w := range wordPattern.FindAllString(path, -1) {
+		if blocked[HashWord(w)] {
 			return true
 		}
 	}
