@@ -511,6 +511,12 @@ func TestRepairSeparators(t *testing.T) {
 			`I reviewed the change and it looks pretty good`,
 			0, 0,
 		},
+		{
+			"bare word after a value is not this shape (it may be the verdict)",
+			`{"a":1 c,"b":2}`,
+			`{"a":1 c,"b":2}`,
+			0, 0,
+		},
 		{"empty text", "", "", 0, 0},
 	}
 	for _, tc := range cases {
@@ -519,6 +525,81 @@ func TestRepairSeparators(t *testing.T) {
 			if got != tc.want || reps.inserted != tc.inserted || reps.removed != tc.removed {
 				t.Errorf("repairSeparators(%q) = %q, %d inserted %d removed; want %q, %d inserted %d removed",
 					tc.in, got, reps.inserted, reps.removed, tc.want, tc.inserted, tc.removed)
+			}
+		})
+	}
+}
+
+// TestWithoutStrayWord pins which texts have one bare word as their only
+// fault. The word goes only when removing it leaves valid JSON; every other
+// shape reports false, so a comparison never skips more than that one word.
+func TestWithoutStrayWord(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+		ok   bool
+	}{
+		{
+			"bare word after a string value",
+			`{"summary":"one major" c,"findings":[]}`,
+			`{"summary":"one major" ,"findings":[]}`,
+			true,
+		},
+		{
+			"bare word after a number value before the closer",
+			`{"score":0.5 c}`,
+			`{"score":0.5 }`,
+			true,
+		},
+		{
+			"exponent stays part of its number beside a bare word",
+			`{"score":1e5 c}`,
+			`{"score":1e5 }`,
+			true,
+		},
+		{
+			"valid document has no stray word",
+			`{"verdict":"approve","summary":"ok","findings":[]}`,
+			"",
+			false,
+		},
+		{
+			"unquoted value is not a stray word",
+			`{"verdict":approve,"score":0.9}`,
+			"",
+			false,
+		},
+		{
+			"two bare words are two defects",
+			`{"a":1 c "b":2 d}`,
+			"",
+			false,
+		},
+		{
+			"bare word beside another defect is not the only fault",
+			`{"a":1 c "b":2,]}`,
+			"",
+			false,
+		},
+		{
+			"word inside a string is content",
+			`{"summary":"see line c here"}`,
+			"",
+			false,
+		},
+		{
+			"unterminated string reports no word",
+			`{"summary":"one major c`,
+			"",
+			false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := withoutStrayWord(tc.in)
+			if got != tc.want || ok != tc.ok {
+				t.Errorf("withoutStrayWord(%q) = %q, %v; want %q, %v", tc.in, got, ok, tc.want, tc.ok)
 			}
 		})
 	}
@@ -792,6 +873,82 @@ func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
 	}
 	if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
 		t.Errorf("re-ask bytes saved for a corrected answer (stat err = %v), want nothing written", rerr)
+	}
+}
+
+// TestRunReasksForAStrayWord covers om-lltp: an answer whose only fault is a
+// bare word where a separator belongs ("invalid character 'c' after object
+// key:value pair") earns the one re-ask, and the corrected answer is the run's
+// verdict when it carries every other word and finding of the first. No repair
+// can say what the word was, so none drops it; the word is left out of the
+// comparison and nothing else is.
+func TestRunReasksForAStrayWord(t *testing.T) {
+	const corrected = `{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`
+	const first = `{"score":0.5,"verdict":"request_changes","summary":"one major" c,"findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}` + "\n"
+	want, werr := verdict.Parse([]byte(corrected))
+	if werr != nil {
+		t.Fatalf("corrected text does not parse: %v", werr)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("marshal corrected verdict: %v", err)
+	}
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-stray-word"}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	gotJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal verdict: %v", err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("verdict = %s, want the corrected text's %s", gotJSON, wantJSON)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+	}
+	if !strings.Contains(stderr, "re-asked the backend once") {
+		t.Errorf("stderr = %q, want the re-ask announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the answer om could not read was not saved: %v", rerr)
+	}
+	if string(saved) != first {
+		t.Errorf("saved = %q, want the first answer %q", saved, first)
+	}
+}
+
+// TestRunRefusesAStrayWordReaskThatChangesTheVerdict is the other half of
+// om-lltp: the word the re-ask may leave out is the only thing it may leave
+// out. A corrected answer whose score moved is a verdict written from nothing,
+// so Run returns the first answer's error and no verdict.
+func TestRunRefusesAStrayWordReaskThatChangesTheVerdict(t *testing.T) {
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-stray-word-changes-score"}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err == nil {
+		t.Fatalf("Run returned verdict %+v, want no verdict: the corrected score differs", res)
+	}
+	if !strings.Contains(err.Error(), "invalid character 'c' after object key:value pair") {
+		t.Errorf("err = %v, want the first answer's error", err)
+	}
+	if !strings.Contains(stderr, "the corrected answer does not carry the first answer's words") {
+		t.Errorf("stderr = %q, want the refused re-ask named", stderr)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
 	}
 }
 

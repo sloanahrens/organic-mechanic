@@ -358,7 +358,9 @@ const unexpectedEOFMessage = "unexpected end of JSON input"
 // that is the text readVerdict reported the error for, and the text the
 // re-ask is asked to write again. Comparing a corrected answer against the
 // whole answer instead would refuse every prose-wrapped answer that came
-// back as the bare document it was asked for.
+// back as the bare document it was asked for. The one exception is a bare
+// word that is the object's only fault, which is left out of the document
+// the comparison reads; see withoutStrayWord.
 //
 // The truncation guard reads the text om parsed — the extracted object once
 // extraction has succeeded — because that is the document the error
@@ -380,7 +382,70 @@ func reaskCandidate(err error, answer string) (string, bool) {
 	if perr == nil || endedBeforeClosing(perr, string(obj)) {
 		return "", false
 	}
-	return string(obj), true
+	document := string(obj)
+	if stripped, ok := withoutStrayWord(document); ok {
+		document = stripped
+	}
+	return document, true
+}
+
+// withoutStrayWord returns text with one bare word taken out, when removing
+// that word is all it takes for text to parse as JSON. A backend can write a
+// bare word where a separator belongs — "invalid character 'c' after object
+// key:value pair" (om-lltp) — and no repair can say what the word was: it may
+// be the verdict itself, so the repair never drops it from the document om
+// reads. It is left out only of the comparison a corrected answer has to pass,
+// so the corrected answer must still carry every other word, the score and the
+// findings of the first answer.
+//
+// A run of letters is a candidate only when it stands outside a string and
+// removing it leaves valid JSON, which makes that word the text's one defect.
+// Text with no such word, or with two, reports false, and a number's exponent
+// (1e5) is part of the number, not a word.
+func withoutStrayWord(text string) (string, bool) {
+	var (
+		found string
+		n     int
+	)
+	for i := 0; i < len(text); {
+		c := text[i]
+		switch {
+		case c == '"':
+			i = stringEnd(text, i)
+		case isASCIIDigit(c):
+			for i < len(text) && isWordByte(text[i]) {
+				i++
+			}
+		case isASCIILetter(c):
+			j := i
+			for j < len(text) && isWordByte(text[j]) {
+				j++
+			}
+			if cut := text[:i] + text[j:]; json.Valid([]byte(cut)) {
+				found = cut
+				n++
+			}
+			i = j
+		default:
+			i++
+		}
+	}
+	if n != 1 {
+		return "", false
+	}
+	return found, true
+}
+
+func isASCIILetter(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+}
+
+func isASCIIDigit(c byte) bool {
+	return '0' <= c && c <= '9'
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || isASCIILetter(c) || isASCIIDigit(c)
 }
 
 // endedBeforeClosing reports whether err describes a document that stopped

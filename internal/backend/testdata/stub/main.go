@@ -375,6 +375,23 @@ func main() {
 		default:
 			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
 		}
+	case "reask-stray-word", "reask-stray-word-changes-score":
+		// A first answer with one bare word after a value, where a separator
+		// belongs: "invalid character 'c' after object key:value pair"
+		// (om-lltp). No repair can say what the word was, so om asks again.
+		// The corrected answer drops the word and is otherwise the same
+		// document; the -changes-score mode also changes the score, which the
+		// re-ask may not do.
+		n := recordInvocation(prompt)
+		if n == 1 {
+			fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major" c,"findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+			return
+		}
+		if mode == "reask-stray-word-changes-score" {
+			fmt.Println(`{"score":0.9,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+			return
+		}
+		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
 	case "reask-regroups-findings":
 		// The corrected answer carries the first answer's words exactly: the
 		// closing brace of the first finding is moved after the second one's
