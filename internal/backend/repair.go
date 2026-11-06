@@ -9,6 +9,67 @@ import (
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
+// repairInnerQuotes returns s with every double quote written inside a string
+// value escaped, together with the number of quotes escaped. It exists because
+// of the 2026-11-05 be-xu2.6.3 review (om-lltp): the backend wrote the
+// verdict's summary as `did not confirm the other "comment" references`. The
+// first inner quote closed the string early, so the bare word after it was
+// where encoding/json stopped: "invalid character 'c' after object key:value
+// pair". Escaping adds only backslashes, so the words and the findings are
+// unchanged.
+//
+// A quote closes a string when the next non-space byte is a structural one,
+// a comma, a closing brace or bracket, or a colon. A quote followed by a
+// letter or a digit is written into prose, so it is escaped. Any other quote
+// is left as it is, so a quote followed by a comma is read as the closer it
+// may be. A quote that closed a value and was followed by a bare word reads
+// the same as an inner quote, and this cannot tell the two apart: the escape
+// is only kept if the repaired text parses (see repairVerdict), and otherwise
+// the caller reports the parse error it already had.
+//
+// A document that already parses has no quote followed by a letter inside a
+// string, so it comes back byte-identical with a count of zero.
+func repairInnerQuotes(s string) (string, int) {
+	var (
+		b             = make([]byte, 0, len(s))
+		escaped       int
+		inString, esc bool
+	)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !inString {
+			if c == '"' {
+				inString = true
+			}
+			b = append(b, c)
+			continue
+		}
+		switch {
+		case esc:
+			esc = false
+		case c == '\\':
+			esc = true
+		case c == '"' && proseFollows(s, i+1):
+			b = append(b, '\\')
+			escaped++
+		case c == '"':
+			inString = false
+		}
+		b = append(b, c)
+	}
+	return string(b), escaped
+}
+
+// proseFollows reports whether the first byte at or after i that is not a
+// space or a tab is a letter or a digit. A quote followed by one is written
+// into prose, not closing a string.
+func proseFollows(s string, i int) bool {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	return i < len(s) && (isASCIILetter(s[i]) || isASCIIDigit(s[i]))
+}
+
 // repairTrailingCommas returns s with every comma removed whose next
 // non-space byte is a closing brace or bracket, together with the number of
 // commas that were removed. When the count is zero the text is returned
@@ -390,13 +451,14 @@ func scalarEnd(s string, i int) int {
 // warnRepairedVerdict announces, so every count names a shape an operator can
 // look for in the saved bytes.
 type repairs struct {
+	quotes   int // quotes written inside a string value and escaped
 	commas   int // trailing commas removed before a closing brace or bracket
 	inserted int // commas inserted between two members of an object
 	brackets int // closing brackets removed from inside an object
 }
 
 func (r repairs) any() bool {
-	return r.commas > 0 || r.inserted > 0 || r.brackets > 0
+	return r.quotes > 0 || r.commas > 0 || r.inserted > 0 || r.brackets > 0
 }
 
 // repairVerdict is the one repair attempt Run makes on a document whose
@@ -414,17 +476,21 @@ func (r repairs) any() bool {
 // about protecting valid documents: neither scanner changes a document that
 // parses.
 //
-// The two scans run in sequence, trailing commas first, because a document
-// carrying both shapes has to lose its comma before the separator scan can
-// read the pair it sits between (see repairSeparators). A scan that cannot
-// place the text returns it unchanged, so the other scan's work still stands.
+// The three scans run in sequence. Inner quotes go first, because an
+// unescaped quote in prose moves every string boundary after it, and both
+// scans below read string boundaries. Trailing commas come next, because a
+// document carrying both shapes has to lose its comma before the separator
+// scan can read the pair it sits between (see repairSeparators). A scan that
+// cannot place the text returns it unchanged, so the other scans' work still
+// stands.
 func repairVerdict(text string, priorFindingIDs []string, cause error) (*verdict.Result, repairs, bool) {
 	if !isJSONSyntaxError(cause) {
 		return nil, repairs{}, false
 	}
-	noTrailingCommas, commas := repairTrailingCommas(text)
+	escaped, quotes := repairInnerQuotes(text)
+	noTrailingCommas, commas := repairTrailingCommas(escaped)
 	repaired, seps := repairSeparators(noTrailingCommas)
-	rep := repairs{commas: commas, inserted: seps.inserted, brackets: seps.removed}
+	rep := repairs{quotes: quotes, commas: commas, inserted: seps.inserted, brackets: seps.removed}
 	if !rep.any() {
 		return nil, repairs{}, false
 	}
@@ -467,6 +533,10 @@ func isJSONSyntaxError(err error) bool {
 // buffer rather than stdout's bytes verbatim. file names the artifact, which
 // Run varies between an answer and the re-ask for one.
 func warnRepairedVerdict(dir string, raw []byte, rep repairs, file string) {
+	if rep.quotes > 0 {
+		fmt.Fprintf(os.Stderr, "om: repaired verdict: escaped %d unescaped %s written inside a string value\n",
+			rep.quotes, plural(rep.quotes, "quote", "quotes"))
+	}
 	if rep.commas > 0 {
 		fmt.Fprintf(os.Stderr, "om: repaired verdict: removed %d trailing %s before a closing brace or bracket\n",
 			rep.commas, plural(rep.commas, "comma", "commas"))

@@ -9,7 +9,8 @@
 // extractSingleJSONObject for exactly how far that tolerance reaches, and
 // warnExtractedVerdict for why it is announced. A document that is the right
 // one but not JSON as written is repaired once, on the same terms; see
-// repairTrailingCommas, repairSeparators and warnRepairedVerdict. A finding's
+// repairInnerQuotes, repairTrailingCommas, repairSeparators and
+// warnRepairedVerdict. A finding's
 // "line" is read rather than enforced when the reviewer writes a location
 // there that is not an integer; see verdict.readLine and warnRepairedLines.
 // And a rework round whose verdict carries no prior_findings member is
