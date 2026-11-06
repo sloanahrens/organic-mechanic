@@ -511,6 +511,12 @@ func TestRepairSeparators(t *testing.T) {
 			`I reviewed the change and it looks pretty good`,
 			0, 0,
 		},
+		{
+			"bare word after a value is not this shape (it may be the verdict)",
+			`{"a":1 c,"b":2}`,
+			`{"a":1 c,"b":2}`,
+			0, 0,
+		},
 		{"empty text", "", "", 0, 0},
 	}
 	for _, tc := range cases {
@@ -519,6 +525,93 @@ func TestRepairSeparators(t *testing.T) {
 			if got != tc.want || reps.inserted != tc.inserted || reps.removed != tc.removed {
 				t.Errorf("repairSeparators(%q) = %q, %d inserted %d removed; want %q, %d inserted %d removed",
 					tc.in, got, reps.inserted, reps.removed, tc.want, tc.inserted, tc.removed)
+			}
+		})
+	}
+}
+
+// TestWithoutStrayWord pins which texts have one bare word as their only
+// fault. The word goes only when removing it leaves valid JSON; every other
+// shape reports false, so a comparison never skips more than that one word.
+func TestWithoutStrayWord(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+		ok   bool
+	}{
+		{
+			"bare word after a string value",
+			`{"summary":"one major" c,"findings":[]}`,
+			`{"summary":"one major" ,"findings":[]}`,
+			true,
+		},
+		{
+			"bare word after a number value before the closer",
+			`{"score":0.5 c}`,
+			`{"score":0.5 }`,
+			true,
+		},
+		{
+			"exponent stays part of its number beside a bare word",
+			`{"score":1e5 c}`,
+			`{"score":1e5 }`,
+			true,
+		},
+		{
+			"bare word glued to a number is its own word",
+			`{"score":0.5c}`,
+			`{"score":0.5}`,
+			true,
+		},
+		{
+			"bare word glued to an exponent is its own word",
+			`{"score":1e5c}`,
+			`{"score":1e5}`,
+			true,
+		},
+		{
+			"valid document has no stray word",
+			`{"verdict":"approve","summary":"ok","findings":[]}`,
+			"",
+			false,
+		},
+		{
+			"unquoted value is not a stray word",
+			`{"verdict":approve,"score":0.9}`,
+			"",
+			false,
+		},
+		{
+			"two bare words are two defects",
+			`{"a":1 c "b":2 d}`,
+			"",
+			false,
+		},
+		{
+			"bare word beside another defect is not the only fault",
+			`{"a":1 c "b":2,]}`,
+			"",
+			false,
+		},
+		{
+			"word inside a string is content",
+			`{"summary":"see line c here"}`,
+			"",
+			false,
+		},
+		{
+			"unterminated string reports no word",
+			`{"summary":"one major c`,
+			"",
+			false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := withoutStrayWord(tc.in)
+			if got != tc.want || ok != tc.ok {
+				t.Errorf("withoutStrayWord(%q) = %q, %v; want %q, %v", tc.in, got, ok, tc.want, tc.ok)
 			}
 		})
 	}
@@ -737,6 +830,192 @@ func TestRunRepairsPunctuationShapes(t *testing.T) {
 	}
 }
 
+// TestRepairInnerQuotes covers om-lltp's shape: a quote written into prose
+// inside a string value, unescaped. A quote followed by a letter or a digit is
+// escaped; a quote followed by a structural byte closes the string and is left
+// alone. The rows that stay as they are matter as much as the ones that change.
+func TestRepairInnerQuotes(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+		n    int
+	}{
+		{
+			"quotes around a word in prose",
+			`{"summary":"did not confirm the other "comment" references the work"}`,
+			`{"summary":"did not confirm the other \"comment\" references the work"}`,
+			2,
+		},
+		{
+			"quote before a digit",
+			`{"detail":"the "2" value"}`,
+			`{"detail":"the \"2\" value"}`,
+			2,
+		},
+		{
+			"closing quotes before structure are kept",
+			`{"score":0.5,"summary":"one","findings":[]}`,
+			`{"score":0.5,"summary":"one","findings":[]}`,
+			0,
+		},
+		{
+			"escaped quotes are not escaped again",
+			`{"summary":"say \"hi\" now"}`,
+			`{"summary":"say \"hi\" now"}`,
+			0,
+		},
+		{
+			"a quote followed by a comma is read as the closer",
+			`{"detail":"use "x", then y"}`,
+			`{"detail":"use \"x", then y"}`,
+			1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, n := repairInnerQuotes(tc.in)
+			if got != tc.want || n != tc.n {
+				t.Errorf("repairInnerQuotes(%s) = %s, %d; want %s, %d", tc.in, got, n, tc.want, tc.n)
+			}
+		})
+	}
+}
+
+// TestRepairVerdictRefusesUnplaceableQuotes: the escape is kept only when the
+// repaired text parses, so a shape the repair cannot place keeps the parse
+// error it had and gets no verdict. Neither row is ever read as a guess.
+func TestRepairVerdictRefusesUnplaceableQuotes(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+	}{
+		{
+			"a quote followed by a comma, then prose",
+			`{"score":0.5,"verdict":"approve","summary":"use "x", then y","findings":[]}`,
+		},
+		{
+			"a bare word after a closing string",
+			`{"score":0.5,"verdict":"request_changes","summary":"one major" c,"findings":[]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := json.Unmarshal([]byte(tc.text), new(any))
+			if cause == nil {
+				t.Fatalf("fixture parses as written; it is not a failing answer")
+			}
+			if res, rep, ok := repairVerdict(tc.text, nil, cause); ok {
+				t.Errorf("repairVerdict = %+v, %+v, ok; want no repair", res, rep)
+			}
+		})
+	}
+}
+
+// TestRunRepairsInnerQuotesInASavedAnswer is om-lltp's acceptance on the answer
+// the landing worker rejected: testdata/saved-answer/raw.txt is the answer's
+// bytes as the overseer copied them into the bead from the daemon container's
+// saved output, and wellformed.txt
+// is the same answer with its two inner quotes escaped. The repair alone must
+// turn the first into the verdict the second parses to, with no re-ask: a
+// re-ask would be a second spawn the repair was meant to save. The repair must
+// be announced, and the bytes that failed saved whole.
+func TestRunRepairsInnerQuotesInASavedAnswer(t *testing.T) {
+	rawPath := filepath.Join("testdata", "saved-answer", "raw.txt")
+	wellformedPath := filepath.Join("testdata", "saved-answer", "wellformed.txt")
+	absRaw, err := filepath.Abs(rawPath)
+	if err != nil {
+		t.Fatalf("abs %s: %v", rawPath, err)
+	}
+	absWellformed, err := filepath.Abs(wellformedPath)
+	if err != nil {
+		t.Fatalf("abs %s: %v", wellformedPath, err)
+	}
+	raw, err := os.ReadFile(rawPath)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	wellformed, err := os.ReadFile(wellformedPath)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	want, werr := verdict.Parse(wellformed)
+	if werr != nil {
+		t.Fatalf("well-formed twin does not parse: %v", werr)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("marshal well-formed verdict: %v", err)
+	}
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "file-answers", absRaw, absWellformed}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	gotJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal verdict: %v", err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("verdict = %s, want the well-formed answer's %s", gotJSON, wantJSON)
+	}
+	if n := invocationCount(t, dir); n != 1 {
+		t.Errorf("backend ran %d times, want 1: the repair answers without a re-ask", n)
+	}
+	if !strings.Contains(stderr, "escaped 2 unescaped quotes") {
+		t.Errorf("stderr = %q, want the repair announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("raw stdout not persisted: %v", rerr)
+	}
+	if !bytes.Equal(saved, raw) {
+		t.Errorf("saved answer differs from the raw fixture: got %d bytes, want %d", len(saved), len(raw))
+	}
+}
+
+// TestRunRefusesAnAmbiguousInnerQuote: an answer whose quotes cannot be placed
+// returns no verdict. The same bytes come back on the re-ask, so the run ends
+// with the first answer's error, and the answer is left on disk.
+func TestRunRefusesAnAmbiguousInnerQuote(t *testing.T) {
+	const answer = `{"score":0.5,"verdict":"approve","summary":"use "x", then y","findings":[]}` + "\n"
+	answerPath := filepath.Join(t.TempDir(), "answer.txt")
+	if err := os.WriteFile(answerPath, []byte(answer), 0o600); err != nil {
+		t.Fatalf("write answer: %v", err)
+	}
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var (
+		res *verdict.Result
+		err error
+	)
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "file-answers", answerPath, answerPath}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err == nil {
+		t.Fatalf("Run = %+v, want no verdict", res)
+	}
+	if !strings.Contains(err.Error(), "malformed output") {
+		t.Errorf("err = %v, want the first answer's malformed-output error", err)
+	}
+	if !strings.Contains(stderr, "the corrected answer yielded no verdict either") {
+		t.Errorf("stderr = %q, want the failed re-ask reported", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the answer om could not read was not saved: %v", rerr)
+	}
+	if string(saved) != answer {
+		t.Errorf("saved = %q, want the answer %q", saved, answer)
+	}
+}
+
 // TestRunReasksOnceForAnUnreadableVerdict covers om-90a's second half: an
 // answer that is the verdict document but not readable JSON earns one short
 // second request for the verdict alone, and a corrected answer that carries
@@ -792,6 +1071,149 @@ func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
 	}
 	if _, rerr := os.ReadFile(filepath.Join(rawDir, rawReaskFile)); !os.IsNotExist(rerr) {
 		t.Errorf("re-ask bytes saved for a corrected answer (stat err = %v), want nothing written", rerr)
+	}
+}
+
+// TestRunReasksForAStrayWord covers om-lltp: an answer whose only fault is a
+// bare word where a separator belongs ("invalid character 'c' after object
+// key:value pair") earns the one re-ask, and the corrected answer is the run's
+// verdict when it carries every other word and finding of the first. No repair
+// can say what the word was, so none drops it; the word is left out of the
+// comparison and nothing else is.
+func TestRunReasksForAStrayWord(t *testing.T) {
+	const corrected = `{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`
+	const first = `{"score":0.5,"verdict":"request_changes","summary":"one major" c,"findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}` + "\n"
+	want, werr := verdict.Parse([]byte(corrected))
+	if werr != nil {
+		t.Fatalf("corrected text does not parse: %v", werr)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("marshal corrected verdict: %v", err)
+	}
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-stray-word"}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	gotJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal verdict: %v", err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("verdict = %s, want the corrected text's %s", gotJSON, wantJSON)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+	}
+	if !strings.Contains(stderr, "re-asked the backend once") {
+		t.Errorf("stderr = %q, want the re-ask announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the answer om could not read was not saved: %v", rerr)
+	}
+	if string(saved) != first {
+		t.Errorf("saved = %q, want the first answer %q", saved, first)
+	}
+}
+
+// TestRunReasksForAStrayWordFromAnAnswerFile drives the stray-word re-ask
+// through Run on a multi-finding answer: a bare letter after a key:value pair.
+// The re-ask returns the well-formed twin, so the verdict must be the one that
+// twin parses to, the re-ask must be announced, and the first answer's bytes
+// must be saved whole. The fixture is synthetic: it has the shape of a stray
+// word, not a copy of any answer the landing worker rejected. The answer that
+// did fail the review is testdata/saved-answer, covered by
+// TestRunRepairsInnerQuotesInASavedAnswer.
+func TestRunReasksForAStrayWordFromAnAnswerFile(t *testing.T) {
+	rawPath := filepath.Join("testdata", "stray-word", "raw.txt")
+	wellformedPath := filepath.Join("testdata", "stray-word", "wellformed.txt")
+	absRaw, err := filepath.Abs(rawPath)
+	if err != nil {
+		t.Fatalf("abs %s: %v", rawPath, err)
+	}
+	absWellformed, err := filepath.Abs(wellformedPath)
+	if err != nil {
+		t.Fatalf("abs %s: %v", wellformedPath, err)
+	}
+	raw, err := os.ReadFile(rawPath)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	wellformed, err := os.ReadFile(wellformedPath)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	want, werr := verdict.Parse(wellformed)
+	if werr != nil {
+		t.Fatalf("well-formed twin does not parse: %v", werr)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("marshal well-formed verdict: %v", err)
+	}
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "file-answers", absRaw, absWellformed}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	gotJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal verdict: %v", err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("verdict = %s, want the well-formed answer's %s", gotJSON, wantJSON)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+	}
+	if !strings.Contains(stderr, "re-asked the backend once") {
+		t.Errorf("stderr = %q, want the re-ask announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the answer om could not read was not saved: %v", rerr)
+	}
+	if !bytes.Equal(saved, raw) {
+		t.Errorf("saved answer differs from the raw fixture: got %d bytes, want %d", len(saved), len(raw))
+	}
+}
+
+// TestRunRefusesAStrayWordReaskThatChangesTheVerdict is the other half of
+// om-lltp: the word the re-ask may leave out is the only thing it may leave
+// out. A corrected answer whose score moved is a verdict written from nothing,
+// so Run returns the first answer's error and no verdict.
+func TestRunRefusesAStrayWordReaskThatChangesTheVerdict(t *testing.T) {
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "reask-stray-word-changes-score"}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err == nil {
+		t.Fatalf("Run returned verdict %+v, want no verdict: the corrected score differs", res)
+	}
+	if !strings.Contains(err.Error(), "invalid character 'c' after object key:value pair") {
+		t.Errorf("err = %v, want the first answer's error", err)
+	}
+	if !strings.Contains(stderr, "the corrected answer does not carry the first answer's words") {
+		t.Errorf("stderr = %q, want the refused re-ask named", stderr)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
 	}
 }
 
