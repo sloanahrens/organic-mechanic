@@ -392,6 +392,25 @@ func main() {
 			return
 		}
 		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+	case "file-answers":
+		// Prints the answer file named by the second argument on the first
+		// call and the one named by the third on the re-ask, byte for byte, so
+		// a test can drive an answer file through Run (om-lltp). Nothing is
+		// added to the bytes, so what om saves is exactly what the file holds.
+		if len(os.Args) < 4 {
+			fmt.Fprintln(os.Stderr, "stub: file-answers requires a first and a re-ask path")
+			os.Exit(2)
+		}
+		path := os.Args[2]
+		if recordInvocation(prompt) > 1 {
+			path = os.Args[3]
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub: read answer:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(data)
 	case "reask-regroups-findings":
 		// The corrected answer carries the first answer's words exactly: the
 		// closing brace of the first finding is moved after the second one's

@@ -1,0 +1,28 @@
+{
+  "score": 0.62,
+  "verdict": "request_changes",
+  "summary": "Deletes five files and updates the two call sites; one major gap in the fallback path and two minor naming issues.",
+  "findings": [
+    {
+      "severity": "major",
+      "path": "internal/landing/worker.go",
+      "line": 214,
+      "title": "fallback path drops the verdict on a timeout",
+      "detail": "When the review backend times out, the fallback returns an empty result and the caller records it as clean. The timeout branch should return the error so the landing is held."
+    },
+    {
+      "severity": "minor",
+      "path": "internal/landing/worker.go",
+      "line": 88 c,
+      "title": "misleading variable name",
+      "detail": "resp holds the decoded verdict, not the raw HTTP response; the name reads as the transport layer."
+    },
+    {
+      "severity": "minor",
+      "path": "internal/review/rubric.go",
+      "line": 41,
+      "title": "rubric text repeats the summary field",
+      "detail": "The rubric asks for a summary that restates the findings; the findings already carry that content, so the field adds no information."
+    }
+  ]
+}

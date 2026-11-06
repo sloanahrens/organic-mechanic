@@ -400,8 +400,9 @@ func reaskCandidate(err error, answer string) (string, bool) {
 //
 // A run of letters is a candidate only when it stands outside a string and
 // removing it leaves valid JSON, which makes that word the text's one defect.
-// Text with no such word, or with two, reports false, and a number's exponent
-// (1e5) is part of the number, not a word.
+// Text with no such word, or with two, reports false. A number's exponent
+// (1e5) is part of the number, not a word, but a letter run glued to a number
+// (0.5c) is a word of its own.
 func withoutStrayWord(text string) (string, bool) {
 	var (
 		found string
@@ -413,9 +414,7 @@ func withoutStrayWord(text string) (string, bool) {
 		case c == '"':
 			i = stringEnd(text, i)
 		case isASCIIDigit(c):
-			for i < len(text) && isWordByte(text[i]) {
-				i++
-			}
+			i = numberEnd(text, i)
 		case isASCIILetter(c):
 			j := i
 			for j < len(text) && isWordByte(text[j]) {
@@ -434,6 +433,35 @@ func withoutStrayWord(text string) (string, bool) {
 		return "", false
 	}
 	return found, true
+}
+
+// numberEnd returns the index just past the JSON number that starts at i: its
+// digits, an optional fraction and an optional exponent, read the way
+// encoding/json reads them. A letter that follows is not part of the number.
+func numberEnd(text string, i int) int {
+	j := i
+	for j < len(text) && isASCIIDigit(text[j]) {
+		j++
+	}
+	if j+1 < len(text) && text[j] == '.' && isASCIIDigit(text[j+1]) {
+		j++
+		for j < len(text) && isASCIIDigit(text[j]) {
+			j++
+		}
+	}
+	if j < len(text) && (text[j] == 'e' || text[j] == 'E') {
+		k := j + 1
+		if k < len(text) && (text[k] == '+' || text[k] == '-') {
+			k++
+		}
+		if k < len(text) && isASCIIDigit(text[k]) {
+			for k < len(text) && isASCIIDigit(text[k]) {
+				k++
+			}
+			j = k
+		}
+	}
+	return j
 }
 
 func isASCIILetter(c byte) bool {

@@ -559,6 +559,18 @@ func TestWithoutStrayWord(t *testing.T) {
 			true,
 		},
 		{
+			"bare word glued to a number is its own word",
+			`{"score":0.5c}`,
+			`{"score":0.5}`,
+			true,
+		},
+		{
+			"bare word glued to an exponent is its own word",
+			`{"score":1e5c}`,
+			`{"score":1e5}`,
+			true,
+		},
+		{
 			"valid document has no stray word",
 			`{"verdict":"approve","summary":"ok","findings":[]}`,
 			"",
@@ -922,6 +934,72 @@ func TestRunReasksForAStrayWord(t *testing.T) {
 	}
 	if string(saved) != first {
 		t.Errorf("saved = %q, want the first answer %q", saved, first)
+	}
+}
+
+// TestRunReasksForAStrayWordFromASavedAnswer is om-lltp's acceptance on a
+// realistic answer: a multi-finding verdict with a bare letter after a
+// key:value pair, the shape of the object the landing worker rejected. The
+// re-ask returns the well-formed twin, so the verdict must be the one that twin
+// parses to, the re-ask must be announced, and the first answer's bytes must be
+// saved whole. The answer is synthetic: it has the shape the bead describes,
+// not a byte copy of the answer the landing worker rejected.
+func TestRunReasksForAStrayWordFromASavedAnswer(t *testing.T) {
+	rawPath := filepath.Join("testdata", "stray-word", "raw.txt")
+	wellformedPath := filepath.Join("testdata", "stray-word", "wellformed.txt")
+	absRaw, err := filepath.Abs(rawPath)
+	if err != nil {
+		t.Fatalf("abs %s: %v", rawPath, err)
+	}
+	absWellformed, err := filepath.Abs(wellformedPath)
+	if err != nil {
+		t.Fatalf("abs %s: %v", wellformedPath, err)
+	}
+	raw, err := os.ReadFile(rawPath)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	wellformed, err := os.ReadFile(wellformedPath)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	want, werr := verdict.Parse(wellformed)
+	if werr != nil {
+		t.Fatalf("well-formed twin does not parse: %v", werr)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("marshal well-formed verdict: %v", err)
+	}
+	dir := t.TempDir() // the backend's cwd, where the stub records its runs
+	rawDir := t.TempDir()
+
+	var res *verdict.Result
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "file-answers", absRaw, absWellformed}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	gotJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("marshal verdict: %v", err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Errorf("verdict = %s, want the well-formed answer's %s", gotJSON, wantJSON)
+	}
+	if n := invocationCount(t, dir); n != 2 {
+		t.Errorf("backend ran %d times, want 2: the request and exactly one re-ask", n)
+	}
+	if !strings.Contains(stderr, "re-asked the backend once") {
+		t.Errorf("stderr = %q, want the re-ask announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("the answer om could not read was not saved: %v", rerr)
+	}
+	if !bytes.Equal(saved, raw) {
+		t.Errorf("saved answer differs from the raw fixture: got %d bytes, want %d", len(saved), len(raw))
 	}
 }
 
