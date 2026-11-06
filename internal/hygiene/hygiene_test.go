@@ -218,6 +218,112 @@ func TestLineExcuseCoversOnlyTheHandle(t *testing.T) {
 	}
 }
 
+func TestBlockedWordInATrackedPathIsAFinding(t *testing.T) {
+	blocked := map[string]bool{HashWord(plantedName()): true}
+	clean := []byte("clean content\n")
+	docs := "docs/" + plantedName() + "-notes.md"
+	readme := "crew/" + plantedName() + "/readme.md"
+	fsys := fstest.MapFS{docs: {Data: clean}, readme: {Data: clean}}
+
+	findings, err := Scan(fsys, []string{docs, readme}, DefaultRules(), blocked, nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	want := []Finding{
+		{Path: docs, Rule: RuleBlockedWord},
+		{Path: readme, Rule: RuleBlockedWord},
+	}
+	if !slices.Equal(findings, want) {
+		t.Errorf("findings = %+v, want %+v", findings, want)
+	}
+	t.Run("two blocked words in one path are one finding", func(t *testing.T) {
+		path := "crew/" + plantedName() + "/" + plantedName() + ".md"
+		fsys := fstest.MapFS{path: {Data: clean}}
+		findings, err := Scan(fsys, []string{path}, DefaultRules(), blocked, nil)
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		want := []Finding{{Path: path, Rule: RuleBlockedWord}}
+		if !slices.Equal(findings, want) {
+			t.Errorf("findings = %+v, want %+v", findings, want)
+		}
+	})
+	t.Run("the GitHub handle is not excused in a path", func(t *testing.T) {
+		handleBlocked := map[string]bool{HashWord(plantedHandle()): true}
+		path := "mirror/github.com/" + plantedHandle() + "/readme.md"
+		fsys := fstest.MapFS{path: {Data: clean}}
+		findings, err := Scan(fsys, []string{path}, DefaultRules(), handleBlocked, nil)
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		want := []Finding{{Path: path, Rule: RuleBlockedWord}}
+		if !slices.Equal(findings, want) {
+			t.Errorf("findings = %+v, want %+v", findings, want)
+		}
+	})
+}
+
+func TestPathWordRuleIsWholeWord(t *testing.T) {
+	blocked := map[string]bool{HashWord(plantedName()): true}
+	name := plantedName()
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"docs/" + name + "-notes.md", true},
+		{"docs/" + name + "/readme.md", true},
+		{"a_" + name + "_b.md", true},
+		{"a." + name + ".md", true},
+		{"a/" + strings.ToUpper(name) + ".md", true},
+		{"docs/" + name + "2x.md", false},
+		{"x" + name + "/readme.md", false},
+		{"docs/" + name + "Config.md", false},
+		{"docs/" + name + "é.md", false},
+	}
+	for i, c := range cases {
+		t.Run(fmt.Sprintf("case %d", i), func(t *testing.T) {
+			fsys := fstest.MapFS{c.path: {Data: []byte("clean\n")}}
+			findings, err := Scan(fsys, []string{c.path}, DefaultRules(), blocked, nil)
+			if err != nil {
+				t.Fatalf("Scan: %v", err)
+			}
+			if got := len(findings) == 1; got != c.want {
+				t.Errorf("finding = %v, want %v (findings %+v)", got, c.want, findings)
+			}
+		})
+	}
+}
+
+func TestCleanPathsStillPass(t *testing.T) {
+	blocked := map[string]bool{HashWord(plantedName()): true}
+	clean := []byte("clean content\n")
+
+	t.Run("clean paths give no finding", func(t *testing.T) {
+		paths := []string{"docs/notes.md", "crew/alpha/readme.md"}
+		fsys := fstest.MapFS{paths[0]: {Data: clean}, paths[1]: {Data: clean}}
+		findings, err := Scan(fsys, paths, DefaultRules(), blocked, nil)
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		if len(findings) != 0 {
+			t.Errorf("findings = %+v, want none", findings)
+		}
+	})
+	t.Run("a blocked path and a clean path give exactly one", func(t *testing.T) {
+		blockedPath := "docs/" + plantedName() + "-notes.md"
+		cleanPath := "docs/notes.md"
+		fsys := fstest.MapFS{blockedPath: {Data: clean}, cleanPath: {Data: clean}}
+		findings, err := Scan(fsys, []string{blockedPath, cleanPath}, DefaultRules(), blocked, nil)
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		want := []Finding{{Path: blockedPath, Rule: RuleBlockedWord}}
+		if !slices.Equal(findings, want) {
+			t.Errorf("findings = %+v, want %+v", findings, want)
+		}
+	})
+}
+
 func TestScanRefusesUnreadableAndUnguardedInput(t *testing.T) {
 	blocked := map[string]bool{HashWord(plantedName()): true}
 
