@@ -1,0 +1,21 @@
+# Post-land check: runs the rig's gate on every push to main, so the town reads
+# main's health from a real result instead of a placeholder.
+#
+# Changing the live copy (.forgejo/workflows/post-land.yml) is a human step. The
+# workflow name and the job key form the status context "post-land / check (push)",
+# and renaming either one orphans the rig setting merge_queue.post_land_status_context.
+# fetch-tags is off because om stamps versions with git rev-parse HEAD, not tags.
+name: post-land
+on:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ci-base
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: false
+      - run: make gate
