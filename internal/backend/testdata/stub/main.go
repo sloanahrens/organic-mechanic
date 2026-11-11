@@ -189,6 +189,22 @@ func main() {
 		// malformed verdict. The document after it still has to be read.
 		fmt.Println("I checked lines [1-5 of the diff and here is my verdict:")
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"bracketed-prose","findings":[]}`)
+	case "prose-quote":
+		// An odd double quote in the prose before the document, the way a
+		// sentence quotes a fragment it never closes. The quote is prose, not
+		// the start of a string the object sits inside.
+		fmt.Println(`I looked at "the diff and here is my verdict:`)
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"prose-quote","findings":[]}`)
+	case "prose-code-braces":
+		// Balanced Go braces quoted in the prose before the document. The
+		// braces are not an object, so the document is still the only one.
+		fmt.Println("I checked `if err != nil { return }` and here is my verdict:")
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"prose-code-braces","findings":[]}`)
+	case "trailing-quote":
+		// An odd double quote after the document. Text after the object is
+		// not string state for the scanner to end inside.
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"trailing-quote","findings":[]}`)
+		fmt.Println(`Let me know if "that helps.`)
 	case "trailing-junk":
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 		fmt.Println("P.S. hope that helps")
