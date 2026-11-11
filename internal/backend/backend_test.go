@@ -152,6 +152,10 @@ func TestExtractSingleJSONObject(t *testing.T) {
 		{"braces in strings", nested, nested, [2]int{0, len(nested)}},
 		{"prose brackets after object", obj + "\nSee [1 and [2", obj, object(0)},
 		{"prose bracket before object", "Checked lines [1-5:\n" + obj, obj, object(len("Checked lines [1-5:\n"))},
+		{"unbalanced quote in prose before object", "I looked at \"the diff and here is my verdict:\n" + obj, obj, object(len("I looked at \"the diff and here is my verdict:\n"))},
+		{"unbalanced quote in prose after object", obj + "\nLet me know if \"that helps.", obj, object(0)},
+		{"code braces in prose before object", "I checked `if err != nil { return }` and here is my verdict:\n" + obj, obj, object(len("I checked `if err != nil { return }` and here is my verdict:\n"))},
+		{"unclosed brace in prose before object", "I see { here\n" + obj, "", [2]int{}},
 		{"array-wrapped object", "[" + obj + "]", obj, object(1)},
 		{"two objects", twoUp, "", [2]int{}},
 		{"two objects with prose between", "First " + obj + " or " + obj, "", [2]int{}},
@@ -201,6 +205,10 @@ func TestExtractSingleJSONObject(t *testing.T) {
 // the verdict after it, and one document wearing an array wrapper is one
 // document. What brackets cannot do is hide a second one — bracketed-second
 // is in TestRunBadOutput for exactly that reason.
+//
+// prose-quote, prose-code-braces and trailing-quote pin the scanner's string
+// state: an unbalanced quote in the prose is prose, and braces quoted in the
+// prose are not a second document, so the verdict beside them is still read.
 func TestRunExtractsVerdictFromProse(t *testing.T) {
 	cases := []struct {
 		mode string
@@ -210,6 +218,9 @@ func TestRunExtractsVerdictFromProse(t *testing.T) {
 		{"trailing", "trailing"},
 		{"nested-braces", "nested-braces"},
 		{"bracketed-prose", "bracketed-prose"},
+		{"prose-quote", "prose-quote"},
+		{"prose-code-braces", "prose-code-braces"},
+		{"trailing-quote", "trailing-quote"},
 		{"array-wrapped", "ok"},
 		{"trailing-junk", "ok"},
 		{"fenced-preamble", "ok"},

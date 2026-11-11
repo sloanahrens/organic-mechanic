@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,31 +21,78 @@ import (
 // basis for choosing a verdict, and picking one would be inventing the
 // answer the backend failed to give.
 //
-// The scan is deliberately narrow, and it reads braces only. Outside
-// string literals — including their escapes, so braces inside a JSON
-// string are content rather than structure — every brace must balance, a
-// closing brace with nothing open rejects the output outright, and exactly
-// one {...} region may open at the outermost level. Zero regions — the
-// output never got to a verdict — and more than one — the output is not a
-// single document, and om has no basis for preferring one — both return
-// ok=false, leaving the caller to report the output as malformed.
+// The scan reads braces only, and quotes only where they belong to a
+// region. Outside a {...} region every byte is prose, quotes included: a
+// sentence with an unbalanced double quote before or after the document
+// must not change how the document is read. Inside a region, string
+// literals — including their escapes, so braces inside a JSON string are
+// content rather than structure — are tracked, every brace must balance, and
+// a region that never closes is a cut document. A closing brace with nothing
+// open rejects the output outright.
+//
+// Each top-level region is a candidate. One region is the document. Several
+// regions are a document only when exactly one of them is valid JSON: prose
+// quoting code such as `if err != nil { return }` leaves a region that is
+// not an object, and the verdict is the one that parses. Two valid objects
+// are two documents, and om has no basis for preferring one, so they — and
+// an output with no region at all — return ok=false, leaving the caller to
+// report the output as malformed.
 //
 // Brackets carry no structure here. They are characters around the object
 // like any other, which is the point: prose reading "checked lines [1-5"
 // must not stop the verdict that follows it from being read, and a backend
 // that wraps its one document in [...] is answered the same way. What a
-// bracket cannot do is hide a second document — every complete object
-// counts toward the total wherever it sits — so an output holding two
-// verdicts stays malformed even when one of them is array-wrapped.
+// bracket cannot do is hide a second document — a region inside brackets is
+// a region like any other — so an output holding two verdicts stays
+// malformed even when one of them is array-wrapped.
 func extractSingleJSONObject(b []byte) ([]byte, [2]int, bool) {
+	var regions [][2]int
+	for i := 0; i < len(b); {
+		switch b[i] {
+		case '}':
+			return nil, [2]int{}, false
+		case '{':
+			end, ok := objectEnd(b, i)
+			if !ok {
+				return nil, [2]int{}, false
+			}
+			regions = append(regions, [2]int{i, end})
+			i = end
+		default:
+			i++
+		}
+	}
+	switch len(regions) {
+	case 0:
+		return nil, [2]int{}, false
+	case 1:
+		return b[regions[0][0]:regions[0][1]], regions[0], true
+	}
+	var (
+		valid  int
+		chosen [2]int
+	)
+	for _, r := range regions {
+		if json.Valid(b[r[0]:r[1]]) {
+			valid++
+			chosen = r
+		}
+	}
+	if valid != 1 {
+		return nil, [2]int{}, false
+	}
+	return b[chosen[0]:chosen[1]], chosen, true
+}
+
+// objectEnd returns the index just past the brace that closes the region
+// opened at b[start], reading string literals inside it so a brace in a
+// string does not count. It reports false when the region never closes.
+func objectEnd(b []byte, start int) (int, bool) {
 	var (
 		depth         int
 		inString, esc bool
-		start         = -1
-		found         int
-		first, last   int
 	)
-	for i := 0; i < len(b); i++ {
+	for i := start; i < len(b); i++ {
 		c := b[i]
 		if inString {
 			switch {
@@ -61,30 +109,15 @@ func extractSingleJSONObject(b []byte) ([]byte, [2]int, bool) {
 		case '"':
 			inString = true
 		case '{':
-			if depth == 0 {
-				start = i
-			}
 			depth++
 		case '}':
-			if depth == 0 {
-				return nil, [2]int{}, false
-			}
 			depth--
 			if depth == 0 {
-				// The region that opened at start has closed. Recording
-				// the span unconditionally is what keeps a region whose
-				// braces closed around other output from being mistaken
-				// for one that never opened: the count is the decision,
-				// and "start" is only ever read on a return to depth 0.
-				found++
-				first, last = start, i+1
+				return i + 1, true
 			}
 		}
 	}
-	if inString || depth != 0 || found != 1 {
-		return nil, [2]int{}, false
-	}
-	return b[first:last], [2]int{first, last}, true
+	return 0, false
 }
 
 // rawStdoutFile is a fixed name on purpose. The operator reads this file
