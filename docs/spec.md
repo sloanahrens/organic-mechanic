@@ -178,7 +178,10 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   parsed, so a document cut off inside prose is caught too, and it is a cut only when json
   says its input ended or when something is still open at the end (a brace or bracket, an
   unclosed string), never for a stray byte after a complete document — and an answer
-  holding no single document (prose only, or more than one object).
+  holding no single document (prose only, or more than one object). Several objects are one
+  document only when exactly one of them is valid JSON and no other could be a verdict: a
+  region that names the `"verdict"` key, or that parses once the punctuation repair runs, is a
+  possible verdict. Two valid objects, or a valid one beside a possible verdict, are malformed.
 
   The re-ask ends exactly one of four ways, and only the first is a verdict. A corrected
   answer is read through the same ladder as any other answer — extraction and punctuation
