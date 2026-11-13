@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -31,12 +32,18 @@ import (
 // open rejects the output outright.
 //
 // Each top-level region is a candidate. One region is the document. Several
-// regions are a document only when exactly one of them is valid JSON: prose
-// quoting code such as `if err != nil { return }` leaves a region that is
-// not an object, and the verdict is the one that parses. Two valid objects
-// are two documents, and om has no basis for preferring one, so they — and
-// an output with no region at all — return ok=false, leaving the caller to
-// report the output as malformed.
+// regions are a document only when exactly one of them is valid JSON and no
+// other could be a verdict: prose quoting code such as `if err != nil {
+// return }` leaves a region that is not an object and names no verdict, and
+// the verdict is the one that parses. A region that does not parse can still
+// be the verdict, since a trailing comma or a stray quote is the slip the
+// backends make and repairVerdict undoes it, so a region that names the
+// verdict key or parses once repaired is a possible verdict. Two valid
+// objects are two documents, and om has no basis for preferring one; a valid
+// object beside a possible verdict is the same kind of choice, because the
+// real answer may be the one that does not parse. Both return ok=false, as
+// does an output with no region at all, leaving the caller to report the
+// output as malformed.
 //
 // Brackets carry no structure here. They are characters around the object
 // like any other, which is the point: prose reading "checked lines [1-5"
@@ -69,19 +76,39 @@ func extractSingleJSONObject(b []byte) ([]byte, [2]int, bool) {
 		return b[regions[0][0]:regions[0][1]], regions[0], true
 	}
 	var (
-		valid  int
-		chosen [2]int
+		valid    int
+		chosen   [2]int
+		possible bool
 	)
 	for _, r := range regions {
-		if json.Valid(b[r[0]:r[1]]) {
+		span := b[r[0]:r[1]]
+		if json.Valid(span) {
 			valid++
 			chosen = r
+		} else if mayBeVerdict(span) {
+			possible = true
 		}
 	}
-	if valid != 1 {
+	if valid != 1 || possible {
 		return nil, [2]int{}, false
 	}
 	return b[chosen[0]:chosen[1]], chosen, true
+}
+
+// mayBeVerdict reports whether a region that does not parse as JSON could
+// still be the verdict. The slips the backends make are the ones
+// repairVerdict undoes, so the region is run through the same punctuation
+// scans and counts when that makes it valid JSON. A region that names the
+// verdict key counts as well, because that key is what makes an object a
+// verdict at all.
+func mayBeVerdict(span []byte) bool {
+	if bytes.Contains(span, []byte(`"verdict"`)) {
+		return true
+	}
+	escaped, _ := repairInnerQuotes(string(span))
+	noTrailingCommas, _ := repairTrailingCommas(escaped)
+	repaired, _ := repairSeparators(noTrailingCommas)
+	return json.Valid([]byte(repaired))
 }
 
 // objectEnd returns the index just past the brace that closes the region

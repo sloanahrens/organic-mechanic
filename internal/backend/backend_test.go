@@ -137,6 +137,9 @@ func TestExtractSingleJSONObject(t *testing.T) {
 	// Two-object rejection is the one the operator cares about most, so it
 	// is spelled out rather than assembled from a loop.
 	twoUp := obj + "\n\n" + obj
+	// slip is the real verdict with the trailing comma the backends write;
+	// it parses only after repairVerdict's punctuation scans.
+	slip := `{"score":0.2,"verdict":"request_changes","summary":"bad","findings":[],}`
 	object := func(start int) [2]int { return [2]int{start, start + len(obj)} }
 	cases := []struct {
 		name    string
@@ -160,6 +163,10 @@ func TestExtractSingleJSONObject(t *testing.T) {
 		{"two objects", twoUp, "", [2]int{}},
 		{"two objects with prose between", "First " + obj + " or " + obj, "", [2]int{}},
 		{"two objects, one array-wrapped", obj + "\n[" + obj + "]", "", [2]int{}},
+		{"quoted valid verdict before real verdict with trailing comma", "The earlier answer was " + obj + " but on reading the diff:\n" + slip, "", [2]int{}},
+		{"quoted valid verdict after real verdict with trailing comma", "The real one was " + slip + "\nThe earlier answer was " + obj, "", [2]int{}},
+		{"valid object beside unparseable region naming the verdict", obj + "\n{\"verdict\":\"request_changes\" and then prose}", "", [2]int{}},
+		{"valid object beside region that repairs to a non-verdict object", obj + "\n" + `{"score":0.2,"summary":"bad","findings":[],}`, "", [2]int{}},
 		{"unterminated object", "Here:\n" + obj[:len(obj)-1], "", [2]int{}},
 		{"stray closing brace", obj + "\n}", "", [2]int{}},
 		{"object closed around other output", "{[}{]}", "", [2]int{}},
