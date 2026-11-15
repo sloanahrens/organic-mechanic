@@ -263,8 +263,8 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
 - **KB enrichment**: optional. When a history-man binary is configured, om queries it for
   context related to the diff and includes results in the review prompt; when absent, om
   runs identically without it. The query contract belongs to history-man's spec.
-- **CI**: GitHub Actions on PR — test + lint jobs on the self-hosted runner; om added as
-  its own check once M1 lands (story 13). The landing gate runs on Forgejo:
+- **CI**: CI is the Forgejo gate (`.forgejo/workflows/gate.yml`) on the control cluster;
+  GitHub gets main by promotion only. The landing gate runs on Forgejo:
   `.forgejo/workflows/gate.yml` runs `make gate` (lint, then test) on every push to the
   candidate `land/**` branch, and its result is the required status context on `main`
   (docs/landing.md).
