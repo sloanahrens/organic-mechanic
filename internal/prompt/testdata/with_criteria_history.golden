@@ -95,6 +95,7 @@ no code fences. Schema:
   "findings": [
     {
       "severity": <"critical", "major", "minor", or "info">,
+      "class": <"behaviour", "design", "missing_test", "test_style", "comment", or "process">,
       "path": <string: file the finding is in>,
       "line": <integer: line in that file, or omit the key when the finding is not about one line>,
       "title": <string: short name of the issue>,
@@ -102,6 +103,15 @@ no code fences. Schema:
     }
   ]
 }
+
+Each finding's "class" names the kind of work it asks for. Use "behaviour" when
+the code does the wrong thing; "design" for a structure or contract choice;
+"missing_test" when a behaviour no test drives or asserts weakly; "test_style"
+for a test's shape, naming, duplication or fixture style that does not hide a
+behaviour; "comment" for a comment, doc or message's wording or accuracy; and
+"process" for a note about the commit body, the bead's constraints or gate,
+scope, or test-first order. A finding of class "process" is reported at
+severity "info".
 
 An empty findings array is valid for a clean change.
 
