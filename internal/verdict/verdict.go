@@ -32,6 +32,39 @@ const (
 	RequestChanges Decision = "request_changes"
 )
 
+// Class names the kind of work a finding asks for; the strings are shared with gastown.
+type Class string
+
+const (
+	ClassBehaviour   Class = "behaviour"
+	ClassDesign      Class = "design"
+	ClassMissingTest Class = "missing_test"
+	ClassTestStyle   Class = "test_style"
+	ClassComment     Class = "comment"
+	ClassProcess     Class = "process"
+)
+
+// Valid reports whether c is one of the six classes; the empty class is not.
+func (c Class) Valid() bool {
+	switch c {
+	case ClassBehaviour, ClassDesign, ClassMissingTest, ClassTestStyle, ClassComment, ClassProcess:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps a string that names a class and reads any other JSON
+// value as none, so no class value rejects the verdict.
+func (c *Class) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil && Class(s).Valid() {
+		*c = Class(s)
+	} else {
+		*c = ""
+	}
+	return nil
+}
+
 // DefaultThreshold is the score at or above which a review approves,
 // unless overridden by config.
 const DefaultThreshold = 0.60
@@ -53,6 +86,9 @@ type Finding struct {
 	Line     int      `json:"line,omitempty"`
 	Title    string   `json:"title"`
 	Detail   string   `json:"detail"`
+
+	// Class is the kind of work asked for; an absent or unknown one reads as "".
+	Class Class `json:"class,omitempty"`
 
 	// lineRead is what om read past in the "line" member — the reviewer's
 	// own text, when that member was present and not an integer — and nil

@@ -949,3 +949,47 @@ func TestApplyReworkRoundTouchesNothingElse(t *testing.T) {
 		t.Errorf("findings[0] severity = %q, want the prior finding's minor kept", got)
 	}
 }
+
+// TestClass pins the six names shared with gastown, and that Valid accepts exactly those.
+func TestClass(t *testing.T) {
+	for c, name := range map[Class]string{ClassBehaviour: "behaviour", ClassDesign: "design", ClassMissingTest: "missing_test",
+		ClassTestStyle: "test_style", ClassComment: "comment", ClassProcess: "process"} {
+		if string(c) != name || !c.Valid() {
+			t.Errorf("class %q: spelled %q want %q, Valid %v want true", c, string(c), name, c.Valid())
+		}
+	}
+	for _, c := range []Class{"", "nonsense", "Behaviour"} {
+		if c.Valid() {
+			t.Errorf("Class(%q).Valid() = true, want false", c)
+		}
+	}
+}
+
+// TestParseClass pins that Parse keeps a known class and reads an unknown or
+// absent one as empty, with the verdict valid and its severity untouched.
+func TestParseClass(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		member string // the class member, comma included; empty for absent
+		want   Class
+	}{
+		{"comment kept", `,"class":"comment"`, ClassComment},
+		{"unknown read as empty", `,"class":"nonsense"`, ""},
+		{"absent read as empty", ``, ""},
+		{"number read as empty", `,"class":5`, ""}, {"array read as empty", `,"class":["comment"]`, ""},
+		{"object read as empty", `,"class":{"a":1}`, ""}, {"null read as empty", `,"class":null`, ""}, {"bool read as empty", `,"class":true`, ""},
+	} {
+		doc := `{"score":0.85,"verdict":"approve","summary":"s","findings":[` +
+			`{"severity":"minor","path":"a.go","title":"t","detail":"d"` + tc.member + `}]}`
+		r, err := Parse([]byte(doc))
+		if err != nil {
+			t.Fatalf("%s: Parse: %v", tc.name, err)
+		}
+		if got := r.Findings[0].Class; got != tc.want {
+			t.Errorf("%s: Class = %q, want %q", tc.name, got, tc.want)
+		}
+		if got := r.Findings[0].Severity; got != SeverityMinor {
+			t.Errorf("%s: Severity = %q, want %q: a class never changes it", tc.name, got, SeverityMinor)
+		}
+	}
+}
