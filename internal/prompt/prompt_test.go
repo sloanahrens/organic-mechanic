@@ -907,3 +907,18 @@ func TestAssembleCommitsAreFencedAndUntrusted(t *testing.T) {
 		}
 	}
 }
+
+// TestPromptNamesTheClasses pins the finding classes (om-4d3k): the prompt
+// names all six class strings in quotes, so the reviewer can use them as
+// written.
+func TestPromptNamesTheClasses(t *testing.T) {
+	got, err := Assemble(Input{Depth: config.DepthQuick, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	for _, class := range []string{"behaviour", "design", "missing_test", "test_style", "comment", "process"} {
+		if !strings.Contains(got, `"`+class+`"`) {
+			t.Errorf("prompt does not name class %q", class)
+		}
+	}
+}
