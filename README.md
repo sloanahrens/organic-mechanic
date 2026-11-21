@@ -59,6 +59,7 @@ The contract:
      "findings": [
        {
          "severity": "minor",
+         "class": "behaviour",
          "path": "greet.go",
          "line": 3,
          "title": "Short name of the issue",
@@ -70,6 +71,10 @@ The contract:
 
    `score` is required, in `[0.0, 1.0]`. `verdict` is `"approve"` or
    `"request_changes"`. `severity` is `"critical"`, `"major"`, `"minor"`, or `"info"`;
+   `class` is optional and names the kind of work the finding asks for —
+   `"behaviour"`, `"design"`, `"missing_test"`, `"test_style"`, `"comment"`, or
+   `"process"` — and a minor finding of class `"process"` is reported at severity
+   `"info"`;
    `line` is optional, and a location written there that is not an integer is read
    rather than rejected (see below). An empty `findings` array is valid.
    `bead` is optional and appears only when the caller passed `--bead <id>`, in

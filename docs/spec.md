@@ -54,7 +54,7 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
 - **Core command**: `om review` against a base/head ref pair, a branch, or a diff on
   stdin. Depth flag mirrors gastown's `review_depth` vocabulary (quick/standard/deep).
 - **Verdict schema** (the CLI contract, JSON):
-  `{score: 0.0–1.0, verdict: "approve"|"request_changes", summary, findings: [{id, severity, path, line?, title, detail}], prior_findings?: {resolved, unresolved, regressed}, bead?: <id>}`.
+  `{score: 0.0–1.0, verdict: "approve"|"request_changes", summary, findings: [{id, severity, class?, path, line?, title, detail}], prior_findings?: {resolved, unresolved, regressed}, bead?: <id>}`.
   Verdict = score ≥ threshold. Threshold configurable, default 0.60 (gastown's
   aggregation "OK" line). `findings[].id` is derived by om (first 12 hex of
   sha256(path|title)), stable across runs, never supplied by the backend.
@@ -63,6 +63,15 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   is always itself valid `--prior-findings` input (ids never collide within
   one verdict); the first occurrence keeps the bare hash, so cross-run
   stability holds for the common one-finding-per-path+title case.
+  `findings[].class` names the kind of work a finding asks for: `behaviour`
+  (the code does the wrong thing), `design` (a structure or contract choice),
+  `missing_test` (a behaviour no test drives or asserts weakly), `test_style`
+  (a test's shape, naming, duplication or fixture style that does not hide a
+  behaviour), `comment` (a comment, doc or message's wording or accuracy) and
+  `process` (the commit body, the bead's constraints or gate, scope, or
+  test-first order). The class is optional; an absent or unknown one reads as
+  none and never fails the verdict. A minor finding of class `process` is
+  reported at severity `info`; no other severity and no score changes.
   `prior_findings` classifies ids from an `--prior-findings <file>` input
   (`om review --prior-findings <file> [--prior-head <sha>]`). Once that file
   names at least one finding, a classification the response carries must
