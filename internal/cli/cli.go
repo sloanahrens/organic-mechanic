@@ -503,6 +503,9 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		res.ApplyReworkRound(priorFindings)
 	}
 
+	// Minor process findings are reported at info in every round (om-ao8d).
+	res.ApplyClassRule()
+
 	// The bead is the caller's, never the reviewer's: Parse is not strict, so
 	// a backend that emits its own "bead" lands in this field, and assigning
 	// unconditionally is what stops a reviewer choosing which work item its

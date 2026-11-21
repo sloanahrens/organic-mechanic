@@ -1,15 +1,77 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
+
+// classRuleStubEnv marks this test binary as the stub reviewer backend.
+const classRuleStubEnv = "OM_TEST_CLASS_RULE_STUB"
+
+// classRuleVerdict answers one minor process finding and one minor comment
+// finding.
+const classRuleVerdict = `{"score":0.9,"verdict":"approve","summary":"s","findings":[` +
+	`{"severity":"minor","path":"a.go","title":"process note","detail":"d","class":"process"},` +
+	`{"severity":"minor","path":"a.go","title":"comment note","detail":"d","class":"comment"}]}`
+
+// TestMain answers as the stub reviewer when classRuleStubEnv is set.
+func TestMain(m *testing.M) {
+	if os.Getenv(classRuleStubEnv) != "" {
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		fmt.Print(classRuleVerdict)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestRunClassRuleDemotesProcessMinor reads the document a stub-backed review
+// writes: the process finding is info, the comment finding stays minor.
+func TestRunClassRuleDemotesProcessMinor(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv(classRuleStubEnv, "1")
+
+	out := filepath.Join(t.TempDir(), "verdict.json")
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-package a\n+package a // changed\n"
+	var stdout, stderr bytes.Buffer
+	code := runReview([]string{"-C", t.TempDir(), "--stdin", "--backend", os.Args[0], "--out", out},
+		strings.NewReader(diff), &stdout, &stderr)
+	if code != ExitApprove {
+		t.Fatalf("exit = %d, want %d; stderr:\n%s", code, ExitApprove, stderr.String())
+	}
+
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("reading the verdict document: %v", err)
+	}
+	var doc verdict.Result
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("parsing the verdict document: %v", err)
+	}
+	got := make([]verdict.Severity, len(doc.Findings))
+	for i, f := range doc.Findings {
+		got[i] = f.Severity
+	}
+	want := []verdict.Severity{verdict.SeverityInfo, verdict.SeverityMinor}
+	if !slices.Equal(got, want) {
+		t.Errorf("finding severities = %v, want %v (process minor demoted, comment minor kept)", got, want)
+	}
+}
 
 // writeCriteria stages content as a --criteria-file in a fresh temp dir and
 // returns its path.
