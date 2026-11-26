@@ -224,6 +224,107 @@ func use() {
 	}
 }
 
+// TestResolveRecordsTheCheck pins the line Resolve appends for each symbol of a
+// major it does not lower: where the check found the symbol's declaration, or
+// that the tree has none (om-12vl). A lowered finding keeps the existing note
+// alone, and a finding that names no symbol keeps its detail.
+func TestResolveRecordsTheCheck(t *testing.T) {
+	const (
+		diff     = "+\thelperVar := helperCall()\n"
+		original = "the change uses helperVar without declaring it"
+		title    = "helperVar is used but never declared"
+		optClaim = "b/b.go uses Options without declaring it"
+		optTitle = "Options is used but never declared"
+	)
+	major := func(path, claim, detail string) verdict.Finding {
+		return verdict.Finding{Severity: verdict.SeverityMajor, Path: path, Title: claim, Detail: detail}
+	}
+	helperAt := func(path string, line int, text string) fakeTree {
+		return fakeTree{occurrences: map[string][]Occurrence{"helperVar": {{Path: path, Line: line, Text: text}}}}
+	}
+
+	cases := []struct {
+		name       string
+		finding    verdict.Finding
+		changed    []string
+		tree       fakeTree
+		wantSev    verdict.Severity
+		wantDetail string
+		wantErr    bool
+	}{
+		{"declared in a changed file", major("client.go", title, original), []string{"decl.go"},
+			helperAt("decl.go", 41, "type helperVar struct{}"), verdict.SeverityMajor,
+			original + "\nom symbol check: helperVar: declared at decl.go:41 in the changed files", false},
+		{"declared in another directory", major("b/b.go", optTitle, optClaim), nil,
+			fakeTree{occurrences: map[string][]Occurrence{"Options": {{Path: "a/a.go", Line: 3, Text: "type Options struct{}"}}}}, verdict.SeverityMajor,
+			optClaim + "\nom symbol check: Options: declared at a/a.go:3 in another directory than the finding's", false},
+		{"declared in a test file", major("client.go", title, original), nil,
+			helperAt("a_test.go", 5, "func helperVar() {"), verdict.SeverityMajor,
+			original + "\nom symbol check: helperVar: declared at a_test.go:5, in a test file", false},
+		{"declared in the finding's directory, in no build the finding compiles with", major("b/b.go", optTitle, optClaim), nil,
+			fakeTree{
+				occurrences: map[string][]Occurrence{"Options": {{Path: "b/c.go", Line: 3, Text: "type Options struct{}"}}},
+				files:       map[string]string{"b/b.go": "//go:build linux\n\npackage p\n", "b/c.go": "//go:build !linux\n\npackage p\n"}},
+			verdict.SeverityMajor,
+			optClaim + "\nom symbol check: Options: declared at b/c.go:3, in the finding's directory", false},
+		{"no declaration in the tree", major("client.go", title, original), nil, fakeTree{}, verdict.SeverityMajor,
+			original + "\nom symbol check: helperVar: no declaration found in the tree", false},
+		{"one line per symbol", major("client.go", "helperVar and helperCall are used but not defined", original), []string{"decl.go"},
+			helperAt("decl.go", 3, "var helperVar = 1"), verdict.SeverityMajor,
+			original + "\nom symbol check: helperVar: declared at decl.go:3 in the changed files\nom symbol check: helperCall: no declaration found in the tree", false},
+		{"a lowered finding keeps the existing note only", major("client.go", title, original), nil,
+			helperAt("decl.go", 41, "type helperVar struct{}"), verdict.SeverityInfo,
+			original + " (om: helperVar at decl.go:41 — declared outside this change)", false},
+		{"a finding that names no symbol is unchanged", major("a.go", "the retry loop never resets", "helperVar is incremented once"), nil,
+			helperAt("decl.go", 3, "var helperVar = 1"), verdict.SeverityMajor, "helperVar is incremented once", false},
+		{"a failed lookup adds no line", major("client.go", title, original), nil,
+			fakeTree{lookupError: errors.New("not a repository")}, verdict.SeverityMajor, original, true},
+		{"a file that cannot be read for the note adds no line", major("client.go", "helperCall and helperVar are used but not defined", original), nil,
+			// helperCall is missing, so the claim stops before helperVar, whose note reads its declaration.
+			fakeTree{occurrences: map[string][]Occurrence{"helperVar": {{Path: "decl.go", Line: 3, Text: "\thelperVar = 1"}}}, readError: "decl.go"},
+			verdict.SeverityMajor, original, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := &verdict.Result{Findings: []verdict.Finding{c.finding}}
+			_, err := Resolve(res, c.changed, diff, c.tree)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("Resolve error = %v, want error %v", err, c.wantErr)
+			}
+			if got := res.Findings[0]; got.Severity != c.wantSev || got.Detail != c.wantDetail {
+				t.Errorf("got %s %q, want %s %q", got.Severity, got.Detail, c.wantSev, c.wantDetail)
+			}
+		})
+	}
+}
+
+// TestSymbolNoteFitsOneLine pins the 160-character limit: a path too long for
+// a symbol line is shortened from the front, and the line keeps its end.
+func TestSymbolNoteFitsOneLine(t *testing.T) {
+	const diff = "+\thelperVar := helperCall()\n"
+	long := strings.Repeat("deep/", 40) + "decl.go"
+	res := &verdict.Result{Findings: []verdict.Finding{{
+		Severity: verdict.SeverityMajor, Path: "b/b.go",
+		Title: "Options is used but never declared", Detail: "b/b.go uses Options without declaring it",
+	}}}
+	tree := fakeTree{occurrences: map[string][]Occurrence{"Options": {{Path: long, Line: 3, Text: "type Options struct{}"}}}}
+	if _, err := Resolve(res, nil, diff, tree); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	lines := strings.Split(res.Findings[0].Detail, "\n")
+	if len(lines) != 2 {
+		t.Fatalf("Detail has %d lines, want the claim and one symbol line: %q", len(lines), res.Findings[0].Detail)
+	}
+	line := lines[1]
+	if len(line) > 160 {
+		t.Errorf("symbol line is %d characters, want at most 160: %q", len(line), line)
+	}
+	if !strings.HasPrefix(line, "om symbol check: Options: declared at ...") ||
+		!strings.HasSuffix(line, ":3 in another directory than the finding's") {
+		t.Errorf("symbol line %q is not shortened from the front", line)
+	}
+}
+
 // TestResolve pins when a claim is lowered and, more importantly, every case
 // in which it is not.
 func TestResolve(t *testing.T) {
