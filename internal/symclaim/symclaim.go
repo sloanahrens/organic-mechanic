@@ -327,6 +327,10 @@ func containsSymbol(syms []string, tok string) bool {
 // lookup that fails lowers nothing and is returned as an error for the caller
 // to report — an unread tree is not an absent symbol, and it is not a
 // declaration either.
+//
+// A finding that is not lowered gets one line per symbol appended to its detail,
+// saying where the check found the symbol (om-12vl). Its severity does not
+// change with them, and a lookup that fails appends none.
 func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) ([]Outcome, error) {
 	changedFiles := make(map[string]bool, len(changed))
 	for _, f := range changed {
@@ -343,6 +347,7 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 		outcomes []Outcome
 		errs     []error
 	)
+	lookup := memoLookup(tree)
 	for i := range res.Findings {
 		f := &res.Findings[i]
 		if f.Severity != verdict.SeverityMajor {
@@ -352,12 +357,21 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 		if len(symbols) == 0 {
 			continue
 		}
-		found, ok, err := declaredOutside(symbols, f.Path, changedFiles, tree, read)
+		found, ok, err := declaredOutside(symbols, f.Path, changedFiles, lookup, read)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		if !ok {
+			lines, err := symbolNotes(symbols, f.Path, changedFiles, lookup, read)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if f.Detail != "" {
+				f.Detail += "\n"
+			}
+			f.Detail += strings.Join(lines, "\n")
 			continue
 		}
 		from := f.Severity
@@ -366,6 +380,27 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 		outcomes = append(outcomes, Outcome{ID: f.ID, From: from, Symbols: symbols, Found: found})
 	}
 	return outcomes, errors.Join(errs...)
+}
+
+// occurrencesFunc is the search of the review tree for the lines a symbol is on.
+type occurrencesFunc func(symbol string) ([]Occurrence, error)
+
+// memoLookup returns tree's search with each symbol's answer remembered, so the
+// lowering check and the note of a finding search the tree once per symbol. A
+// failed search is not remembered: its error is returned to the caller.
+func memoLookup(tree Tree) occurrencesFunc {
+	seen := make(map[string][]Occurrence)
+	return func(symbol string) ([]Occurrence, error) {
+		if occurrences, ok := seen[symbol]; ok {
+			return occurrences, nil
+		}
+		occurrences, err := tree.Occurrences(symbol)
+		if err != nil {
+			return nil, err
+		}
+		seen[symbol] = occurrences
+		return occurrences, nil
+	}
 }
 
 // addedFiles returns the text of every file the diff adds, as the "+" lines
@@ -404,10 +439,10 @@ func addedFiles(diffText string) map[string]string {
 // reports ok only when every symbol has one. read is the text of a file the
 // finding's checks need: the review tree's, or the diff's for a file the
 // change adds.
-func declaredOutside(symbols []string, findingPath string, changed map[string]bool, tree Tree, read func(string) (string, error)) ([]string, bool, error) {
+func declaredOutside(symbols []string, findingPath string, changed map[string]bool, lookup occurrencesFunc, read func(string) (string, error)) ([]string, bool, error) {
 	var found []string
 	for _, sym := range symbols {
-		occurrences, err := tree.Occurrences(sym)
+		occurrences, err := lookup(sym)
 		if err != nil {
 			return nil, false, fmt.Errorf("undeclared-symbol check for %q: %w", sym, err)
 		}
@@ -878,6 +913,100 @@ func shDeclares(line, symbol string) bool {
 	line = strings.TrimSpace(line)
 	return regexp.MustCompile(`^`+name+`\s*\(\)`).MatchString(line) ||
 		regexp.MustCompile(`^function\s+`+name+`\b`).MatchString(line)
+}
+
+// symbolNotes returns, for each symbol of a finding that is not lowered, the line
+// recording where the check found it. Changed files count here, because the line
+// says where a declaration is and not whether it counts. A file that cannot be
+// read is a lookup error like any other: no line is returned, so the detail
+// stays as it was, and the error is reported by the caller.
+func symbolNotes(symbols []string, findingPath string, changed map[string]bool, lookup occurrencesFunc, read func(string) (string, error)) ([]string, error) {
+	lines := make([]string, 0, len(symbols))
+	for _, sym := range symbols {
+		occurrences, err := lookup(sym)
+		if err != nil {
+			return nil, fmt.Errorf("undeclared-symbol check for %q: %w", sym, err)
+		}
+		line := symbolLine(sym, nil, "")
+		for _, occ := range occurrences {
+			isDecl, err := declarationShape(occ, sym, read)
+			if err != nil {
+				return nil, fmt.Errorf("undeclared-symbol check for %q: %w", sym, err)
+			}
+			if isDecl {
+				line = symbolLine(sym, &occ, placeOf(occ, findingPath, changed))
+				break
+			}
+		}
+		lines = append(lines, line)
+	}
+	return lines, nil
+}
+
+// declarationShape reports whether a tree line is written as a declaration of
+// sym, wherever it is. declares applies the same shape test, then the location.
+func declarationShape(occ Occurrence, sym string, read func(string) (string, error)) (bool, error) {
+	switch language(occ.Path) {
+	case "go":
+		return goDeclares(occ, sym, read)
+	case "sh":
+		return shDeclares(occ.Text, sym), nil
+	}
+	return false, nil
+}
+
+// placeOf is the phrase that ends a symbol line. The last case is a declaration
+// in the finding's own directory that does not resolve the name (another
+// package, build or language): the check saw it and did not count it.
+func placeOf(occ Occurrence, findingPath string, changed map[string]bool) string {
+	switch {
+	case changed[occ.Path]:
+		return " in the changed files"
+	case findingPath == "" || path.Dir(occ.Path) != path.Dir(findingPath):
+		return " in another directory than the finding's"
+	case strings.HasSuffix(occ.Path, "_test.go") && !strings.HasSuffix(findingPath, "_test.go"):
+		return ", in a test file"
+	}
+	return ", in the finding's directory"
+}
+
+// symbolNoteLimit is the longest symbol line, so each one reads as one line.
+const symbolNoteLimit = 160
+
+// symbolLine is "om symbol check: <symbol>: <where>". A path that pushes the line
+// past the limit is shortened from the front, which keeps the end of the path.
+// The line is cut only when the symbol alone is too long for it. The line is
+// ASCII: a path's other characters are written as '?'.
+func symbolLine(sym string, occ *Occurrence, place string) string {
+	head := "om symbol check: " + sym + ": "
+	if occ == nil {
+		// om reads Go and shell only, so "no declaration" means none it reads.
+		return head + "no declaration om reads found in the tree"
+	}
+	loc := fmt.Sprintf("%s:%d", asciiOnly(occ.Path), occ.Line)
+	line := head + "declared at " + loc + place
+	if excess := len(line) - symbolNoteLimit; excess > 0 {
+		if keep := len(loc) - excess - len("..."); keep > 0 {
+			loc = "..." + loc[len(loc)-keep:]
+			line = head + "declared at " + loc + place
+		}
+	}
+	if len(line) > symbolNoteLimit {
+		line = line[:symbolNoteLimit]
+	}
+	return line
+}
+
+// asciiOnly returns s with every rune that is not printable ASCII written as '?'.
+func asciiOnly(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < ' ' || r > '~' {
+			r = '?'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // note is the sentence appended to a lowered finding's detail, so a reader
