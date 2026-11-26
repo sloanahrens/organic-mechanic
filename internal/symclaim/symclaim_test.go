@@ -268,10 +268,16 @@ func TestResolveRecordsTheCheck(t *testing.T) {
 			verdict.SeverityMajor,
 			optClaim + "\nom symbol check: Options: declared at b/c.go:3, in the finding's directory", false},
 		{"no declaration in the tree", major("client.go", title, original), nil, fakeTree{}, verdict.SeverityMajor,
-			original + "\nom symbol check: helperVar: no declaration found in the tree", false},
+			original + "\nom symbol check: helperVar: no declaration om reads found in the tree", false},
+		{"a declaration in a language om does not read is not a declaration", major("client.go", title, original), nil,
+			fakeTree{occurrences: map[string][]Occurrence{"helperVar": {{Path: "helper.py", Line: 4, Text: "def helperVar():"}}}}, verdict.SeverityMajor,
+			original + "\nom symbol check: helperVar: no declaration om reads found in the tree", false},
+		{"a non-ASCII path is written in ASCII", major("b/b.go", optTitle, optClaim), nil,
+			fakeTree{occurrences: map[string][]Occurrence{"Options": {{Path: "dé/decl.go", Line: 3, Text: "type Options struct{}"}}}}, verdict.SeverityMajor,
+			optClaim + "\nom symbol check: Options: declared at d?/decl.go:3 in another directory than the finding's", false},
 		{"one line per symbol", major("client.go", "helperVar and helperCall are used but not defined", original), []string{"decl.go"},
 			helperAt("decl.go", 3, "var helperVar = 1"), verdict.SeverityMajor,
-			original + "\nom symbol check: helperVar: declared at decl.go:3 in the changed files\nom symbol check: helperCall: no declaration found in the tree", false},
+			original + "\nom symbol check: helperVar: declared at decl.go:3 in the changed files\nom symbol check: helperCall: no declaration om reads found in the tree", false},
 		{"a lowered finding keeps the existing note only", major("client.go", title, original), nil,
 			helperAt("decl.go", 41, "type helperVar struct{}"), verdict.SeverityInfo,
 			original + " (om: helperVar at decl.go:41 — declared outside this change)", false},
@@ -280,7 +286,7 @@ func TestResolveRecordsTheCheck(t *testing.T) {
 		{"a failed lookup adds no line", major("client.go", title, original), nil,
 			fakeTree{lookupError: errors.New("not a repository")}, verdict.SeverityMajor, original, true},
 		{"a file that cannot be read for the note adds no line", major("client.go", "helperCall and helperVar are used but not defined", original), nil,
-			// helperCall is missing, so the claim stops before helperVar, whose note reads its declaration.
+			// helperCall has no declaration, so the lowering check stops there; the note for helperVar then reads decl.go, which fails.
 			fakeTree{occurrences: map[string][]Occurrence{"helperVar": {{Path: "decl.go", Line: 3, Text: "\thelperVar = 1"}}}, readError: "decl.go"},
 			verdict.SeverityMajor, original, true},
 	}
@@ -295,6 +301,44 @@ func TestResolveRecordsTheCheck(t *testing.T) {
 				t.Errorf("got %s %q, want %s %q", got.Severity, got.Detail, c.wantSev, c.wantDetail)
 			}
 		})
+	}
+}
+
+// countingTree is a fakeTree that counts the searches Resolve makes for each
+// symbol, so a symbol the lowering check searched is not searched again for its note.
+type countingTree struct {
+	fakeTree
+	searches map[string]int
+}
+
+func (c countingTree) Occurrences(symbol string) ([]Occurrence, error) {
+	c.searches[symbol]++
+	return c.fakeTree.Occurrences(symbol)
+}
+
+// TestResolveLooksUpEachSymbolOnce pins that a not-lowered finding searches the
+// tree once per symbol: the lowering check and the note share that search (om-12vl).
+func TestResolveLooksUpEachSymbolOnce(t *testing.T) {
+	const diff = "+\thelperVar := helperCall()\n"
+	res := &verdict.Result{Findings: []verdict.Finding{{
+		Severity: verdict.SeverityMajor,
+		Path:     "client.go",
+		Title:    "helperVar and helperCall are used but not defined",
+		Detail:   "the change uses them",
+	}}}
+	tree := countingTree{
+		fakeTree: fakeTree{occurrences: map[string][]Occurrence{
+			"helperVar": {{Path: "decl.go", Line: 3, Text: "var helperVar = 1"}},
+		}},
+		searches: map[string]int{},
+	}
+	if _, err := Resolve(res, []string{"decl.go"}, diff, tree); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for _, sym := range []string{"helperVar", "helperCall"} {
+		if n := tree.searches[sym]; n != 1 {
+			t.Errorf("%s searched %d times, want 1", sym, n)
+		}
 	}
 }
 
