@@ -1,8 +1,9 @@
 // Package gitdiff acquires the unified diff and changed-file list that om
 // hands to prompt assembly. Three input forms: an explicit base/head ref
-// pair, a branch (compared against its merge-base with the default branch),
-// and a unified diff read from a stream (stdin). Git operations shell out to
-// the git binary; nothing here links a git library.
+// pair (diffed from their merge base), a branch (compared against its
+// merge-base with the default branch), and a unified diff read from a stream
+// (stdin). Git operations shell out to the git binary; nothing here links a
+// git library.
 package gitdiff
 
 import (
@@ -57,13 +58,15 @@ func diffArgs(extra ...string) []string {
 	return append([]string{"diff", "--no-color", "--no-ext-diff", "-M"}, extra...)
 }
 
-// extract produces the diff text and changed-file list between two revisions.
-func extract(dir, base, head string) (*Result, error) {
-	text, err := runGit(dir, diffArgs(base, head, "--")...)
+// extract produces the diff text and changed-file list from diffBase to head,
+// and the commit list of commitBase..head. The two bases differ for FromRefs,
+// whose diff starts at the merge base while its commit list stays base..head.
+func extract(dir, diffBase, commitBase, head string) (*Result, error) {
+	text, err := runGit(dir, diffArgs(diffBase, head, "--")...)
 	if err != nil {
 		return nil, err
 	}
-	namesOut, err := runGit(dir, diffArgs("--name-only", "-z", base, head, "--")...)
+	namesOut, err := runGit(dir, diffArgs("--name-only", "-z", diffBase, head, "--")...)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +76,7 @@ func extract(dir, base, head string) (*Result, error) {
 			files = append(files, f)
 		}
 	}
-	commits, err := commitLog(dir, base, head)
+	commits, err := commitLog(dir, commitBase, head)
 	if err != nil {
 		return nil, err
 	}
@@ -120,9 +123,29 @@ func parseLog(out string) []Commit {
 	return commits
 }
 
-// FromRefs extracts the diff between two explicit revisions.
+// FromRefs extracts a review range: the diff from the merge base of base and
+// head to head, and the commits in base..head. Starting the diff at the merge
+// base means work that landed on base after the branch point does not appear
+// as removed by head; when base is already an ancestor of head — a merged
+// tree — this is the same diff as the two tips.
 func FromRefs(dir, base, head string) (*Result, error) {
-	return extract(dir, base, head)
+	mb, err := mergeBase(dir, base, head)
+	if err != nil {
+		return nil, err
+	}
+	return extract(dir, mb, base, head)
+}
+
+// mergeBase returns the best common ancestor of base and head. A ref git
+// cannot resolve, or two histories with no common ancestor, is an error
+// naming both refs: there is no range to review, so it is never reported as
+// an empty diff or a two-tip diff.
+func mergeBase(dir, base, head string) (string, error) {
+	out, err := runGit(dir, "merge-base", base, head)
+	if err != nil {
+		return "", fmt.Errorf("no merge base of %s and %s: %w", base, head, err)
+	}
+	return strings.TrimSpace(out), nil
 }
 
 // FromBranch extracts a branch's own changes: the diff from its merge-base
@@ -137,7 +160,8 @@ func FromBranch(dir, branch string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return extract(dir, strings.TrimSpace(baseOut), branch)
+	mb := strings.TrimSpace(baseOut)
+	return extract(dir, mb, mb, branch)
 }
 
 // FromReader extracts a Result from unified diff text on a stream (stdin).

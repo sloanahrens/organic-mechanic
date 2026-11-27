@@ -5,6 +5,12 @@ structured verdict: score, findings, approve/request_changes, exit code carrying
 result. Designed to gate Gas Town landings via a formula overlay, so request_changes
 rides the existing send-back loop; equally usable standalone or as a CI step.
 
+**Diff source.** `om review --base <ref>` reviews what `--head` (default `HEAD`) added
+since the two refs' merge base: the diff runs from that merge base to `--head`, so work
+that landed on `<ref>` after the branch point is not reported as removed. When `<ref>` is already an ancestor of `--head` — as after merging the base
+into the branch — the diff is the same as a two-tip diff. Two refs with no common
+history are an error naming both, never an empty diff to review.
+
 **Legacy:** Gas Town's refinery gate flow is retired — see the [Status block](contrib/gastown/README.md#status-legacy-flow) for how landings are gated today.
 
 Spec: [docs/spec.md](docs/spec.md). Build: `make build` · test: `make test` · lint: `make lint` · pre-submit: `make gate` (lint then test).

@@ -115,6 +115,72 @@ func TestFromRefsRename(t *testing.T) {
 	}
 }
 
+func TestFromRefsMergeBaseAdvancedBase(t *testing.T) {
+	dir := initRepo(t)
+	git(t, dir, "checkout", "-b", "feature")
+	writeFile(t, dir, "feature.txt", "feature work\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "feature commit")
+	// Advance the base past the branch point. A two-tip diff would report
+	// mainline.txt as removed by the branch; a merge-base diff must not.
+	git(t, dir, "checkout", "main")
+	writeFile(t, dir, "mainline.txt", "later main work\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "main moves on")
+
+	res, err := FromRefs(dir, "main", "feature")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	if !strings.Contains(res.Text, "+feature work") {
+		t.Errorf("diff should contain the branch change:\n%s", res.Text)
+	}
+	if strings.Contains(res.Text, "mainline.txt") {
+		t.Errorf("diff must not show main's post-branch commit as removed by the branch:\n%s", res.Text)
+	}
+	if len(res.Files) != 1 || res.Files[0] != "feature.txt" {
+		t.Errorf("Files = %v, want [feature.txt]", res.Files)
+	}
+	if len(res.Commits) != 1 || res.Commits[0].Subject != "feature commit" {
+		t.Errorf("Commits = %+v, want only [feature commit]", res.Commits)
+	}
+}
+
+func TestFromRefsBaseAncestorMatchesTwoTip(t *testing.T) {
+	dir := initRepo(t)
+	git(t, dir, "checkout", "-b", "feature")
+	writeFile(t, dir, "feature.txt", "feature work\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "feature commit")
+
+	want := git(t, dir, "diff", "--no-color", "--no-ext-diff", "-M", "main", "feature", "--")
+
+	res, err := FromRefs(dir, "main", "feature")
+	if err != nil {
+		t.Fatalf("FromRefs: %v", err)
+	}
+	if res.Text != want {
+		t.Errorf("base an ancestor of head must equal the two-tip diff:\ngot:\n%s\nwant:\n%s", res.Text, want)
+	}
+}
+
+func TestFromRefsNoCommonHistory(t *testing.T) {
+	dir := initRepo(t)
+	git(t, dir, "checkout", "--orphan", "other")
+	git(t, dir, "rm", "-rf", ".")
+	writeFile(t, dir, "other.txt", "unrelated history\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "unrelated root")
+
+	_, err := FromRefs(dir, "main", "other")
+	if err == nil {
+		t.Fatal("FromRefs with no common history: want error, got nil")
+	}
+	if !strings.Contains(err.Error(), "main") || !strings.Contains(err.Error(), "other") {
+		t.Errorf("error should name both refs: %v", err)
+	}
+}
+
 func TestFromBranchUsesMergeBase(t *testing.T) {
 	dir := initRepo(t)
 	git(t, dir, "checkout", "-b", "feature")

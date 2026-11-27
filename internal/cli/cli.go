@@ -82,7 +82,8 @@ Usage:
 Review options:
   -C <dir>            repository directory (default "."); the reviewer
                       runs here, so its file tools read this tree
-  --base <ref>        review the diff from this ref to --head
+  --base <ref>        review --head's changes since its merge base
+                      with this ref (the diff starts at the merge base)
   --head <ref>        end of the --base diff (default "HEAD")
   --branch <name>     review the branch's changes since its merge-base
                       with the default branch
@@ -164,7 +165,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// other exit-2 path.
 	fs.SetOutput(io.Discard)
 	dir := fs.String("C", ".", "repository directory")
-	base := fs.String("base", "", "base ref of the diff")
+	base := fs.String("base", "", "base ref; the diff starts at its merge base with --head")
 	head := fs.String("head", "HEAD", "head ref of the diff")
 	branch := fs.String("branch", "", "branch to review against its merge-base")
 	useStdin := fs.Bool("stdin", false, "read a unified diff from stdin")
