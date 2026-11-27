@@ -47,6 +47,44 @@ func TestParseValid(t *testing.T) {
 	}
 }
 
+// TestParseFillsAMissingMinorTitle covers a complete verdict whose only defect
+// is a minor or info finding with no title (gt-ppcl1g: score 0.85, approve,
+// two minors, the second untitled): it parses, takes the detail's first line
+// cut to 80 runes as the title, and derives the id from that title.
+func TestParseFillsAMissingMinorTitle(t *testing.T) {
+	t.Parallel()
+
+	// "é" is two bytes: a byte-based cut would not yield 80 of them.
+	long := strings.Repeat("é", 90)
+
+	cases := []struct {
+		name, severity, detail, want string
+	}{
+		{"second minor", "minor", "Rename the local variable\nand update its callers.", "Rename the local variable"},
+		{"first line cut to 80 runes", "minor", long + "\nand more", strings.Repeat("é", 80)},
+		{"info finding", "info", "Mention the new flag.", "Mention the new flag."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			detail, err := json.Marshal(tc.detail)
+			if err != nil {
+				t.Fatalf("marshal detail: %v", err)
+			}
+			doc := `{"score":0.85,"verdict":"approve","summary":"Solid.","findings":[` +
+				`{"severity":"minor","path":"a.go","title":"Unclear name","detail":"Rename x."},` +
+				`{"severity":"` + tc.severity + `","path":"b.go","detail":` + string(detail) + `}]}`
+			r, err := Parse([]byte(doc))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if got := r.Findings[1]; got.Title != tc.want || got.ID != findingID("b.go", tc.want) {
+				t.Errorf("finding = {title %q, id %q}, want title %q with its derived id", got.Title, got.ID, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseInvalid(t *testing.T) {
 	finding := func(sev, path, title, detail string, line int) string {
 		b, _ := json.Marshal(map[string]any{
@@ -75,12 +113,16 @@ func TestParseInvalid(t *testing.T) {
 		{"missing summary", `{"score": 0.5, "verdict": "approve", "findings": []}`, "summary"},
 		{"invalid severity", doc(0.5, "approve", "s", finding("catastrophic", "a.go", "t", "d", 1)), "severity"},
 		{"missing finding path", doc(0.5, "approve", "s", finding("major", "", "t", "d", 1)), "path"},
-		{"missing finding title", doc(0.5, "approve", "s", finding("major", "a.go", "", "d", 1)), "title"},
+		{"major finding with no title", doc(0.5, "approve", "s", finding("major", "a.go", "", "d", 1)), "title"},
+		{"critical finding with no title", doc(0.5, "approve", "s", finding("critical", "a.go", "", "d", 1)), "title"},
+		{"minor finding with no title or detail", doc(0.5, "approve", "s", finding("minor", "a.go", "", "", 1)), "title"},
+		{"minor finding whose detail starts with a blank line", doc(0.5, "approve", "s", finding("minor", "a.go", "", "  \nand more", 1)), "title"},
 		{"missing finding detail", doc(0.5, "approve", "s", finding("major", "a.go", "t", "", 1)), "detail"},
 		{"negative finding line", doc(0.5, "approve", "s", finding("major", "a.go", "t", "d", -1)), "line"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := Parse([]byte(tc.input))
 			if err == nil {
 				t.Fatalf("Parse(%s) succeeded, want error mentioning %q", tc.input, tc.wantErr)
