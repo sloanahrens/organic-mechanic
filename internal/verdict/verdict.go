@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // Severity classifies how serious a finding is.
@@ -331,6 +332,38 @@ type Result struct {
 	PriorFindingsOmitted bool `json:"-"`
 }
 
+// derivedTitleRunes caps a title derived from a finding's detail.
+const derivedTitleRunes = 80
+
+// fillMissingTitles gives every minor or info finding that arrived without a
+// title the first line of its detail, cut to derivedTitleRunes runes. Parse
+// runs it before Validate and before deriving ids, so the id comes from the
+// filled title. A major or critical finding without a title still fails: one
+// that scores must say what it is about. So does a finding whose detail yields
+// no first line — no detail, or only whitespace — because a title of spaces is
+// not a title.
+//
+// A complete approve verdict was discarded over an untitled minor on
+// 2026-11-26 (gt-ppcl1g): a minor never takes a landing down on its own, so
+// the verdict is worth more than the refusal.
+func fillMissingTitles(findings []Finding) {
+	for i := range findings {
+		f := &findings[i]
+		if f.Title != "" {
+			continue
+		}
+		if f.Severity != SeverityMinor && f.Severity != SeverityInfo {
+			continue
+		}
+		line, _, _ := strings.Cut(f.Detail, "\n")
+		line = strings.TrimSpace(line)
+		if runes := []rune(line); len(runes) > derivedTitleRunes {
+			line = string(runes[:derivedTitleRunes])
+		}
+		f.Title = line
+	}
+}
+
 // Parse unmarshals a verdict document and validates it against the schema.
 func Parse(data []byte) (*Result, error) {
 	// Score needs a presence probe: 0.0 is a valid score, so a plain
@@ -348,6 +381,7 @@ func Parse(data []byte) (*Result, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, fmt.Errorf("verdict: parse: %w", err)
 	}
+	fillMissingTitles(r.Findings)
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
