@@ -133,6 +133,10 @@ Review options:
                       rebutted, open. Given to the reviewer as untrusted text;
                       the newest rounds are kept past 16 KiB, and a file over
                       64 KiB is refused
+  --followup          treat the change as the fix of an om follow-up bead: a
+                      review carrying only minor and info findings approves
+                      whatever the score, while a major or critical finding
+                      still decides on the score as usual
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -184,6 +188,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	policyFile := fs.String("policy-file", "", "file of the town's fixed review policy")
 	round := fs.Int("round", 0, "number of this review round of the work (1 or more)")
 	roundsFile := fs.String("rounds-file", "", "JSON array of the earlier rounds' findings and their outcomes")
+	followup := fs.Bool("followup", false, "the change is the fix of an om follow-up bead: minor and info findings do not withhold approval")
 	if err := fs.Parse(args); err != nil {
 		return failUsage(stderr, err.Error())
 	}
@@ -492,7 +497,17 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// severe finding still open allows — one code path for a review om
 	// changed and one it did not.
 	res.Score = verdict.Credited(res.Score, loweredFrom(lowered), res.Findings)
-	res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
+	// A follow-up fix answers a nit, so with --followup a review carrying
+	// only minor and info findings approves whatever the score, and any
+	// other finding hands the decision back to Derive; without the flag the
+	// score alone decides, as it always has (om-dacm). The findings read
+	// here are the ones symclaim left in res, so a finding om lowered counts
+	// at its lowered severity; Credited above moved only the score.
+	if *followup {
+		res.Verdict = verdict.DeriveFollowup(res.Score, cfg.Threshold, res.Findings)
+	} else {
+		res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
+	}
 
 	// With prior findings this is a rework round, and a finding new to it
 	// that is not major or critical is reported as info rather than scored —
