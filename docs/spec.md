@@ -169,7 +169,8 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   itself is the read-only confinement, which only the claude CLI's flags are known for,
   so a `backend` override naming the claude CLI or a wrapper around it gets those flags
   re-applied when it omits them (om-4ne) and refused when it reaches the spawn without
-  them. A non-claude backend is left exactly as configured. The other property no argv
+  them. A `claude-exec` subcommand wrapper (`gt daemon claude-exec ... -- -p ...`) counts
+  as a claude backend and gets the same flags appended after its `--` (om-k1yt). A non-claude backend is left exactly as configured. The other property no argv
   can express is where the spawn runs: `-C <dir>` roots the reviewer process in the
   checkout under review (its repo root), never in om's own cwd, so a backend whose file
   tools resolve repo-relative paths reads the tree the diff came from (om-bw2).

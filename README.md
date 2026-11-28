@@ -35,8 +35,10 @@ tool) ever loads, and `--permission-prompts none` so any tool call the allowlist
 doesn't cover is denied outright instead of hanging on a `PermissionRequest` prompt
 that has no UI to answer it; a local model works the same way. If a review needs to
 run tests, that's the refinery's job, not the reviewer's. Those flags are applied to
-**any** backend whose command names the `claude` CLI or a wrapper around it, whether
-it came from the default, a config file, or a flag override — an override that only
+**any** backend whose command names the `claude` CLI or a wrapper around it, or runs
+the `claude` CLI through a `claude-exec` subcommand (`gt daemon claude-exec ... -- -p ...`,
+where the program's own name says nothing about claude), whether it came from the
+default, a config file, or a flag override — an override that only
 exists to pick a different model still gets them, and one that spells out its own
 allowlist keeps it. A backend that isn't a claude CLI is left untouched (om has no
 way to know another CLI's flags), and `om` refuses to spawn a claude backend that
@@ -217,7 +219,7 @@ against the base commit's threshold this way (see [docs/landing.md](docs/landing
 |-------|---------|---------|
 | `threshold` | Score in `[0.0, 1.0]` at or above which a review approves | `0.6` |
 | `depth` | Default review depth: `quick`, `standard`, or `deep` | `standard` |
-| `backend` | **Operator config only** (user file or `--backend`; ignored in `.om.json`). Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out. A claude CLI or wrapper gets any of the default's read-only confinement flags it omits appended; any other backend is used exactly as written | `["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]` |
+| `backend` | **Operator config only** (user file or `--backend`; ignored in `.om.json`). Reviewer command as argv (program + args), run without a shell: prompt in, structured verdict out. A claude CLI, a wrapper around it, or a `claude-exec` subcommand wrapper gets any of the default's read-only confinement flags it omits appended; any other backend is used exactly as written | `["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"]` |
 | `timeout` | Positive whole seconds one backend run may take; expiry is an execution error (exit 2) | `300` |
 | `rubric` | Review criteria: `name` (required), positive `weight`, optional `guidance` passed to the review prompt | empty (generic review) |
 | `context` | Free-prose repo context, inline, injected into the review prompt as its own section | empty (section omitted) |

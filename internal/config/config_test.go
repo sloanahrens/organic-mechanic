@@ -285,6 +285,12 @@ func TestLoadHardensClaudeBackendOverrides(t *testing.T) {
 			wantBackend: []string{"claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"},
 		},
 		{
+			name:        "a gt daemon claude-exec wrapper gains the confinement after its --",
+			userFile:    `{"backend": ["gt", "daemon", "claude-exec", "--om-token-file", "/p", "--", "-p", "--model", "haiku"]}`,
+			wantBackend: append([]string{"gt", "daemon", "claude-exec", "--om-token-file", "/p", "--", "-p", "--model", "haiku"}, confinement...),
+			wantWarn:    true,
+		},
+		{
 			name:        "a non-claude backend is left alone",
 			userFile:    `{"backend": ["ollama", "run", "llama3"]}`,
 			wantBackend: []string{"ollama", "run", "llama3"},
@@ -377,6 +383,43 @@ func TestHardenBackendClaudeLikeBackends(t *testing.T) {
 		if got := HardenBackend(argv); !slices.Equal(got, argv) {
 			t.Errorf("HardenBackend(%v) = %v, want it unchanged", argv, got)
 		}
+	}
+}
+
+// TestHardenBackendSubcommandWrapper pins the claude-exec wrapper shape: the
+// gastown daemon runs its reviewer as `gt daemon claude-exec ... -- -p ...`,
+// where argv[0] is gt, so the program's name alone never says claude. The
+// flags are appended at the end of the argv, after the `--`, so they reach
+// the claude CLI. An argv whose later element only contains the text
+// claude-exec, or that is some other gt subcommand, is left unchanged.
+func TestHardenBackendSubcommandWrapper(t *testing.T) {
+	pod := []string{"gt", "daemon", "claude-exec", "--om-token-file", "/p"}
+	confinement := []string{"--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"}
+	tests := []struct {
+		name        string
+		argv        []string
+		wantBackend []string
+		unconfined  bool // ClaudeBackendUnconfined before hardening
+	}{
+		{"pod argv gains the flags after --", append(slices.Clone(pod), "--", "-p", "--model", "haiku"), append(slices.Clone(pod), "--", "-p", "--model", "haiku", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"), true},
+		{"claude-exec argv with no -- gains the flags", pod, append(slices.Clone(pod), confinement...), true},
+		{"other gt subcommand is left alone", []string{"gt", "daemon", "status"}, []string{"gt", "daemon", "status"}, false},
+		{"element that only contains claude-exec is left alone", []string{"gt", "daemon", "status", "--note=claude-exec"}, []string{"gt", "daemon", "status", "--note=claude-exec"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ClaudeBackendUnconfined(tt.argv); got != tt.unconfined {
+				t.Errorf("ClaudeBackendUnconfined(%v) = %v, want %v before hardening", tt.argv, got, tt.unconfined)
+			}
+			hardened := HardenBackend(tt.argv)
+			if !slices.Equal(hardened, tt.wantBackend) {
+				t.Errorf("HardenBackend(%v) = %v, want %v", tt.argv, hardened, tt.wantBackend)
+			}
+			if ClaudeBackendUnconfined(hardened) {
+				t.Errorf("ClaudeBackendUnconfined(%v) = true, want false after hardening", hardened)
+			}
+		})
 	}
 }
 
