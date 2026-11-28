@@ -325,3 +325,8 @@ round's scoring rule in the prompt and records the severity that rule implies, a
 recomputes the score. A file naming no findings (an empty array, or the flag unused) is
 round 1, where every finding is new by construction and nothing is rewritten — the prompt
 and the verdict for round 1 are byte-identical to before.
+
+**Follow-up fixes (`--followup`).** A caller reviewing the fix of an om follow-up bead
+passes `--followup`, and a review carrying only minor and info findings then approves
+whatever the score — the findings it answers were a nit, not grounds for a second trip
+through the gate — while a major or critical finding still decides on the score as usual.
