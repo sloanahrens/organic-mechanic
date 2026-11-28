@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
@@ -222,6 +223,10 @@ func Default() *Config {
 	}
 }
 
+// claudeExecSubcommand is the gt daemon subcommand that runs the claude CLI
+// for a reviewer (see isClaudeBackend).
+const claudeExecSubcommand = "claude-exec"
+
 // confinementFlags is Default()'s read-only confinement, as flag/value
 // pairs in the order Default() lists them (value empty when the flag takes
 // none). HardenBackend re-applies whichever of these a configured backend
@@ -256,8 +261,8 @@ var confinementFlags = []struct{ name, value string }{
 // recognized; appending them to a backend that does not speak them would
 // break the "any model behind any CLI is one config entry" contract
 // (docs/spec.md). A wrapper whose own name does not say claude — a shell
-// script named "reviewer", say — is not recognized either, and nothing in
-// the argv distinguishes it from a non-claude backend.
+// script named "reviewer", say — is not recognized either, unless it runs
+// the claude CLI through a claude-exec subcommand (see isClaudeBackend).
 func HardenBackend(argv []string) []string {
 	if !isClaudeBackend(argv) {
 		return argv
@@ -288,10 +293,15 @@ func ClaudeBackendUnconfined(argv []string) bool {
 
 // isClaudeBackend reports whether argv[0] names the claude CLI or a wrapper
 // around it, judged by the program's base name: "claude", "/path/to/claude",
-// and "/path/to/claude-deepseek-pro" all match.
+// and "/path/to/claude-deepseek-pro" all match. So does an argv with an
+// element equal to "claude-exec" (`gt daemon claude-exec ... -- -p ...`):
+// the flags HardenBackend appends land after the `--`, so they reach claude.
 func isClaudeBackend(argv []string) bool {
 	if len(argv) == 0 {
 		return false
+	}
+	if slices.Contains(argv, claudeExecSubcommand) {
+		return true
 	}
 	base := strings.ToLower(filepath.Base(argv[0]))
 
