@@ -637,6 +637,24 @@ func Derive(score, threshold float64) Decision {
 	return RequestChanges
 }
 
+// DeriveFollowup is the decision for the fix of a follow-up bead. Such a fix
+// is a nit fix, so a review carrying only minor and info findings — an empty
+// list included — approves whatever the score: the findings it answers were
+// not worth a second trip through the gate. Any other finding hands the
+// decision back to Derive, as does a severity this package does not know:
+// the follow-up exemption does not apply to it.
+func DeriveFollowup(score, threshold float64, findings []Finding) Decision {
+	for _, f := range findings {
+		switch f.Severity {
+		case SeverityMinor, SeverityInfo:
+			// A nit does not hold a follow-up fix back.
+		default:
+			return Derive(score, threshold)
+		}
+	}
+	return Approve
+}
+
 // SeverityWeight is the share of the score one finding of this severity takes
 // away — and so the credit the score gains back when om withdraws that
 // finding (om-uen). The three scored values are set by what the default bar

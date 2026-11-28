@@ -168,6 +168,51 @@ func TestDerive(t *testing.T) {
 	}
 }
 
+// TestDeriveFollowup pins the follow-up rule: only minor and info findings,
+// or none, approve a follow-up fix below the bar. Every other severity — and
+// one om does not know — leaves the decision to Derive, tested on both sides
+// of the threshold so a row cannot pass by ignoring the score.
+func TestDeriveFollowup(t *testing.T) {
+	const below, above = 0.10, 0.80
+	cases := []struct {
+		name      string
+		score     float64
+		threshold float64
+		findings  []Finding
+		want      Decision
+	}{
+		{"no findings below the threshold", below, DefaultThreshold, nil, Approve},
+		{"one minor below the threshold", below, DefaultThreshold,
+			[]Finding{{Severity: SeverityMinor}}, Approve},
+		{"minor and info below the threshold", below, DefaultThreshold,
+			[]Finding{{Severity: SeverityMinor}, {Severity: SeverityInfo}}, Approve},
+		{"critical below the threshold", below, DefaultThreshold,
+			[]Finding{{Severity: SeverityCritical}}, RequestChanges},
+		{"critical above the threshold", above, DefaultThreshold,
+			[]Finding{{Severity: SeverityCritical}}, Approve},
+		{"major below the threshold", below, DefaultThreshold,
+			[]Finding{{Severity: SeverityMajor}}, RequestChanges},
+		{"major above the threshold", above, DefaultThreshold,
+			[]Finding{{Severity: SeverityMajor}}, Approve},
+		{"minor beside a major below the threshold", below, DefaultThreshold,
+			[]Finding{{Severity: SeverityMinor}, {Severity: SeverityMajor}}, RequestChanges},
+		{"unknown severity below the threshold", below, DefaultThreshold,
+			[]Finding{{Severity: Severity("catastrophic")}}, RequestChanges},
+		{"unknown severity above the threshold", above, DefaultThreshold,
+			[]Finding{{Severity: Severity("catastrophic")}}, Approve},
+		{"empty severity below the threshold", below, DefaultThreshold,
+			[]Finding{{Severity: Severity("")}}, RequestChanges},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DeriveFollowup(tc.score, tc.threshold, tc.findings); got != tc.want {
+				t.Errorf("DeriveFollowup(%v, %v, %v) = %q, want %q",
+					tc.score, tc.threshold, tc.findings, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDefaultThreshold(t *testing.T) {
 	if DefaultThreshold != 0.60 {
 		t.Errorf("DefaultThreshold = %v, want 0.60", DefaultThreshold)
