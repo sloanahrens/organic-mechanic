@@ -7,6 +7,9 @@
 // symbol the diff uses but never redeclares usually lives in a file the diff
 // does not touch, which is exactly what a stacked bead looks like. A major
 // blocks a landing at any score, so each of those false claims costs a round.
+// A critical on a Go file is rechecked on the same terms (operator decision
+// 2026-11-27); a critical on any other file, and every minor and info finding,
+// is untouched.
 //
 // The claim is checked mechanically rather than argued with the reviewer: the
 // symbols it names are searched for in the review tree, and a finding is
@@ -309,12 +312,25 @@ func containsSymbol(syms []string, tok string) bool {
 	return false
 }
 
-// Resolve lowers every major finding whose undeclared-symbol claim the review
-// tree contradicts, and returns what it lowered. changed is the diff's
-// changed-file list: only a file outside it counts as a place the change does
-// not touch, which is what keeps a claim about a symbol the change itself
-// declares from being lowered. diffText is the change's unified diff, used to
-// read a plain lowercase name as a symbol.
+// rechecked reports whether a finding's undeclared-symbol claim is checked:
+// every major, and a critical whose path is a Go file (operator decision
+// 2026-11-27, after a critical "undefined symbols" finding rejected a landing
+// whose symbols were all declared in the review tree). A critical on any other
+// file, and every minor and info finding, is left untouched.
+func rechecked(f *verdict.Finding) bool {
+	if f.Severity == verdict.SeverityMajor {
+		return true
+	}
+	return f.Severity == verdict.SeverityCritical && strings.HasSuffix(f.Path, ".go")
+}
+
+// Resolve lowers every major finding, and every critical finding on a Go
+// file, whose undeclared-symbol claim the review tree contradicts, and returns
+// what it lowered. Every other finding is left as the reviewer wrote it.
+// changed is the diff's changed-file list: only a file outside it counts as a
+// place the change does not touch, which is what keeps a claim about a symbol
+// the change itself declares from being lowered. diffText is the change's
+// unified diff, used to read a plain lowercase name as a symbol.
 //
 // A finding is lowered only when every symbol it names is DECLARED outside
 // the changed files and in a place the name it writes could resolve — the
@@ -350,7 +366,7 @@ func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) 
 	lookup := memoLookup(tree)
 	for i := range res.Findings {
 		f := &res.Findings[i]
-		if f.Severity != verdict.SeverityMajor {
+		if !rechecked(f) {
 			continue
 		}
 		symbols := Symbols(f.Title, f.Detail, diffText)

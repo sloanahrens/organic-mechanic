@@ -1135,10 +1135,20 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 	// main before the feature branch, so the diff never mentions it and the
 	// checkout om reviews in has it. The declaration sits in the finding's own
 	// directory, which is the only place the unqualified name could resolve
-	// (om-zz7k). stubMode picks the reviewer's verdict.
-	stagedRepo := func(t *testing.T, stubMode string) string {
+	// (om-zz7k). stubMode picks the reviewer's verdict; extra replaces the
+	// stub argv when a test drives an answer file.
+	answerFile := func(t *testing.T, doc string) string {
 		t.Helper()
-		dir := initRepo(t, stubMode, nil)
+		p := filepath.Join(t.TempDir(), "verdict.json")
+		if err := os.WriteFile(p, []byte(doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	stagedRepo := func(t *testing.T, stubMode string, extra map[string]any) string {
+		t.Helper()
+		dir := initRepo(t, stubMode, extra)
 		writeFile(t, dir, "decl.go", "package greet\n\ntype failingWriter struct{}\n")
 		git(t, dir, "add", ".")
 		git(t, dir, "commit", "-m", "declare failingWriter")
@@ -1152,7 +1162,7 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 	}
 
 	t.Run("a false major alone no longer blocks the landing", func(t *testing.T) {
-		dir := stagedRepo(t, "undeclared")
+		dir := stagedRepo(t, "undeclared", nil)
 
 		res := runOM(t, dir, "", "review", "-C", dir, "--branch", "feature")
 		v := parseVerdict(t, res.stdout)
@@ -1250,7 +1260,7 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 	})
 
 	t.Run("a real major beside a lowered one still fails", func(t *testing.T) {
-		dir := stagedRepo(t, "undeclared-pair")
+		dir := stagedRepo(t, "undeclared-pair", nil)
 
 		res := runOM(t, dir, "", "review", "-C", dir, "--branch", "feature")
 		if res.exit != 1 {
@@ -1273,6 +1283,38 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 		}
 		if v.Verdict != verdict.RequestChanges {
 			t.Errorf("verdict = %q, want request_changes", v.Verdict)
+		}
+	})
+
+	t.Run("a critical declared outside the change is lowered and approves", func(t *testing.T) {
+		answer := answerFile(t, `{"score":0.0,"verdict":"request_changes","summary":"uses an undeclared symbol","findings":[{"severity":"critical","path":"client_test.go","line":6,"title":"failingWriter is used but never declared","detail":"the test uses failingWriter, which the diff never declares"}]}`)
+		dir := stagedRepo(t, "", map[string]any{"backend": []string{stubPath, "file-answers", answer, answer}})
+
+		res := runOM(t, dir, "", "review", "-C", dir, "--branch", "feature")
+		if res.exit != 0 {
+			t.Fatalf("exit = %d, want 0 — failingWriter is declared at decl.go:3\nstderr:\n%s", res.exit, res.stderr)
+		}
+		v := parseVerdict(t, res.stdout)
+		if len(v.Findings) != 1 || v.Findings[0].Severity != verdict.SeverityInfo {
+			t.Errorf("findings = %v, want the one critical lowered to info", v.Findings)
+		}
+		if v.Score != 1.0 || v.Verdict != verdict.Approve {
+			t.Errorf("score = %v verdict = %q, want 1.00 and approve — the only finding was withdrawn", v.Score, v.Verdict)
+		}
+	})
+
+	t.Run("a real major beside a lowered critical still fails", func(t *testing.T) {
+		answer := answerFile(t, `{"score":0.0,"verdict":"request_changes","summary":"two undeclared symbols","findings":[{"severity":"critical","path":"client_test.go","line":6,"title":"failingWriter is used but never declared","detail":"the test uses failingWriter, which the diff never declares"},{"severity":"major","path":"client_test.go","line":9,"title":"ghostSymbol is used but never declared","detail":"the test uses ghostSymbol, which nothing declares"}]}`)
+		dir := stagedRepo(t, "", map[string]any{"backend": []string{stubPath, "file-answers", answer, answer}})
+
+		res := runOM(t, dir, "", "review", "-C", dir, "--branch", "feature")
+		if res.exit != 1 {
+			t.Fatalf("exit = %d, want 1 — ghostSymbol is declared nowhere\nstderr:\n%s", res.exit, res.stderr)
+		}
+		v := parseVerdict(t, res.stdout)
+		if len(v.Findings) != 2 || v.Findings[0].Severity != verdict.SeverityInfo ||
+			v.Findings[1].Severity != verdict.SeverityMajor || v.Verdict != verdict.RequestChanges {
+			t.Fatalf("verdict = %q findings = %v, want request_changes with the real major kept", v.Verdict, v.Findings)
 		}
 	})
 
