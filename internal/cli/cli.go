@@ -470,7 +470,9 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// in — the same tree its Read/Grep/Glob saw — and lowers to info only a
 	// finding whose every named symbol is DECLARED, in a file outside the
 	// changed set. A symbol the tree does not declare, or a tree om cannot
-	// read, leaves the finding at the severity the reviewer gave it.
+	// read, leaves the finding at the severity the reviewer gave it. A
+	// critical finding on a Go file is rechecked the same way (om-wirf); a
+	// critical on any other file is not.
 	lowered, lerr := symclaim.Resolve(res, diff.Files, diff.Text, reviewTree{root: root})
 	for _, o := range lowered {
 		fmt.Fprintf(stderr, "om: finding %s lowered to info: %s — declared outside the change\n",

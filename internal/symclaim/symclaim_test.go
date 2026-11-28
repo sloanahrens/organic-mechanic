@@ -379,6 +379,12 @@ func TestResolve(t *testing.T) {
 		Title:    "helperVar is used but never declared",
 		Detail:   "the change uses helperVar without declaring it",
 	}
+	critical := func(path, title, detail string) verdict.Finding {
+		return verdict.Finding{Severity: verdict.SeverityCritical, Path: path, Title: title, Detail: detail}
+	}
+	declared := fakeTree{occurrences: map[string][]Occurrence{
+		"helperVar": {{Path: "decl.go", Line: 3, Text: "var helperVar = 1"}},
+	}}
 
 	cases := []struct {
 		name       string
@@ -388,6 +394,7 @@ func TestResolve(t *testing.T) {
 		tree       fakeTree
 		wantSev    []verdict.Severity
 		wantDetail string // substring required on the finding lowered
+		wantNoNote bool
 		wantID     string
 		wantErr    bool
 	}{
@@ -665,17 +672,47 @@ func TestResolve(t *testing.T) {
 			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
-			name: "a critical is not lowered",
-			findings: []verdict.Finding{{
-				Severity: verdict.SeverityCritical,
-				Path:     "a.go",
-				Title:    "helperVar is used but never declared",
-				Detail:   "the build breaks",
-			}},
-			tree: fakeTree{occurrences: map[string][]Occurrence{
-				"helperVar": {{Path: "decl.go", Line: 3, Text: "var helperVar = 1"}},
-			}},
-			wantSev: []verdict.Severity{verdict.SeverityCritical},
+			// Operator decision 2026-11-27: a critical on a Go file is
+			// rechecked like a major, because a critical blocks a landing.
+			name:       "a critical on a Go file is lowered like a major",
+			findings:   []verdict.Finding{critical("a.go", "helperVar is used but never declared", "the build breaks")},
+			tree:       declared,
+			wantSev:    []verdict.Severity{verdict.SeverityInfo},
+			wantDetail: "helperVar at decl.go:3 — declared outside this change",
+		},
+		{
+			name:       "a critical with a missing symbol keeps critical and the notes",
+			findings:   []verdict.Finding{critical("a.go", "helperVar and helperCall are used but not defined", "two names")},
+			tree:       declared,
+			wantSev:    []verdict.Severity{verdict.SeverityCritical},
+			wantDetail: "om symbol check: helperCall: no declaration om reads found in the tree",
+		},
+		{
+			name:       "a critical declared only in a changed file keeps critical",
+			findings:   []verdict.Finding{critical("a.go", "helperVar is used but never declared", "the build breaks")},
+			changed:    []string{"decl.go"},
+			tree:       declared,
+			wantSev:    []verdict.Severity{verdict.SeverityCritical},
+			wantDetail: "om symbol check: helperVar: declared at decl.go:3 in the changed files",
+		},
+		{
+			name:       "an unread tree keeps a critical and adds no note",
+			findings:   []verdict.Finding{critical("a.go", "helperVar is used but never declared", "the build breaks")},
+			tree:       fakeTree{lookupError: errors.New("not a repository")},
+			wantSev:    []verdict.Severity{verdict.SeverityCritical},
+			wantNoNote: true,
+			wantErr:    true,
+		},
+		{
+			// A search would hit the error, so no error proves neither
+			// finding was searched.
+			name: "a critical on a shell file or with no path is never searched",
+			findings: []verdict.Finding{
+				critical("bin/run.sh", "canonicalPath is used but never declared", "the script calls it"),
+				critical("", "helperVar is used but never declared", "the build breaks"),
+			},
+			tree:    fakeTree{lookupError: errors.New("searched")},
+			wantSev: []verdict.Severity{verdict.SeverityCritical, verdict.SeverityCritical},
 		},
 		{
 			name: "a finding that makes no claim is untouched",
@@ -694,6 +731,7 @@ func TestResolve(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			original := c.findings[0].Detail
+			originalSev := c.findings[0].Severity
 			res := &verdict.Result{Findings: c.findings}
 			text := diff
 			if c.diff != "" {
@@ -716,12 +754,16 @@ func TestResolve(t *testing.T) {
 					t.Errorf("lowered detail lost the reviewer's own text %q: %q", original, res.Findings[0].Detail)
 				}
 			}
+			if c.wantNoNote && res.Findings[0].Detail != original {
+				t.Errorf("detail = %q, want the reviewer's own text untouched", res.Findings[0].Detail)
+			}
 			if len(outcomes) > 0 {
 				if res.Findings[0].Severity != verdict.SeverityInfo {
 					t.Errorf("outcome reported for a finding that was not lowered")
 				}
-				if outcomes[0].From != verdict.SeverityMajor {
-					t.Errorf("outcome From = %q, want the severity it was lowered from", outcomes[0].From)
+				if outcomes[0].From != originalSev {
+					t.Errorf("outcome From = %q, want %q, the severity it was lowered from",
+						outcomes[0].From, originalSev)
 				}
 			}
 		})

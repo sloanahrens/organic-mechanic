@@ -123,7 +123,8 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   in and asks for the evidence a claim about the tree needs (the declaration as
   `file:line`, or the search that found no declaration); it offers no severity cap for
   an unverified claim. After the verdict om checks the claim itself: for a `major`
-  finding whose title or detail says symbols are undeclared, om searches the review
+  finding whose title or detail says symbols are undeclared, and for a `critical` one
+  on a `.go` file (operator decision 2026-11-27), om searches the review
   tree (`git grep -w`, untracked files included) and lowers the finding to `info` only
   when every symbol it names is DECLARED in a file outside the changed set and in a
   place the name it writes could resolve: the finding's own language and directory,
@@ -134,8 +135,10 @@ resumes its branch and fixes. The loop is gastown's; the judgment is om's.
   declaration line, a name defined in a `const`/`var` group, a shell function
   definition — never a bare mention: a call site, a comment or a string that names the
   symbol leaves the finding at the severity the reviewer gave it, and so does a file
-  in a language om has no pattern for. A symbol the tree does not declare keeps its
-  severity, so a real defect stays a major; a search or a file read om cannot complete
+  in a language om has no pattern for. A `critical` on a file in another language, or
+  one that names no file, and every `minor` and `info` finding are left untouched: no
+  search, no note. A symbol the tree does not declare keeps its severity, so a real
+  defect stays a major or a critical; a search or a file read om cannot complete
   lowers nothing and warns on stderr, because an unread tree is not an absent symbol
   and not a declaration either. The lowering reaches the landing: the score is
   credited with the weight of each withdrawn finding (`critical` 1.0, `major` 0.5,
