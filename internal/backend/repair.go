@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
@@ -68,6 +69,56 @@ func proseFollows(s string, i int) bool {
 		i++
 	}
 	return i < len(s) && (isASCIILetter(s[i]) || isASCIIDigit(s[i]))
+}
+
+// repairInvalidEscapes returns s with every backslash inside a string value
+// that begins no valid JSON escape doubled, and the number doubled. It exists
+// because of gt-7za3ng (om-bfrl, 2026-11-29): a summary quoting a backslash
+// before a backtick is not JSON, so an approve at 0.9 failed to parse. The
+// doubled backslash keeps the characters the reviewer wrote. Valid escapes and
+// bytes outside a string are left as written. A doubled backslash is never
+// followed by a quote or a backslash, so the string boundaries the other scans
+// read do not move.
+func repairInvalidEscapes(s string) (string, int) {
+	var (
+		b        = make([]byte, 0, len(s))
+		doubled  int
+		inString bool
+	)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case !inString:
+			inString = c == '"'
+		case c == '"':
+			inString = false
+		case c == '\\' && validEscapeAt(s, i):
+			b = append(b, c, s[i+1])
+			i++
+			continue
+		case c == '\\':
+			b = append(b, '\\')
+			doubled++
+		}
+		b = append(b, c)
+	}
+	return string(b), doubled
+}
+
+// validEscapeAt reports whether the backslash at s[i] begins a valid JSON
+// escape: one of \" \\ \/ \b \f \n \r \t, or \u with four hex digits.
+func validEscapeAt(s string, i int) bool {
+	if i+1 >= len(s) {
+		return false
+	}
+	switch s[i+1] {
+	case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+		return true
+	case 'u':
+		_, err := strconv.ParseUint(s[i+2:min(i+6, len(s))], 16, 16)
+		return i+6 <= len(s) && err == nil
+	}
+	return false
 }
 
 // repairTrailingCommas returns s with every comma removed whose next
@@ -452,13 +503,14 @@ func scalarEnd(s string, i int) int {
 // look for in the saved bytes.
 type repairs struct {
 	quotes   int // quotes written inside a string value and escaped
+	escapes  int // backslashes inside a string value doubled: they began no valid escape
 	commas   int // trailing commas removed before a closing brace or bracket
 	inserted int // commas inserted between two members of an object
 	brackets int // closing brackets removed from inside an object
 }
 
 func (r repairs) any() bool {
-	return r.quotes > 0 || r.commas > 0 || r.inserted > 0 || r.brackets > 0
+	return r.quotes > 0 || r.escapes > 0 || r.commas > 0 || r.inserted > 0 || r.brackets > 0
 }
 
 // repairVerdict is the one repair attempt Run makes on a document whose
@@ -476,21 +528,22 @@ func (r repairs) any() bool {
 // about protecting valid documents: neither scanner changes a document that
 // parses.
 //
-// The three scans run in sequence. Inner quotes go first, because an
-// unescaped quote in prose moves every string boundary after it, and both
-// scans below read string boundaries. Trailing commas come next, because a
-// document carrying both shapes has to lose its comma before the separator
-// scan can read the pair it sits between (see repairSeparators). A scan that
-// cannot place the text returns it unchanged, so the other scans' work still
-// stands.
+// The four scans run in sequence. Inner quotes go first, because an
+// unescaped quote in prose moves every string boundary after it, and the
+// scans below read string boundaries. Invalid escapes come next, so a quote
+// the first scan escaped is a valid escape the second leaves alone. Trailing
+// commas follow, before the separator scan reads the pair they sit between
+// (see repairSeparators). A scan that cannot place the text returns it
+// unchanged.
 func repairVerdict(text string, priorFindingIDs []string, cause error) (*verdict.Result, repairs, bool) {
 	if !isJSONSyntaxError(cause) {
 		return nil, repairs{}, false
 	}
-	escaped, quotes := repairInnerQuotes(text)
+	quoted, quotes := repairInnerQuotes(text)
+	escaped, escapes := repairInvalidEscapes(quoted)
 	noTrailingCommas, commas := repairTrailingCommas(escaped)
 	repaired, seps := repairSeparators(noTrailingCommas)
-	rep := repairs{quotes: quotes, commas: commas, inserted: seps.inserted, brackets: seps.removed}
+	rep := repairs{quotes: quotes, escapes: escapes, commas: commas, inserted: seps.inserted, brackets: seps.removed}
 	if !rep.any() {
 		return nil, repairs{}, false
 	}
@@ -536,6 +589,10 @@ func warnRepairedVerdict(dir string, raw []byte, rep repairs, file string) {
 	if rep.quotes > 0 {
 		fmt.Fprintf(os.Stderr, "om: repaired verdict: escaped %d unescaped %s written inside a string value\n",
 			rep.quotes, plural(rep.quotes, "quote", "quotes"))
+	}
+	if rep.escapes > 0 {
+		fmt.Fprintf(os.Stderr, "om: repaired verdict: doubled %d %s inside a string value that began no valid JSON escape\n",
+			rep.escapes, plural(rep.escapes, "backslash", "backslashes"))
 	}
 	if rep.commas > 0 {
 		fmt.Fprintf(os.Stderr, "om: repaired verdict: removed %d trailing %s before a closing brace or bracket\n",
