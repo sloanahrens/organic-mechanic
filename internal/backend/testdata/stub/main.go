@@ -272,6 +272,11 @@ func main() {
 		// "invalid character '\"' after object key:value pair" (gt-tpg0p.39,
 		// 2026-10-30). The document is otherwise the one the reviewer meant.
 		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major" "findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
+	case "invalid-escape":
+		// A summary quoting `a\`b`: JSON has no \` escape (om-bfrl). The
+		// invocation is recorded so the test can see there was no re-ask.
+		recordInvocation(prompt)
+		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"the code is ` + "`a\\`b`" + ` here","findings":[]}`)
 	case "reask-after-repair", "reask-fails":
 		// The first request yields no verdict — an object whose syntax the
 		// punctuation repair cannot fix in reask-after-repair, prose in

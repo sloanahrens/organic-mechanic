@@ -930,6 +930,84 @@ func TestRepairVerdictRefusesUnplaceableQuotes(t *testing.T) {
 	}
 }
 
+// TestRepairInvalidEscapes covers om-bfrl's shape: a backslash in a string
+// value that begins no JSON escape. Each is doubled and counted; valid escapes,
+// a backslash outside a string, and an escaped backslash before a letter stay.
+func TestRepairInvalidEscapes(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+		n              int
+	}{
+		{"backslash before a backtick", "{\"s\":\"`a\\`b`\"}", "{\"s\":\"`a\\\\`b`\"}", 1},
+		{"backslash before a space", `{"s":"a\ b"}`, `{"s":"a\\ b"}`, 1},
+		{"backslash before a letter", `{"s":"C:\dir"}`, `{"s":"C:\\dir"}`, 1},
+		{"u without four hex digits", `{"s":"\u123"}`, `{"s":"\\u123"}`, 1},
+		{"valid and invalid mixed", `{"s":"\b\d"}`, `{"s":"\b\\d"}`, 1},
+		{"every valid escape kept", `{"s":"\" \\ \/ \b \f \n \r \t \u00e9 \u00E9"}`, `{"s":"\" \\ \/ \b \f \n \r \t \u00e9 \u00E9"}`, 0},
+		{"escaped backslash before a letter", `{"s":"\\d"}`, `{"s":"\\d"}`, 0},
+		{"backslash outside a string", `[\d,"x"]`, `[\d,"x"]`, 0},
+		{"each string counted", `{"a":"\d","b":"\e"}`, `{"a":"\\d","b":"\\e"}`, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, n := repairInvalidEscapes(tc.in); got != tc.want || n != tc.n {
+				t.Errorf("repairInvalidEscapes(%s) = %s, %d; want %s, %d", tc.in, got, n, tc.want, tc.n)
+			}
+		})
+	}
+}
+
+// TestRepairVerdictRefusesUnparseableEscapes: the doubled backslash is kept only
+// when the repaired text parses. A bare word left in the same answer is still a
+// syntax error, so no verdict comes back and the parse error stands.
+func TestRepairVerdictRefusesUnparseableEscapes(t *testing.T) {
+	const text = `{"score":0.5,"verdict":approve,"summary":"a \d","findings":[]}`
+	cause := json.Unmarshal([]byte(text), new(any))
+	if cause == nil {
+		t.Fatalf("fixture parses as written; it is not a failing answer")
+	}
+	if res, rep, ok := repairVerdict(text, nil, cause); ok {
+		t.Errorf("repairVerdict = %+v, %+v, ok; want no repair", res, rep)
+	}
+}
+
+// TestRunRepairsInvalidEscapesWithoutARespawn is om-bfrl's acceptance: a summary
+// quoting a backslash before a backtick yields the first answer's verdict with
+// no re-ask, the repair announced on stderr, and the bytes that failed saved.
+func TestRunRepairsInvalidEscapesWithoutARespawn(t *testing.T) {
+	const (
+		want = "the code is `a\\`b` here" // one backslash, as the reviewer wrote it
+		raw  = `{"score":0.9,"verdict":"approve","summary":"the code is ` + "`a\\`b`" + ` here","findings":[]}` + "\n"
+	)
+	dir := t.TempDir()    // the backend's cwd, where the stub counts its runs
+	rawDir := t.TempDir() // where this run's backend-output artifacts go
+
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = Run(context.Background(), []string{stubPath, "invalid-escape"}, dir, "the original prompt", nil, Options{RawDir: rawDir})
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Verdict != verdict.Approve || res.Score != 0.9 || res.Summary != want {
+		t.Errorf("verdict = %q %v %q, want approve 0.9 %q", res.Verdict, res.Score, res.Summary, want)
+	}
+	if n := invocationCount(t, dir); n != 1 {
+		t.Errorf("backend ran %d times, want 1: the repair must not cost a re-ask", n)
+	}
+	if !strings.Contains(stderr, "doubled 1 backslash inside a string value") {
+		t.Errorf("stderr = %q, want the repair announced", stderr)
+	}
+	saved, rerr := os.ReadFile(filepath.Join(rawDir, rawStdoutFile))
+	if rerr != nil {
+		t.Fatalf("raw stdout not persisted: %v", rerr)
+	}
+	if string(saved) != raw || json.Valid(saved) {
+		t.Errorf("saved = %q, want the backend's own unparsed output %q", saved, raw)
+	}
+}
+
 // TestRunRepairsInnerQuotesInASavedAnswer is om-lltp's acceptance on the answer
 // the landing worker rejected: testdata/saved-answer/raw.txt is the answer's
 // bytes as the overseer copied them into the bead from the daemon container's
