@@ -578,20 +578,39 @@ func sameWords(a, b string) bool {
 // stripWords removes whitespace and the characters that make a JSON document
 // a document — its quotes, braces, brackets, commas and colons — so that two
 // answers written with different punctuation compare by the words in them.
-// Digits and everything inside string values stay, which is what makes a
-// changed score or an added finding a difference of words rather than a
-// difference of punctuation.
+// An escaped quote (backslash-quote) goes whole, as the bare quote it stands
+// for does, so a re-ask that only escapes the quotes the first answer left
+// bare compares equal. A doubled backslash is read as a pair and kept, so the
+// backslash after it still pairs with what follows it. Digits and everything
+// inside string values stay, which is what makes a changed score or an added
+// finding a difference of words rather than a difference of punctuation.
 func stripWords(s string) string {
-	return strings.Map(func(r rune) rune {
+	var b strings.Builder
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if r == '\\' && i+1 < len(rs) {
+			switch rs[i+1] {
+			case '"':
+				i++
+				continue
+			case '\\':
+				b.WriteRune(r)
+				b.WriteRune(r)
+				i++
+				continue
+			}
+		}
 		if unicode.IsSpace(r) {
-			return -1
+			continue
 		}
 		switch r {
 		case ',', ':', '{', '}', '[', ']', '"':
-			return -1
+			continue
 		}
-		return r
-	}, s)
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // sameFindingsShape reports whether corrected carries the first document's
