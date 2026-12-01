@@ -44,6 +44,48 @@ func TestShapeIsNeverSkippedWhenTheFindingsArrayCannotBeFollowed(t *testing.T) {
 	}
 }
 
+// TestCorrectedAnswerEscapedQuotes pins the re-ask that escapes only the quotes
+// the first answer left bare: its corrected words are the first answer's, so
+// it is accepted. A corrected answer that changes a word, drops a literal
+// backslash or changes a severity is still a different document and refused.
+func TestCorrectedAnswerEscapedQuotes(t *testing.T) {
+	t.Parallel()
+	doc := func(summary string, sev verdict.Severity) string {
+		return `{"verdict":"request_changes","findings":[{"severity":"` + string(sev) + `","summary":"` + summary + `"}],"score":0.4}`
+	}
+	for _, c := range []struct {
+		name                      string
+		firstSummary, corrSummary string
+		firstSev, corrSev         verdict.Severity
+		accept                    bool
+	}{
+		{"a bare quote followed by a comma is escaped",
+			`the "a, b" form`, `the \"a, b\" form`,
+			verdict.SeverityMajor, verdict.SeverityMajor, true},
+		{"a bare quote followed by a plus sign is escaped",
+			`the "a are " + b form`, `the \"a are \" + b form`,
+			verdict.SeverityMajor, verdict.SeverityMajor, true},
+		{"escaped quotes and a changed word are refused",
+			`the "a are " + b form`, `the \"a are \" + c form`,
+			verdict.SeverityMajor, verdict.SeverityMajor, false},
+		{"escaped quotes and a dropped literal backslash are refused",
+			`the "C:\\dir" path`, `the \"C:\dir\" path`,
+			verdict.SeverityMajor, verdict.SeverityMajor, false},
+		{"escaped quotes and a changed severity are refused",
+			`the "a are " + b form`, `the \"a are \" + b form`,
+			verdict.SeverityMajor, verdict.SeverityMinor, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first := doc(c.firstSummary, c.firstSev)
+			corrected := doc(c.corrSummary, c.corrSev)
+			reason := correctedAnswerDiverges(first, corrected, findingsOf(c.corrSev))
+			if accepted := reason == ""; accepted != c.accept {
+				t.Errorf("correctedAnswerDiverges = %q, want accepted=%v", reason, c.accept)
+			}
+		})
+	}
+}
+
 // TestLooseSeveritiesReadKeysNotContent checks that the loose scan reads
 // severity KEYS in document order and not the word inside a string value.
 func TestLooseSeveritiesReadKeysNotContent(t *testing.T) {
