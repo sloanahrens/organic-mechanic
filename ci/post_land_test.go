@@ -191,8 +191,8 @@ func checkWorkflow(src []byte) error {
 		fail("check must hold runs-on and steps only, got %v", got)
 	}
 	runsOn, _, _ := field(job, "runs-on")
-	if runsOn.value != "ci-base" {
-		fail("runs-on is %q, want ci-base", runsOn.value)
+	if runsOn.value != "ci-aux" {
+		fail("runs-on is %q, want ci-aux", runsOn.value)
 	}
 
 	_, stepsBlock, _ := field(job, "steps")
@@ -310,14 +310,14 @@ func TestWorkflowRefusesDrift(t *testing.T) {
 		},
 		{
 			name: "concurrency added under the job",
-			old:  "    runs-on: ci-base\n",
-			new:  "    runs-on: ci-base\n    concurrency: post-land\n",
+			old:  "    runs-on: ci-aux\n",
+			new:  "    runs-on: ci-aux\n    concurrency: post-land\n",
 			want: "check must hold runs-on and steps only",
 		},
 		{
 			name: "list item outside steps",
-			old:  "    runs-on: ci-base\n",
-			new:  "    runs-on: ci-base\n    - env: x\n",
+			old:  "    runs-on: ci-aux\n",
+			new:  "    runs-on: ci-aux\n    - env: x\n",
 			want: "list items are allowed only under steps",
 		},
 		{
@@ -340,7 +340,7 @@ func TestWorkflowRefusesDrift(t *testing.T) {
 		},
 		{
 			name: "runner changed",
-			old:  "runs-on: ci-base",
+			old:  "runs-on: ci-aux",
 			new:  "runs-on: ubuntu-latest",
 			want: "ubuntu-latest",
 		},
