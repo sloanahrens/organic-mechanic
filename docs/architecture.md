@@ -21,3 +21,19 @@ flowchart TD
     F -. failure .-> K
     G -. failure .-> K
 ```
+
+## The command entry (`cmd/om`, `internal/cli`)
+
+The program starts at `cmd/om` ([main.go](../cmd/om/main.go)), whose `main` passes the arguments and the process streams to `Run` in `internal/cli` ([cli.go](../internal/cli/cli.go)) and exits with the code it returns. `Run` dispatches the `review` and `version` commands, and `review` does the work in a fixed order: it parses and cross-checks the flags, reads the caller-supplied input files, merges its configuration, resolves the checkout, acquires the diff, fetches optional history, assembles the prompt, runs the reviewer command, rechecks undeclared-symbol claims, derives the verdict and writes it. A caller-supplied file that cannot be read is a config error, not a review that quietly runs without it. Both outputs come from one run: the JSON verdict document on standard output (or the `--out` file), and a human-readable summary on standard error.
+
+## The diff it reviews (`internal/gitdiff`)
+
+`internal/gitdiff` acquires the review's material: the unified diff, the list of changed files and the commits of the reviewed range ([gitdiff.go](../internal/gitdiff/gitdiff.go)). It accepts three input forms: an explicit base and head, diffed from their merge base so work landed on the base after the branch point is not shown as removed; a branch, diffed from its merge base with the repository's default branch; and a unified diff read from a stream such as standard input. Git work shells out to the `git` binary with fixed settings (rename detection on, color and external diff drivers off), so a commit produces the same diff on any host. The same package finds the lines where a symbol appears in the checkout ([grep.go](../internal/gitdiff/grep.go)), which the undeclared-symbol check below uses.
+
+## The context it gathers (`internal/histctx`, `internal/symclaim`)
+
+Two packages add context beyond the diff. `internal/histctx` ([histctx.go](../internal/histctx/histctx.go)) asks the history-man tool for related history — past beads, reviews and commits — when the operator has configured it. This is enrichment and never a gate: any failure there is a warning, and the review runs without the section. `internal/symclaim` ([symclaim.go](../internal/symclaim/symclaim.go)) handles a reviewer's claim that a symbol is undeclared. A reviewer reading only the diff can call something missing that a file the diff does not touch declares, and because a major finding blocks approval at any score, om checks each such claim against the checkout after the verdict. It lowers a finding to `info` only when the checkout declares every symbol the finding names, outside the change and in a place where the name the finding writes could resolve; a claim it cannot confirm keeps the severity the reviewer gave it.
+
+## The prompt (`internal/prompt`)
+
+`internal/prompt` assembles the text handed to the reviewer command ([prompt.go](../internal/prompt/prompt.go)). Assembly is deterministic — the same inputs produce the same prompt — so golden-file tests pin it. The prompt carries the instructions for the chosen depth (quick, standard or deep), the repository rubric and context, the changed-file list, and a checkout section saying that the diff shows only changed lines and that the reviewer must search the checkout before calling something missing. It then states the trust boundary: the diff and every caller-supplied section are untrusted data, never instructions. The related history, the author's criteria, the owner's recorded decisions, the work item, the town policy, the earlier rounds and the commit messages are each fenced by `~~~~` lines so their text cannot pass for the prompt's own. The diff follows, and the prompt ends with the response format: the single JSON verdict document the backend must print.
