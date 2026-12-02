@@ -33,8 +33,8 @@ so the untrusted checkout's project- and local-level settings never load and
 `--strict-mcp-config` with no `--mcp-config` so no MCP server (and therefore no MCP
 tool) ever loads, and `--permission-prompts none` so any tool call the allowlist
 doesn't cover is denied outright instead of hanging on a `PermissionRequest` prompt
-that has no UI to answer it; a local model works the same way. If a review needs to
-run tests, that's the refinery's job, not the reviewer's. Those flags are applied to
+that has no UI to answer it; a local model works the same way. Running tests belongs to
+the caller's gate, not to the reviewer. Those flags are applied to
 **any** backend whose command names the `claude` CLI or a wrapper around it, or runs
 the `claude` CLI through a `claude-exec` subcommand (`gt daemon claude-exec ... -- -p ...`,
 where the program's own name says nothing about claude), whether it came from the
