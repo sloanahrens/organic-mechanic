@@ -220,8 +220,8 @@ func checkWorkflow(src []byte) error {
 		fail("checkout step must hold uses and with, got %v", got)
 	}
 	uses, _, _ := field(checkout, "uses")
-	if uses.value != "actions/checkout@v4" {
-		fail("checkout step uses %q, want actions/checkout@v4", uses.value)
+	if uses.value != "actions/checkout@11d5960a326750d5838078e36cf38b85af677262" {
+		fail("checkout step uses %q, want actions/checkout@11d5960a326750d5838078e36cf38b85af677262", uses.value)
 	}
 	_, with, _ := field(checkout, "with")
 	if got := keysOf(with); !slices.Equal(got, []string{"fetch-depth", "fetch-tags"}) {
