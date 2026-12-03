@@ -17,6 +17,14 @@ Spec: [docs/spec.md](docs/spec.md). Build: `make build` · test: `make test` · 
 Gas Town integration (pre-merge gate overlay + install steps): [contrib/gastown/](contrib/gastown/).
 How it works, package by package: [docs/architecture.md](docs/architecture.md).
 
+## Part of Gas Town
+
+This repository is one part of Gas Town.
+
+- [the whole system](https://github.com/sloanahrens/gastown/blob/main/docs/overview.md): start here.
+- [gastown](https://github.com/sloanahrens/gastown): the orchestrator that runs the work and lands it.
+- [history-man](https://github.com/sloanahrens/history-man): supplies history context for a review.
+
 `make build` and `make install` stamp the source commit into the binary, so `om version` names
 the commit a deployed binary was built from; there is no version file to bump.
 
