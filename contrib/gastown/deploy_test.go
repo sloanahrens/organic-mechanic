@@ -1713,7 +1713,7 @@ func TestDeployGuardRefusesUntrackedTargetWithoutGit(t *testing.T) {
 	}
 }
 
-// The deployed gate must be executable: the README's smoke test runs
+// The deployed gate must be executable: `gt mq review` runs
 // $rig_dir/scripts/om-gate.sh directly, and the exec bit lives in the source
 // checkout's mode — which a copy out of a tarball or a 0644 fixture does not
 // carry. deploy.sh re-asserts it.
