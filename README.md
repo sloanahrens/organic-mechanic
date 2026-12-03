@@ -15,6 +15,7 @@ history are an error naming both, never an empty diff to review.
 
 Spec: [docs/spec.md](docs/spec.md). Build: `make build` · test: `make test` · lint: `make lint` · pre-submit: `make gate` (lint then test).
 Gas Town integration (pre-merge gate overlay + install steps): [contrib/gastown/](contrib/gastown/).
+How it works, package by package: [docs/architecture.md](docs/architecture.md).
 
 `make build` and `make install` stamp the source commit into the binary, so `om version` names
 the commit a deployed binary was built from; there is no version file to bump.
