@@ -3,8 +3,8 @@
 # editorial harness (om-gate.sh, the refinery-patrol formula overlay, the
 # refinery directive) on a rig.
 #
-# Replaces the bare `cp` steps in README.md's Install section, which had no
-# version stamp, no checksum, and no way to tell "up to date" from "drifted"
+# Replaces the manual `cp` steps the README's Install section once gave, which
+# had no version stamp, no checksum, and no way to tell "up to date" from "drifted"
 # apart from a human eyeballing md5sums (see om-c05, om-rym). Every deploy
 # writes a manifest — source commit + per-file sha256 — to
 # <town>/<rig>/.gastown-harness-manifest.json, so a later run (or --check
