@@ -6,6 +6,7 @@
 package verdict
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -330,6 +331,16 @@ type Result struct {
 	// every id unresolved is the reading that can never approve work by
 	// omission.
 	PriorFindingsOmitted bool `json:"-"`
+
+	// FindingsOmitted is set when the response carried no "findings" member,
+	// or carried it as null: Parse reads either as an empty list, which is
+	// indistinguishable from a reviewer writing "findings": []. Only an array
+	// the reviewer wrote says there is nothing to report; an absent member is
+	// a reply that never said so (a truncated or malformed answer that still
+	// parsed). A --followup review is decided by the score when it is set,
+	// since DeriveFollowup approves an empty list whatever the score
+	// (om-ujoq). Like the other diagnostics it never reaches the JSON.
+	FindingsOmitted bool `json:"-"`
 }
 
 // derivedTitleRunes caps a title derived from a finding's detail.
@@ -367,9 +378,13 @@ func fillMissingTitles(findings []Finding) {
 // Parse unmarshals a verdict document and validates it against the schema.
 func Parse(data []byte) (*Result, error) {
 	// Score needs a presence probe: 0.0 is a valid score, so a plain
-	// float64 cannot distinguish "missing" from "zero".
+	// float64 cannot distinguish "missing" from "zero". Findings needs one
+	// too: a missing member decodes to an empty slice just like an explicit
+	// empty array, so the raw member is read here to carry that difference on
+	// Result.FindingsOmitted.
 	var probe struct {
-		Score *float64 `json:"score"`
+		Score    *float64        `json:"score"`
+		Findings json.RawMessage `json:"findings"`
 	}
 	if err := json.Unmarshal(data, &probe); err != nil {
 		return nil, fmt.Errorf("verdict: parse: %w", err)
@@ -377,10 +392,16 @@ func Parse(data []byte) (*Result, error) {
 	if probe.Score == nil {
 		return nil, errors.New("verdict: score is required")
 	}
+	findingsKey := bytes.TrimSpace(probe.Findings)
 	var r Result
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, fmt.Errorf("verdict: parse: %w", err)
 	}
+	// Only a "findings" member that is a JSON array is the reviewer stating
+	// there are no findings; an absent or null member is a reply that never
+	// made the statement. A non-array value cannot reach here: the decode
+	// above rejects it.
+	r.FindingsOmitted = len(findingsKey) == 0 || findingsKey[0] != '['
 	fillMissingTitles(r.Findings)
 	if err := r.Validate(); err != nil {
 		return nil, err

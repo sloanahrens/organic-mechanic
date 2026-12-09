@@ -85,6 +85,36 @@ func TestParseFillsAMissingMinorTitle(t *testing.T) {
 	}
 }
 
+// TestParseFindingsOmitted covers om-ujoq: Parse must tell a reply that
+// omitted the "findings" member (or wrote it null) from one that wrote an
+// explicit empty array, because only the array is the reviewer stating there
+// is nothing to report.
+func TestParseFindingsOmitted(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		doc  string
+		want bool
+	}{
+		{"absent findings key", `{"score":0.5,"verdict":"approve","summary":"s"}`, true},
+		{"null findings key", `{"score":0.5,"verdict":"approve","summary":"s","findings":null}`, true},
+		{"explicit empty array", `{"score":0.5,"verdict":"approve","summary":"s","findings":[]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := Parse([]byte(tc.doc))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if r.FindingsOmitted != tc.want {
+				t.Errorf("FindingsOmitted = %v, want %v", r.FindingsOmitted, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseInvalid(t *testing.T) {
 	finding := func(sev, path, title, detail string, line int) string {
 		b, _ := json.Marshal(map[string]any{

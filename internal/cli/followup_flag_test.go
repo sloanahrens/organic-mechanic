@@ -40,12 +40,20 @@ const (
 		`{"severity":"minor","path":"a.go","title":"a nit","detail":"d"}]}`
 	followupMajorVerdict = `{"score":0.5,"verdict":"approve","summary":"s","findings":[` +
 		`{"severity":"major","path":"a.go","title":"a problem","detail":"d"}]}`
+
+	// A reply with no "findings" member says nothing about what was found,
+	// while an explicit empty array says there is nothing to report; both
+	// score 0.5, under the 0.6 threshold every row passes (om-ujoq).
+	followupNoFindingsVerdict    = `{"score":0.5,"verdict":"approve","summary":"s"}`
+	followupEmptyFindingsVerdict = `{"score":0.5,"verdict":"approve","summary":"s","findings":[]}`
 )
 
 // TestRunReviewFollowup drives runReview end to end to pin --followup: a
 // review under the threshold carrying only minor findings approves with the
 // flag and requests changes without it, a major finding still requests
-// changes with the flag, and the review help text lists the flag.
+// changes with the flag, a reply that omits the findings member is decided by
+// the score while an explicit empty array approves (om-ujoq), and the review
+// help text lists the flag.
 func TestRunReviewFollowup(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -56,6 +64,8 @@ func TestRunReviewFollowup(t *testing.T) {
 		{"minor finding under the threshold without --followup requests changes", followupMinorVerdict, []string{"--threshold", "0.6"}, ExitRequestChanges},
 		{"minor finding under the threshold with --followup approves", followupMinorVerdict, []string{"--threshold", "0.6", "--followup"}, ExitApprove},
 		{"major finding under the threshold with --followup requests changes", followupMajorVerdict, []string{"--threshold", "0.6", "--followup"}, ExitRequestChanges},
+		{"no findings key under the threshold with --followup requests changes", followupNoFindingsVerdict, []string{"--threshold", "0.6", "--followup"}, ExitRequestChanges},
+		{"explicit empty findings under the threshold with --followup approves", followupEmptyFindingsVerdict, []string{"--threshold", "0.6", "--followup"}, ExitApprove},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
