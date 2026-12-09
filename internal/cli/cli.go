@@ -503,7 +503,12 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// score alone decides, as it always has (om-dacm). The findings read
 	// here are the ones symclaim left in res, so a finding om lowered counts
 	// at its lowered severity; Credited above moved only the score.
-	if *followup {
+	//
+	// DeriveFollowup reads an empty findings list as "nothing to report" and
+	// approves at any score; that holds only when the reviewer wrote the
+	// list. A reply that omitted the member never said so, so it is decided
+	// by the score like a run without the flag (om-ujoq).
+	if *followup && !res.FindingsOmitted {
 		res.Verdict = verdict.DeriveFollowup(res.Score, cfg.Threshold, res.Findings)
 	} else {
 		res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
