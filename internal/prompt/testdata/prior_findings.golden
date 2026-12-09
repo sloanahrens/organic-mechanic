@@ -112,8 +112,8 @@ the code does the wrong thing; "design" for a structure or contract choice;
 for a test's shape, naming, duplication or fixture style that does not hide a
 behaviour; "comment" for a comment, doc or message's wording or accuracy; and
 "process" for a note about the commit body, the bead's constraints or gate,
-scope, or test-first order. A finding of class "process" is reported at
-severity "info".
+scope, or test-first order. A minor finding of class "process" is reported at
+severity "info"; a major or critical one keeps its severity.
 
 An empty findings array is valid for a clean change.
 

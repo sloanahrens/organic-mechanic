@@ -922,3 +922,18 @@ func TestPromptNamesTheClasses(t *testing.T) {
 		}
 	}
 }
+
+// TestPromptStatesProcessSeverityRule pins the class "process" severity rule
+// (om-wlc2): the prompt says only a minor process finding is reported at
+// info, so a major or critical one keeps its severity, as the code does.
+func TestPromptStatesProcessSeverityRule(t *testing.T) {
+	t.Parallel()
+	got, err := Assemble(Input{Depth: config.DepthQuick, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	want := `A minor finding of class "process" is reported at severity "info"; a major or critical one keeps its severity.`
+	if !strings.Contains(strings.Join(strings.Fields(got), " "), want) {
+		t.Errorf("prompt does not state the process severity rule %q", want)
+	}
+}
