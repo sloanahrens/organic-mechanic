@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2339,23 +2340,53 @@ func realDir(t *testing.T, dir string) string {
 	return resolved
 }
 
-// TestRunTimeout: a backend that outlives its deadline is killed and
-// reported as a deadline error — with whatever it said on stderr before
-// dying preserved, so a backend that was failing at expiry is not masked
-// as a bare timeout.
+// TestRunTimeout: a backend that outlives its context is killed and reported
+// as a cancellation, with its stderr tail preserved. The test cancels the run
+// once the stub reports through a named pipe that it wrote its stderr line,
+// so no wall-clock guess decides the order; the 60 s parent is a hang detector.
 func TestRunTimeout(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	parent, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	res, err := Run(ctx, []string{stubPath, "sleep"}, t.TempDir(), "prompt", nil, artifacts(t))
-	if res != nil {
-		t.Errorf("got verdict %+v from timed-out backend, want none", res)
+
+	pipePath := filepath.Join(t.TempDir(), "signaled")
+	if err := syscall.Mkfifo(pipePath, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
 	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Run error = %v, want deadline exceeded", err)
+	// O_RDWR on a named pipe does not block, so this open cannot hang.
+	f, err := os.OpenFile(pipePath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open named pipe: %v", err)
+	}
+	// Every path releases the read below: when the parent ends, f closes.
+	context.AfterFunc(parent, func() { f.Close() })
+
+	ctx, cancelRun := context.WithCancel(parent)
+	// The read returns on the byte or on f closing; the send is buffered.
+	signaled := make(chan bool, 1)
+	go func() {
+		var b [1]byte
+		_, rerr := f.Read(b[:])
+		if rerr == nil {
+			cancelRun()
+		}
+		signaled <- rerr == nil
+	}()
+
+	res, err := Run(ctx, []string{stubPath, "sleep-signalled", pipePath}, t.TempDir(), "prompt", nil, artifacts(t))
+	// End the parent first, so a read still blocked is released.
+	cancel()
+	if res != nil {
+		t.Errorf("got verdict %+v from canceled backend, want none", res)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context canceled", err)
 	}
 	if !strings.Contains(err.Error(), "still thinking") {
 		t.Errorf("Run error = %v, want stderr tail retained", err)
+	}
+	if !<-signaled {
+		t.Error("the stub never reported writing its stderr line")
 	}
 }
 

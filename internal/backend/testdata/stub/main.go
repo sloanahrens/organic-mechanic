@@ -505,6 +505,26 @@ func main() {
 		// diagnostic tail survives the deadline kill.
 		fmt.Fprintln(os.Stderr, "stub: still thinking")
 		time.Sleep(time.Minute)
+	case "sleep-signalled":
+		// Like "sleep", but writes one byte to the named pipe named by the
+		// second argument once its stderr line is out, so a test can cancel
+		// on that signal instead of guessing how long start-up takes.
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "stub: sleep-signalled requires a signal path")
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stderr, "stub: still thinking")
+		sig, err := os.OpenFile(os.Args[2], os.O_WRONLY, 0)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "stub: open signal path:", err)
+			os.Exit(1)
+		}
+		if _, err := sig.Write([]byte{0}); err != nil {
+			fmt.Fprintln(os.Stderr, "stub: write signal:", err)
+			os.Exit(1)
+		}
+		sig.Close()
+		time.Sleep(time.Minute)
 	case "silent-hang":
 		// Hangs with zero output on either stream, simulating a backend
 		// wedged before it ever reached the model (e.g. blocked on a
