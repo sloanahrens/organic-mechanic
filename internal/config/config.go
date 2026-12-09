@@ -293,7 +293,8 @@ func ClaudeBackendUnconfined(argv []string) bool {
 
 // isClaudeBackend reports whether argv[0] names the claude CLI or a wrapper
 // around it, judged by the program's base name: "claude", "/path/to/claude",
-// and "/path/to/claude-deepseek-pro" all match. So does an argv with an
+// and "/path/to/claude-deepseek-pro" all match. So does the program behind a
+// leading `env NAME=value` (see envProgram). So does an argv with an
 // element equal to "claude-exec" (`gt daemon claude-exec ... -- -p ...`):
 // the flags HardenBackend appends land after the `--`, so they reach claude.
 func isClaudeBackend(argv []string) bool {
@@ -303,7 +304,11 @@ func isClaudeBackend(argv []string) bool {
 	if slices.Contains(argv, claudeExecSubcommand) {
 		return true
 	}
-	base := strings.ToLower(filepath.Base(argv[0]))
+	program := argv[0]
+	if strings.ToLower(filepath.Base(program)) == "env" {
+		program = envProgram(argv[1:])
+	}
+	base := strings.ToLower(filepath.Base(program))
 
 	// Reject "non-claude" and "pre-claude" patterns where "claude" is
 	// not a meaningful part of the name but rather an object of a prefix.
@@ -317,6 +322,19 @@ func isClaudeBackend(argv []string) bool {
 	// etc. The broad Contains is safe because we've already excluded the
 	// explicit prefix forms that were causing false positives.
 	return strings.Contains(base, "claude")
+}
+
+// envProgram returns the first element after `env` that has no "=" and does
+// not start with "-", the program env runs. It returns "" when there is none.
+// Options that take a value (`-u NAME`, `-C DIR`, `-S`) are not parsed: their
+// value reads as the program.
+func envProgram(args []string) string {
+	for _, a := range args {
+		if !strings.Contains(a, "=") && !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
 }
 
 // hasArg reports whether argv carries flag in either form the claude CLI
