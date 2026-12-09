@@ -423,6 +423,46 @@ func TestHardenBackendSubcommandWrapper(t *testing.T) {
 	}
 }
 
+// TestHardenBackendEnvPrefix pins the `env NAME=value claude ...` form that
+// operators use for credentials (docs/spec.md): env execs claude with the
+// rest of argv, so the flags appended at the end reach it. A program that is
+// not a claude CLI, or no program, is left unchanged.
+func TestHardenBackendEnvPrefix(t *testing.T) {
+	t.Parallel()
+	confinement := []string{"--restricted", "--strict-mcp-config", "--permission-prompts", "none"}
+	tests := []struct {
+		name        string
+		argv        []string
+		wantBackend []string
+		unconfined  bool // ClaudeBackendUnconfined before hardening
+	}{
+		{"env assignment before claude gains the four flags", []string{"env", "K=v", "claude", "-p"}, []string{"env", "K=v", "claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"}, true},
+		{"two assignments before a wrapper gain the four flags", []string{"env", "K=v", "A=b", "/path/claude-deepseek-pro", "-p"}, []string{"env", "K=v", "A=b", "/path/claude-deepseek-pro", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--permission-prompts", "none"}, true},
+		{"env claude keeps its own --tools and gains the other three", []string{"env", "K=v", "claude", "-p", "--tools", "Read"}, append([]string{"env", "K=v", "claude", "-p", "--tools", "Read"}, confinement...), false},
+		{"env running a non-claude program is left alone", []string{"env", "K=v", "ollama", "run", "x"}, []string{"env", "K=v", "ollama", "run", "x"}, false},
+		{"env alone is left alone", []string{"env"}, []string{"env"}, false},
+		{"env with only an assignment is left alone", []string{"env", "K=v"}, []string{"env", "K=v"}, false},
+		// Not recognised: -u takes a value, and K reads as the program.
+		{"env option that takes a value is not recognised", []string{"env", "-u", "K", "claude", "-p"}, []string{"env", "-u", "K", "claude", "-p"}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ClaudeBackendUnconfined(tt.argv); got != tt.unconfined {
+				t.Errorf("ClaudeBackendUnconfined(%v) = %v, want %v before hardening", tt.argv, got, tt.unconfined)
+			}
+			hardened := HardenBackend(tt.argv)
+			if !slices.Equal(hardened, tt.wantBackend) {
+				t.Errorf("HardenBackend(%v) = %v, want %v", tt.argv, hardened, tt.wantBackend)
+			}
+			if ClaudeBackendUnconfined(hardened) {
+				t.Errorf("ClaudeBackendUnconfined(%v) = true, want false after hardening", hardened)
+			}
+		})
+	}
+}
+
 // TestHardenBackendIsIdempotent: Load hardens, and the executor's guard
 // re-checks the result, so applying it twice must not append the flags
 // twice.
