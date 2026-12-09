@@ -834,13 +834,16 @@ func TestDepthFlag(t *testing.T) {
 	}
 }
 
-// TestBackendTimeout: a hung backend must not hang om. The configured
-// timeout expires the run as an execution error (exit 2) whose stderr
-// names the timeout and preserves what the backend said before dying —
-// the property that makes om safe to run as a merge gate.
+// TestBackendTimeout: a hung backend that says nothing must not hang om.
+// The configured timeout expires the run as an execution error (exit 2)
+// whose stderr names the timeout and, for a backend that said nothing,
+// says it produced no API traffic — the property that makes om safe to
+// run as a merge gate. A process test cannot cancel its own run, so this
+// uses a backend silent by design; that the stderr tail survives the
+// deadline is pinned in the unit tier by internal/backend's TestRunTimeout.
 func TestBackendTimeout(t *testing.T) {
 	t.Parallel()
-	dir := initRepo(t, "sleep", map[string]any{"timeout": 1})
+	dir := initRepo(t, "silent-hang", map[string]any{"timeout": 1})
 	res := runOM(t, dir, "", "review", "--branch", "feature")
 	if res.exit != 2 {
 		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
@@ -848,7 +851,7 @@ func TestBackendTimeout(t *testing.T) {
 	if res.stdout != "" {
 		t.Errorf("stdout should be empty on timeout, got:\n%s", res.stdout)
 	}
-	for _, want := range []string{"execution error", "timed out after 1s", "still thinking"} {
+	for _, want := range []string{"execution error", "timed out after 1s", "produced no API traffic"} {
 		if !strings.Contains(res.stderr, want) {
 			t.Errorf("stderr should contain %q, got:\n%s", want, res.stderr)
 		}
