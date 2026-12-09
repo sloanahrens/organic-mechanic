@@ -847,11 +847,6 @@ func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error)
 	return verdict.Parse([]byte(out))
 }
 
-// guardedEnv returns env with cmuxHooksDisabledEnv forced to "1" and any
-// PATH entry naming the cmux shim directory removed — see the guard
-// comment above. Any existing value for the env var is overridden rather
-// than left alone: the guard must hold even if a caller's environment
-// explicitly (if mistakenly) turned it off.
 // anthropicEnvPrefix names the family guardedEnv refuses to forward wholesale.
 // Every ANTHROPIC_* variable selects where the reviewer connects or which
 // model answers — the endpoint, the credential, the model, and the per-tier
@@ -900,6 +895,11 @@ func IsWithheld(name string) bool {
 	return slices.Contains(WithheldByName, name)
 }
 
+// guardedEnv returns env with cmuxHooksDisabledEnv forced to "1" and any
+// PATH entry naming the cmux shim directory removed — see the guard
+// comment above. Any existing value for the env var is overridden rather
+// than left alone: the guard must hold even if a caller's environment
+// explicitly (if mistakenly) turned it off.
 func guardedEnv(env []string) []string {
 	out := make([]string, 0, len(env)+1)
 	sawGuard := false
