@@ -375,6 +375,19 @@ func fillMissingTitles(findings []Finding) {
 	}
 }
 
+// noFilePath is the path of a finding the reviewer gave none (om-izhk).
+const noFilePath = "(no file)"
+
+// fillMissingPaths gives a finding with an empty or blank path noFilePath at
+// any severity: a path says where, not how bad, so it never blocks scoring.
+func fillMissingPaths(findings []Finding) {
+	for i := range findings {
+		if strings.TrimSpace(findings[i].Path) == "" {
+			findings[i].Path = noFilePath
+		}
+	}
+}
+
 // Parse unmarshals a verdict document and validates it against the schema.
 func Parse(data []byte) (*Result, error) {
 	// Score needs a presence probe: 0.0 is a valid score, so a plain
@@ -402,6 +415,7 @@ func Parse(data []byte) (*Result, error) {
 	// made the statement. A non-array value cannot reach here: the decode
 	// above rejects it.
 	r.FindingsOmitted = len(findingsKey) == 0 || findingsKey[0] != '['
+	fillMissingPaths(r.Findings)
 	fillMissingTitles(r.Findings)
 	if err := r.Validate(); err != nil {
 		return nil, err

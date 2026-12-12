@@ -85,6 +85,36 @@ func TestParseFillsAMissingMinorTitle(t *testing.T) {
 	}
 }
 
+// TestParseFillsAMissingPath covers om-izhk: a sixth finding with no, empty or
+// blank path gets noFilePath at any severity, and a written path is kept.
+func TestParseFillsAMissingPath(t *testing.T) {
+	t.Parallel()
+	for _, tc := range [][3]string{
+		{"major", "", noFilePath}, {"critical", `"path":"",`, noFilePath},
+		{"minor", `"path":"  ",`, noFilePath}, {"info", `"path":"",`, noFilePath},
+		{"major", `"path":"b.go",`, "b.go"},
+	} {
+		doc := `{"score":0.72,"verdict":"approve","summary":"s","findings":[` + strings.Repeat(`{"severity":"minor","path":"a.go","title":"t","detail":"d"},`, 5) +
+			`{"severity":"` + tc[0] + `",` + tc[1] + `"title":"Name the bead","detail":"d"}]}`
+		r, err := Parse([]byte(doc))
+		if err != nil {
+			t.Fatalf("%s %q: Parse: %v", tc[0], tc[2], err)
+		}
+		if got := r.Findings[5]; got.Path != tc[2] || got.ID != findingID(tc[2], "Name the bead") || r.Findings[0].Path != "a.go" || r.Score != 0.72 {
+			t.Errorf("%s: sixth = {path %q, id %q}, first path %q, score %v", tc[0], got.Path, got.ID, r.Findings[0].Path, r.Score)
+		}
+	}
+}
+
+// TestValidateRefusesAHandBuiltEmptyPath: Validate still refuses a hand-built empty path (om-izhk).
+func TestValidateRefusesAHandBuiltEmptyPath(t *testing.T) {
+	t.Parallel()
+	r := Result{Score: 0.5, Verdict: Approve, Summary: "s", Findings: []Finding{{Severity: SeverityMinor, Title: "t", Detail: "d"}}}
+	if err := r.Validate(); err == nil || !strings.Contains(err.Error(), "path") {
+		t.Errorf("Validate() = %v, want a path error", err)
+	}
+}
+
 // TestParseFindingsOmitted covers om-ujoq: Parse must tell a reply that
 // omitted the "findings" member (or wrote it null) from one that wrote an
 // explicit empty array, because only the array is the reviewer stating there
@@ -142,7 +172,7 @@ func TestParseInvalid(t *testing.T) {
 		{"invalid verdict enum", doc(0.5, "reject", "s", ""), "verdict"},
 		{"missing summary", `{"score": 0.5, "verdict": "approve", "findings": []}`, "summary"},
 		{"invalid severity", doc(0.5, "approve", "s", finding("catastrophic", "a.go", "t", "d", 1)), "severity"},
-		{"missing finding path", doc(0.5, "approve", "s", finding("major", "", "t", "d", 1)), "path"},
+		{"major finding with no path and no title", doc(0.5, "approve", "s", finding("major", "", "", "d", 1)), "title"},
 		{"major finding with no title", doc(0.5, "approve", "s", finding("major", "a.go", "", "d", 1)), "title"},
 		{"critical finding with no title", doc(0.5, "approve", "s", finding("critical", "a.go", "", "d", 1)), "title"},
 		{"minor finding with no title or detail", doc(0.5, "approve", "s", finding("minor", "a.go", "", "", 1)), "title"},
