@@ -2062,7 +2062,6 @@ func TestRunPersistedRawStdoutDoesNotFollowSymlinks(t *testing.T) {
 // site: a classification that leaves a given id out yields a verdict with
 // that id unresolved, and readVerdict names it on stderr.
 func TestReadVerdictFillsAnUnclassifiedPriorFinding(t *testing.T) {
-	t.Parallel()
 	out := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],` +
 		`"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":[],"regressed":[]}}`
 	var res *verdict.Result
