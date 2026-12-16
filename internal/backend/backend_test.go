@@ -2058,6 +2058,29 @@ func TestRunPersistedRawStdoutDoesNotFollowSymlinks(t *testing.T) {
 	}
 }
 
+// TestReadVerdictFillsAnUnclassifiedPriorFinding covers om-1iqn at the call
+// site: a classification that leaves a given id out yields a verdict with
+// that id unresolved, and readVerdict names it on stderr.
+func TestReadVerdictFillsAnUnclassifiedPriorFinding(t *testing.T) {
+	t.Parallel()
+	out := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],` +
+		`"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":[],"regressed":[]}}`
+	var res *verdict.Result
+	var err error
+	stderr := captureStderr(t, func() {
+		res, err = readVerdict("stub", out, t.TempDir(), "backend-out.txt", []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"})
+	})
+	if err != nil {
+		t.Fatalf("readVerdict with an unclassified prior finding: %v, want a verdict", err)
+	}
+	if want := []string{"bbbbbbbbbbbb"}; !slices.Equal(res.PriorFindings.Unresolved, want) {
+		t.Errorf("Unresolved = %v, want %v", res.PriorFindings.Unresolved, want)
+	}
+	if want := "om: verdict: prior_findings: 1 given id(s) not classified; recorded as unresolved: bbbbbbbbbbbb\n"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr, want)
+	}
+}
+
 // captureStderr runs fn with os.Stderr pointed at a temp file and returns
 // what fn wrote there, since the extraction warning is a side channel Run
 // has no writer for.

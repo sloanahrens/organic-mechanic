@@ -13,8 +13,8 @@
 // warnRepairedVerdict. A finding's
 // "line" is read rather than enforced when the reviewer writes a location
 // there that is not an integer; see verdict.readLine and warnRepairedLines.
-// And a rework round whose verdict carries no prior_findings member is
-// filled from the ids the caller gave, every one unresolved; see
+// And a rework round whose verdict carries no prior_findings member, or
+// leaves an id out, is filled from the ids the caller gave; see
 // verdict.ParseWithPriorFindings and warnAcceptedVerdict. When an answer
 // yields no verdict at all, the backend is asked once more for the verdict
 // alone — a short second request carrying the text om could not read — so a
@@ -89,13 +89,12 @@ func (o Options) rawDir() string {
 // Run executes the backend argv in dir, writes prompt to its stdin, and
 // parses its stdout as a verdict document. When priorFindingIDs is
 // non-empty (the caller supplied --prior-findings with at least one
-// entry), a classification the response does carry must cover exactly those
-// ids; one that leaves an id out is malformed output, because the prompt
-// asked for a complete classification once requested. A response that
-// carries no prior_findings at all is filled instead — every given id
-// recorded unresolved and reported on stderr — so a reviewer's omission
-// costs a warning, not the verdict (om-sv4; see
-// verdict.ParseWithPriorFindings). An empty priorFindingIDs behaves like
+// entry), a classification the response does carry is read against those
+// ids; one that puts an id in two buckets is malformed output. An id it
+// leaves out is filled unresolved and reported on stderr (om-1iqn), and a
+// response that carries no prior_findings at all is filled the same way
+// (om-sv4), so a reviewer's omission costs a warning, not the verdict; see
+// verdict.ParseWithPriorFindings. An empty priorFindingIDs behaves like
 // Parse: nothing was asked, so nothing is required.
 //
 // An answer that holds exactly one document and could not be read as JSON
@@ -831,6 +830,9 @@ func warnAcceptedVerdict(rawDir string, res *verdict.Result, raw []byte, saved b
 	warnRepairedLines(rawDir, res, raw, saved, file)
 	if res.PriorFindingsOmitted {
 		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: no classification in the response; %d given id(s) recorded as unresolved\n", len(res.PriorFindings.Unresolved))
+	}
+	if len(res.PriorFindingsFilled) > 0 {
+		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: %d given id(s) not classified; recorded as unresolved: %s\n", len(res.PriorFindingsFilled), strings.Join(res.PriorFindingsFilled, ", "))
 	}
 	for _, id := range res.UnknownPriorRefs {
 		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: id %q is not among the prior findings given; recorded as an unknown reference\n", id)
