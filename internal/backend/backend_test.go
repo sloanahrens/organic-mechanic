@@ -901,6 +901,44 @@ func TestRepairInnerQuotes(t *testing.T) {
 	}
 }
 
+// TestRepairInnerQuotesProseShapes is om-ejzr: the three verdicts that were lost.
+func TestRepairInnerQuotesProseShapes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		fragment string
+		quotes   int
+	}{
+		{"splits the `ls-files` literal into `\"ls-\" + \"files\"`", 4},
+		{`dir "." and the nil env`, 2},
+		{`and "" is returned only when`, 2},
+	}
+	for _, tc := range cases {
+		text := `{"score":0.9,"verdict":"approve","summary":"` + tc.fragment + `","findings":[]}`
+		res, rep, ok := repairVerdict(text, nil, json.Unmarshal([]byte(text), new(any)))
+		if !ok || res.Summary != tc.fragment || rep.quotes != tc.quotes {
+			t.Errorf("repairVerdict(%s) = %+v, %+v, %v; want summary %q with %d quotes repaired", text, res, rep, ok, tc.fragment, tc.quotes)
+		}
+	}
+}
+
+// TestRepairInnerQuotesKeepsClosers: a quote before a key or an array item closes.
+func TestRepairInnerQuotesKeepsClosers(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ name, in string }{
+		{"a missing comma before an object key", `{"a":"x" "b":1}`},
+		{"a missing comma between array items", `{"a":["x" "y"]}`},
+		{"a closer then a newline", "{\"a\":\"x\"\n}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got, n := repairInnerQuotes(tc.in); got != tc.in || n != 0 {
+				t.Errorf("repairInnerQuotes(%s) = %s, %d; want it unchanged, 0", tc.in, got, n)
+			}
+		})
+	}
+}
+
 // TestRepairVerdictRefusesUnplaceableQuotes: the escape is kept only when the
 // repaired text parses, so a shape the repair cannot place keeps the parse
 // error it had and gets no verdict. Neither row is ever read as a guess.

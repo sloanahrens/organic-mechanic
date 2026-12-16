@@ -19,28 +19,34 @@ import (
 // pair". Escaping adds only backslashes, so the words and the findings are
 // unchanged.
 //
-// A quote closes a string when the next non-space byte is a structural one,
-// a comma, a closing brace or bracket, or a colon. A quote followed by a
-// letter or a digit is written into prose, so it is escaped. Any other quote
-// is left as it is, so a quote followed by a comma is read as the closer it
-// may be. A quote that closed a value and was followed by a bare word reads
-// the same as an inner quote, and this cannot tell the two apart: the escape
-// is only kept if the repaired text parses (see repairVerdict), and otherwise
-// the caller reports the parse error it already had.
+// A quote closes a string when what follows it, past whitespace, is a comma, a
+// closing brace or bracket, a colon, or the end of the text; in an object, a
+// quote starting the next key closes it too (the missing-comma shape
+// repairSeparators repairs). Any other quote is written into prose and escaped
+// (om-ejzr: `"."`, `""` and `"ls-" +` are prose). A quote that closed a value
+// and was followed by a bare word reads the same as an inner quote; the escape
+// is only kept if the repaired text parses (see repairVerdict).
 //
-// A document that already parses has no quote followed by a letter inside a
-// string, so it comes back byte-identical with a count of zero.
+// A document that already parses has no inner quote, so it comes back
+// byte-identical with a count of zero.
 func repairInnerQuotes(s string) (string, int) {
 	var (
 		b             = make([]byte, 0, len(s))
 		escaped       int
 		inString, esc bool
+		// containers holds the '{' and '[' open outside a string.
+		containers []byte
 	)
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !inString {
-			if c == '"' {
+			switch c {
+			case '"':
 				inString = true
+			case '{', '[':
+				containers = append(containers, c)
+			case '}', ']':
+				containers = containers[:max(len(containers)-1, 0)]
 			}
 			b = append(b, c)
 			continue
@@ -50,7 +56,7 @@ func repairInnerQuotes(s string) (string, int) {
 			esc = false
 		case c == '\\':
 			esc = true
-		case c == '"' && proseFollows(s, i+1):
+		case c == '"' && proseFollows(s, i+1, len(containers) > 0 && containers[len(containers)-1] == '{'):
 			b = append(b, '\\')
 			escaped++
 		case c == '"':
@@ -61,14 +67,42 @@ func repairInnerQuotes(s string) (string, int) {
 	return string(b), escaped
 }
 
-// proseFollows reports whether the first byte at or after i that is not a
-// space or a tab is a letter or a digit. A quote followed by one is written
-// into prose, not closing a string.
-func proseFollows(s string, i int) bool {
-	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+// proseFollows reports whether a quote followed by the bytes from i on is prose,
+// not a closer: a comma, colon, closing brace or bracket, or the text's end
+// closes it, and so does a key-starting quote when inObject is set.
+func proseFollows(s string, i int, inObject bool) bool {
+	i = skipWhite(s, i)
+	if i == len(s) {
+		return false
+	}
+	switch s[i] {
+	case ',', ':', '}', ']':
+		return false
+	case '"':
+		return inObject && !keyFollows(s, i)
+	}
+	return true
+}
+
+// keyFollows reports whether the quoted run at s[j] is followed by a colon.
+func keyFollows(s string, j int) bool {
+	for k := j + 1; k < len(s); k++ {
+		if s[k] == '\\' {
+			k++
+		} else if s[k] == '"' {
+			m := skipWhite(s, k+1)
+			return m < len(s) && s[m] == ':'
+		}
+	}
+	return false
+}
+
+// skipWhite returns the first index at or after i that is not JSON whitespace.
+func skipWhite(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
 		i++
 	}
-	return i < len(s) && (isASCIILetter(s[i]) || isASCIIDigit(s[i]))
+	return i
 }
 
 // repairInvalidEscapes returns s with every backslash inside a string value
