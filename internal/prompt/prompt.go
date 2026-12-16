@@ -154,11 +154,12 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("each one, decide whether the current change resolved it, left it\n")
 		b.WriteString("unresolved, or regressed it (fixed once, now reintroduced).\n\n")
 		for _, pf := range in.PriorFindings {
-			fmt.Fprintf(&b, "- id:%s sev:%s %s", pf.ID, pf.Severity, pf.Path)
+			// Prior findings are the previous reviewer's text: keep each on one line.
+			fmt.Fprintf(&b, "- id:%s sev:%s %s", flatLine(pf.ID), pf.Severity, flatLine(pf.Path))
 			if pf.Line > 0 {
 				fmt.Fprintf(&b, ":%d", pf.Line)
 			}
-			fmt.Fprintf(&b, " — %s\n", pf.Title)
+			fmt.Fprintf(&b, " — %s\n", flatLine(pf.Title))
 		}
 		if in.PriorHead != "" {
 			fmt.Fprintf(&b, "\nReview the delta since %s first: that is what changed since the last\n", in.PriorHead)
