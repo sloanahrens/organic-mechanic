@@ -63,7 +63,7 @@ om version
 
 A `--prior-findings` file naming at least one finding makes the run a rework round (round 2 or later of the same work, after a rejected or an approved head). An empty or null file is the same as omitting the flag.
 
-- The reviewer classifies every given id as resolved, unresolved or regressed. A classification that omits an id or puts one in two buckets fails the run. A response with no `prior_findings` member at all is filled with every id `unresolved`, announced on standard error, and its verdict kept; the fill is never `resolved`. An id a bucket names that was not given is dropped and reported as an unknown reference, and the verdict stands.
+- The reviewer classifies every given id as resolved, unresolved or regressed. A classification that puts an id in two buckets fails the run, and an id it omits is recorded `unresolved` and announced on standard error. A response with no `prior_findings` member at all is filled with every id `unresolved`, announced the same way, and its verdict kept; the fill is never `resolved`. An id a bucket names that was not given is dropped and reported as an unknown reference, and the verdict stands.
 - The round is scored on what is still open: prior findings left unresolved or regressed, plus any new major or critical finding. A new finding that is not major or critical is reported at `info`, listed for the author and never charged. A prior finding counts at any severity.
 - Findings match by derived id, with a path-and-title fallback, so a reworded title is still the same finding. om states the scoring rule in the prompt and records the severity it implies; it does not recompute the reviewer's score.
 - Round 1 (no prior findings) is byte-identical in prompt and verdict to a run without the flag.

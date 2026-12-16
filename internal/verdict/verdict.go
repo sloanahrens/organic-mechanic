@@ -332,6 +332,10 @@ type Result struct {
 	// omission.
 	PriorFindingsOmitted bool `json:"-"`
 
+	// PriorFindingsFilled lists the given ids a classification left out, each
+	// recorded unresolved (never resolved). nil when none.
+	PriorFindingsFilled []string `json:"-"`
+
 	// FindingsOmitted is set when the response carried no "findings" member,
 	// or carried it as null: Parse reads either as an empty list, which is
 	// indistinguishable from a reviewer writing "findings": []. Only an array
@@ -534,11 +538,10 @@ func matchesPriorFinding(f Finding, prior []PriorFinding) bool {
 }
 
 // ParseWithPriorFindings behaves like Parse but additionally requires
-// PriorFindings to be complete: a classification the reviewer did write must
-// put every id in priorIDs in exactly one of resolved/unresolved/regressed,
-// so a resubmit never reads an unclassified id as resolved-by-omission. Call
-// it when the review was given --prior-findings. An empty or partial
-// classification has not honored that contract and fails the run.
+// PriorFindings to be complete: every id in priorIDs goes in exactly one
+// bucket, and an id in two buckets fails the run. Call it when the review was
+// given --prior-findings. An id left out is filled unresolved and reported on
+// Result.PriorFindingsFilled, never resolved.
 //
 // A response carrying no prior_findings member at all is filled instead:
 // every id in priorIDs is recorded unresolved and Result.PriorFindingsOmitted
@@ -573,20 +576,21 @@ func ParseWithPriorFindings(data []byte, priorIDs []string) (*Result, error) {
 		}
 		r.PriorFindingsOmitted = true
 	}
-	unknown, err := r.PriorFindings.validate(priorIDs)
+	unknown, filled, err := r.PriorFindings.validate(priorIDs)
 	if err != nil {
 		return nil, err
 	}
 	r.UnknownPriorRefs = unknown
+	r.PriorFindingsFilled = filled
 	return r, nil
 }
 
 // validate checks that resolved/unresolved/regressed together classify
-// exactly priorIDs: every id appears in exactly one bucket, and no id
-// appears in two. An id outside priorIDs is removed from its bucket and
-// returned, in first-seen order and without repeats, for the caller to
-// record; it is not an error — see ParseWithPriorFindings.
-func (p *PriorFindingsSummary) validate(priorIDs []string) (unknown []string, err error) {
+// priorIDs: no id appears in two buckets. An id in no bucket is appended to
+// Unresolved and returned in priorIDs order; an id outside priorIDs is removed
+// from its bucket and returned, in first-seen order and without repeats. The
+// caller records both; neither is an error — see ParseWithPriorFindings.
+func (p *PriorFindingsSummary) validate(priorIDs []string) (unknown, filled []string, err error) {
 	want := make(map[string]bool, len(priorIDs))
 	for _, id := range priorIDs {
 		want[id] = true
@@ -606,7 +610,7 @@ func (p *PriorFindingsSummary) validate(priorIDs []string) (unknown []string, er
 		kept := (*b.ids)[:0]
 		for _, id := range *b.ids {
 			if prev, ok := seenIn[id]; ok {
-				return nil, fmt.Errorf("verdict: prior_findings: id %q classified in both %q and %q", id, prev, b.name)
+				return nil, nil, fmt.Errorf("verdict: prior_findings: id %q classified in both %q and %q", id, prev, b.name)
 			}
 			if !want[id] {
 				if !unknownSeen[id] {
@@ -620,12 +624,14 @@ func (p *PriorFindingsSummary) validate(priorIDs []string) (unknown []string, er
 		}
 		*b.ids = kept
 	}
-	for id := range want {
+	for _, id := range priorIDs {
 		if _, ok := seenIn[id]; !ok {
-			return nil, fmt.Errorf("verdict: prior_findings: id %q was not classified", id)
+			seenIn[id] = "unresolved"
+			p.Unresolved = append(p.Unresolved, id)
+			filled = append(filled, id)
 		}
 	}
-	return unknown, nil
+	return unknown, filled, nil
 }
 
 // Validate checks the result against the schema rules: score within

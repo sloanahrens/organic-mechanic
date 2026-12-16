@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -613,11 +614,12 @@ func TestPriorFindingsUnknownRef(t *testing.T) {
 }
 
 // TestPriorFindingsIncompleteClassification: a backend that leaves a given
-// id unclassified still fails the run, so the omitted id never reads as
-// resolved-by-omission on the resubmit consumer's side (om-59p, major
+// id unclassified still yields a verdict (om-1iqn), and the omitted id is
+// recorded unresolved and announced on stderr, never resolved, so it cannot
+// read as fixed-by-omission on the resubmit consumer's side (om-59p, major
 // finding #2). The stub's "prior-findings" mode classifies only
-// aaaaaaaaaaaa and bbbbbbbbbbbb, so a third id in the file stays
-// unclassified.
+// aaaaaaaaaaaa and bbbbbbbbbbbb, so the third id in the file stays
+// unclassified and is filled.
 func TestPriorFindingsIncompleteClassification(t *testing.T) {
 	dir := initRepo(t, "prior-findings", nil)
 	findingsPath := filepath.Join(t.TempDir(), "prior.json")
@@ -629,12 +631,27 @@ func TestPriorFindingsIncompleteClassification(t *testing.T) {
 	if err := os.WriteFile(findingsPath, []byte(findings), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
-	if res.exit != 2 {
-		t.Errorf("exit = %d, want 2\nstderr:\n%s", res.exit, res.stderr)
+	outPath := filepath.Join(t.TempDir(), "verdict.json")
+	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath, "--out", outPath)
+	if res.exit != 0 {
+		t.Fatalf("exit = %d, want 0 (a verdict)\nstderr:\n%s", res.exit, res.stderr)
 	}
-	if !strings.Contains(res.stderr, "was not classified") {
-		t.Errorf("stderr should name the unclassified id, got:\n%s", res.stderr)
+	if want := "1 given id(s) not classified; recorded as unresolved: cccccccccccc"; !strings.Contains(res.stderr, want) {
+		t.Errorf("stderr should contain %q, got:\n%s", want, res.stderr)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read --out file: %v", err)
+	}
+	v := parseVerdict(t, string(data))
+	if v.PriorFindings == nil {
+		t.Fatal("prior_findings is null/absent, want populated")
+	}
+	if !slices.Contains(v.PriorFindings.Unresolved, "cccccccccccc") {
+		t.Errorf("Unresolved = %v, want it to hold cccccccccccc", v.PriorFindings.Unresolved)
+	}
+	if slices.Contains(v.PriorFindings.Resolved, "cccccccccccc") {
+		t.Errorf("Resolved = %v, want cccccccccccc absent: an omitted id is never resolved", v.PriorFindings.Resolved)
 	}
 }
 

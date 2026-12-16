@@ -553,31 +553,38 @@ func TestParseWithPriorFindingsOmitted(t *testing.T) {
 }
 
 // TestParseWithPriorFindingsCompleteness covers the classification
-// completeness check (om-59p rework): an empty or partial classification
-// must fail closed rather than let an unclassified id read as
-// resolved-by-omission. An id outside the given set is not a completeness
-// failure — see TestParseWithPriorFindingsUnknownRef.
+// completeness check (om-59p, om-1iqn): an id the classification leaves out
+// is filled unresolved and reported, never resolved by omission, and an id
+// in two buckets fails the run. An id outside the given set is not a
+// completeness failure — see TestParseWithPriorFindingsUnknownRef.
 func TestParseWithPriorFindingsCompleteness(t *testing.T) {
+	t.Parallel()
 	doc := func(priorFindings string) string {
 		return `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],"prior_findings":` + priorFindings + `}`
 	}
 	cases := []struct {
-		name          string
-		priorFindings string
-		ids           []string
-		wantErr       string
+		name           string
+		priorFindings  string
+		ids            []string
+		wantErr        string
+		wantResolved   []string
+		wantUnresolved []string
+		wantFilled     []string
 	}{
 		{
-			name:          "empty object leaves every id unclassified",
-			priorFindings: `{}`,
-			ids:           []string{"a", "b"},
-			wantErr:       "was not classified",
+			name:           "empty object fills every id unresolved in priorIDs order",
+			priorFindings:  `{}`,
+			ids:            []string{"a", "b"},
+			wantUnresolved: []string{"a", "b"},
+			wantFilled:     []string{"a", "b"},
 		},
 		{
-			name:          "one id missing from all buckets",
-			priorFindings: `{"resolved":["a"],"unresolved":[],"regressed":[]}`,
-			ids:           []string{"a", "b"},
-			wantErr:       `"b" was not classified`,
+			name:           "one id missing from all buckets is filled unresolved",
+			priorFindings:  `{"resolved":["a"],"unresolved":[],"regressed":[]}`,
+			ids:            []string{"a", "b"},
+			wantResolved:   []string{"a"},
+			wantUnresolved: []string{"b"},
+			wantFilled:     []string{"b"},
 		},
 		{
 			name:          "id classified in two buckets",
@@ -586,23 +593,35 @@ func TestParseWithPriorFindingsCompleteness(t *testing.T) {
 			wantErr:       "classified in both",
 		},
 		{
-			name:          "complete and exact classification passes",
-			priorFindings: `{"resolved":["a"],"unresolved":["b"],"regressed":[]}`,
-			ids:           []string{"a", "b"},
-			wantErr:       "",
+			name:           "complete and exact classification passes with nothing filled",
+			priorFindings:  `{"resolved":["a"],"unresolved":["b"],"regressed":[]}`,
+			ids:            []string{"a", "b"},
+			wantResolved:   []string{"a"},
+			wantUnresolved: []string{"b"},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ParseWithPriorFindings([]byte(doc(tc.priorFindings)), tc.ids)
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("ParseWithPriorFindings: %v, want no error", err)
+			t.Parallel()
+			r, err := ParseWithPriorFindings([]byte(doc(tc.priorFindings)), tc.ids)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("ParseWithPriorFindings error = %v, want containing %q", err, tc.wantErr)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("ParseWithPriorFindings error = %v, want containing %q", err, tc.wantErr)
+			if err != nil {
+				t.Fatalf("ParseWithPriorFindings: %v, want no error", err)
+			}
+			if !slices.Equal(r.PriorFindings.Resolved, tc.wantResolved) {
+				t.Errorf("Resolved = %v, want %v", r.PriorFindings.Resolved, tc.wantResolved)
+			}
+			if !slices.Equal(r.PriorFindings.Unresolved, tc.wantUnresolved) {
+				t.Errorf("Unresolved = %v, want %v", r.PriorFindings.Unresolved, tc.wantUnresolved)
+			}
+			// nil and empty compare equal under slices.Equal, so nil is checked too.
+			if got := r.PriorFindingsFilled; !slices.Equal(got, tc.wantFilled) || (got == nil) != (tc.wantFilled == nil) {
+				t.Errorf("PriorFindingsFilled = %v, want %v", got, tc.wantFilled)
 			}
 		})
 	}
