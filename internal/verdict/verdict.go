@@ -84,6 +84,7 @@ const DefaultThreshold = 0.60
 // so that om's own findings array is always valid --prior-findings input.
 type Finding struct {
 	ID       string   `json:"id"`
+	PriorID  string   `json:"prior_id,omitempty"` // a prior finding this one re-reports, see AdoptPriorIDs
 	Severity Severity `json:"severity"`
 	Path     string   `json:"path"`
 	Line     int      `json:"line,omitempty"`
@@ -535,6 +536,27 @@ func (r *Result) ApplyReworkRound(prior []PriorFinding) {
 			r.Findings[i].Severity = SeverityInfo
 		}
 	}
+}
+
+// AdoptPriorIDs gives a finding the id its PriorID names when that prior finding
+// is still open and no other finding holds it. Any other PriorID keeps the
+// finding's own id, and a line naming both ids is returned for the caller.
+func (r *Result) AdoptPriorIDs() (ignored []string) {
+	open := func(id string) bool {
+		p := r.PriorFindings
+		return p != nil && (slices.Contains(p.Unresolved, id) || slices.Contains(p.Regressed, id))
+	}
+	for i := range r.Findings {
+		f := &r.Findings[i]
+		switch {
+		case f.PriorID == "" || f.PriorID == f.ID:
+		case open(f.PriorID) && !slices.ContainsFunc(r.Findings, func(o Finding) bool { return o.ID == f.PriorID }):
+			f.ID = f.PriorID
+		default:
+			ignored = append(ignored, "finding "+f.ID+" keeps its own id: prior_id "+f.PriorID+" is not open or is held by another finding")
+		}
+	}
+	return ignored
 }
 
 // matchesPriorFinding reports whether f is one of the prior findings: either

@@ -467,6 +467,12 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return fail(stderr, err)
 	}
+	// A reworded prior finding keeps its id before anything below keys on it (om-zm5n).
+	if len(priorFindings) > 0 {
+		for _, line := range res.AdoptPriorIDs() {
+			fmt.Fprintf(stderr, "om: %s\n", line)
+		}
+	}
 
 	// A reviewer that read only the diff can call a symbol undeclared that
 	// lives in a file the diff does not touch: the claim is true of the diff
