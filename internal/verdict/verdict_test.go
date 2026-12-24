@@ -1207,6 +1207,63 @@ func TestApplyReworkRound(t *testing.T) {
 	}
 }
 
+// TestAdoptPriorIDs pins the id each finding ends with, the minor it stays, and
+// the line each prior_id that cannot be adopted leaves behind.
+func TestAdoptPriorIDs(t *testing.T) {
+	t.Parallel()
+	pairs := []struct{ id, path, oldTitle, newTitle string }{
+		{"718310b895dd", "internal/cmd/update_pod_swap_test.go", "Command-entry assertion is a loose substring", "Command-entry assertions are prefix substrings"},
+		{"0a5398ea30b1", "internal/cmd/update.go", "Production ReadPruneManifest closure is not exercised by any test", "Production manifest-read closure still has no test"},
+		{"e4c7ab7d2ba1", "internal/cmd/update_pod_swap.go", "Constant block spacing and long trailing comments", "Long trailing comment on checkPruneCronJobTemplate"},
+	}
+	ids, reals, prior := []string{}, []Finding{}, []PriorFinding{}
+	for _, p := range pairs {
+		ids = append(ids, p.id)
+		reals = append(reals, Finding{ID: findingID(p.path, p.newTitle), PriorID: p.id, Severity: SeverityMinor, Path: p.path, Title: p.newTitle})
+		prior = append(prior, priorFor(p.id, SeverityMinor, p.path, p.oldTitle))
+	}
+	const path = "greet.go"
+	priorID := findingID(path, "wrong greeting")
+	reworded := Finding{ID: findingID(path, "greeting ignores the name"), PriorID: priorID, Severity: SeverityMinor, Path: path, Title: "greeting ignores the name"}
+	other := Finding{ID: findingID(path, "another angle"), PriorID: priorID, Severity: SeverityMinor, Path: path, Title: "another angle"}
+	keeps := func(own string) string {
+		return "finding " + own + " keeps its own id: prior_id " + priorID + " is not open or is held by another finding"
+	}
+	cases := []struct {
+		name     string
+		classify *PriorFindingsSummary
+		findings []Finding
+		prior    []PriorFinding
+		want     []string
+		lines    []string
+	}{
+		{"the gt-6010kr re-reports keep their prior ids and stay minor", &PriorFindingsSummary{Unresolved: ids}, reals, prior, ids, nil},
+		{"a regressed prior id is adopted", &PriorFindingsSummary{Regressed: []string{priorID}}, []Finding{reworded}, nil, []string{priorID}, nil},
+		{"a prior id listed as resolved keeps the own id", &PriorFindingsSummary{Resolved: []string{priorID}}, []Finding{reworded}, nil, []string{reworded.ID}, []string{keeps(reworded.ID)}},
+		{"a prior id listed nowhere keeps the own id", &PriorFindingsSummary{Unresolved: []string{"ffffffffffff"}}, []Finding{reworded}, nil, []string{reworded.ID}, []string{keeps(reworded.ID)}},
+		{"a prior id held by another finding keeps the own id", &PriorFindingsSummary{Unresolved: []string{priorID}}, []Finding{{ID: priorID, Severity: SeverityMinor, Path: path, Title: "wrong greeting"}, reworded}, nil, []string{priorID, reworded.ID}, []string{keeps(reworded.ID)}},
+		{"the first of two claims on an open id takes it", &PriorFindingsSummary{Unresolved: []string{priorID}}, []Finding{reworded, other}, nil, []string{priorID, other.ID}, []string{keeps(other.ID)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &Result{Findings: tc.findings, PriorFindings: tc.classify}
+			lines := r.AdoptPriorIDs()
+			r.ApplyReworkRound(tc.prior)
+			var got []string
+			for _, f := range r.Findings {
+				got = append(got, f.ID)
+				if f.Severity != SeverityMinor {
+					t.Errorf("%s severity %s after the rework round, want minor", f.ID, f.Severity)
+				}
+			}
+			if !slices.Equal(got, tc.want) || !slices.Equal(lines, tc.lines) {
+				t.Errorf("ids = %v, lines = %q; want ids %v, lines %q", got, lines, tc.want, tc.lines)
+			}
+		})
+	}
+}
+
 // TestApplyReworkRoundTouchesNothingElse pins what the rule does not do: the
 // score is the reviewer's number and om never recomputes it, the finding's
 // own fields are the reviewer's, and the prior_findings classification is

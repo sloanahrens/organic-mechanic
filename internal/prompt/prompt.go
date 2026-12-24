@@ -168,6 +168,8 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("\nAdd a \"prior_findings\" object to your JSON response classifying every id\n")
 		b.WriteString("above into one of three arrays:\n\n")
 		b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}` + "\n")
+		b.WriteString("\nWhen a finding in \"findings\" is a prior finding still open, set \"prior_id\" to that\n")
+		b.WriteString("finding's id, even if reworded. Leave \"prior_id\" out of any other finding.\n")
 
 		// Round 2 and later is scored on what is still open, not on what a
 		// fresh pass notices: see verdict.ApplyReworkRound for the rule and
