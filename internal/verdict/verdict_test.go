@@ -640,6 +640,48 @@ func TestParseWithPriorFindingsWritesDiagnostics(t *testing.T) {
 	}
 }
 
+// TestParseWithPriorFindingsReviewerWrongType covers om-sn1y: a reviewer's
+// prior-finding member of any JSON type is ignored, so the parse matches the
+// one without it and the document carries only om's values.
+func TestParseWithPriorFindingsReviewerWrongType(t *testing.T) {
+	t.Parallel()
+	const head = `{"score":0.8,"verdict":"approve","summary":"ok","findings":[{"severity":"minor","path":"a.go","title":"t","detail":"d"}],`
+	const tail = `"prior_findings":{"resolved":["a"],"unresolved":[],"regressed":[]}}`
+	want, err := ParseWithPriorFindings([]byte(head+tail), []string{"a"})
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings: %v", err)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	for _, name := range []string{"prior_findings_omitted", "prior_findings_filled", "prior_findings_unknown"} {
+		for _, value := range []string{`"none"`, `7`, `{"a":1}`} {
+			t.Run(name+"="+value, func(t *testing.T) {
+				t.Parallel()
+				got, err := ParseWithPriorFindings([]byte(head+`"`+name+`":`+value+`,`+tail), []string{"a"})
+				if err != nil {
+					t.Fatalf("ParseWithPriorFindings with %s: %v", name, err)
+				}
+				if got.Score != want.Score || got.Verdict != want.Verdict || !reflect.DeepEqual(got.Findings, want.Findings) {
+					t.Errorf("score, verdict or findings changed: got %v %v %+v, want %v %v %+v",
+						got.Score, got.Verdict, got.Findings, want.Score, want.Verdict, want.Findings)
+				}
+				if !slices.Equal(got.ReviewerSupplied, []string{name}) {
+					t.Errorf("ReviewerSupplied = %v, want [%s]", got.ReviewerSupplied, name)
+				}
+				gotJSON, err := json.Marshal(got)
+				if err != nil {
+					t.Fatalf("Marshal: %v", err)
+				}
+				if string(gotJSON) != string(wantJSON) {
+					t.Errorf("marshaled verdict = %s, want %s", gotJSON, wantJSON)
+				}
+			})
+		}
+	}
+}
+
 // TestParseWithPriorFindingsCompleteness covers the classification
 // completeness check (om-59p, om-1iqn): an id the classification leaves out
 // is filled unresolved and reported, never resolved by omission, and an id

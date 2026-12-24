@@ -2118,6 +2118,27 @@ func TestReadVerdictFillsAnUnclassifiedPriorFinding(t *testing.T) {
 	}
 }
 
+// TestPriorFindingReviewerMembersWarned covers om-sn1y: warnAcceptedVerdict
+// names the prior-finding members the reviewer wrote, in one stderr line, and
+// stays silent when it wrote none. Not parallel: captureStderr swaps the
+// process-wide os.Stderr.
+func TestPriorFindingReviewerMembersWarned(t *testing.T) {
+	rawDir := t.TempDir()
+	res := &verdict.Result{ReviewerSupplied: []string{"prior_findings_omitted", "prior_findings_unknown"}}
+	stderr := captureStderr(t, func() {
+		warnAcceptedVerdict(rawDir, res, nil, false, "x")
+	})
+	if want := "om: verdict: the reviewer wrote om's own member(s) prior_findings_omitted, prior_findings_unknown; ignored\n"; stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+	stderr = captureStderr(t, func() {
+		warnAcceptedVerdict(rawDir, &verdict.Result{}, nil, false, "x")
+	})
+	if stderr != "" {
+		t.Errorf("stderr = %q, want none when the reviewer wrote no member", stderr)
+	}
+}
+
 // captureStderr runs fn with os.Stderr pointed at a temp file and returns
 // what fn wrote there, since the extraction warning is a side channel Run
 // has no writer for.

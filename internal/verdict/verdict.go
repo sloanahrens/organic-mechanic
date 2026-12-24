@@ -335,6 +335,13 @@ type Result struct {
 	// recorded unresolved (never resolved); omitted when empty. nil when none.
 	PriorFindingsFilled []string `json:"prior_findings_filled,omitempty"`
 
+	// ReviewerSupplied names the prior-finding members the reviewer wrote
+	// (prior_findings_omitted, prior_findings_filled, prior_findings_unknown),
+	// in that order. Parse ignores their values whatever their JSON type, so
+	// the document carries only om's own. json:"-" keeps the list out of the
+	// document; backend.Run reports it on stderr.
+	ReviewerSupplied []string `json:"-"`
+
 	// FindingsOmitted is set when the response carried no "findings" member,
 	// or carried it as null: Parse reads either as an empty list, which is
 	// indistinguishable from a reviewer writing "findings": []. Only an array
@@ -409,14 +416,32 @@ func Parse(data []byte) (*Result, error) {
 		return nil, errors.New("verdict: score is required")
 	}
 	findingsKey := bytes.TrimSpace(probe.Findings)
+	// The three prior-finding members are om's own. They are read raw here, so
+	// a reviewer's value of any JSON type is accepted and never decoded into
+	// the typed fields, where a wrong type would fail the whole parse.
 	var r Result
-	if err := json.Unmarshal(data, &r); err != nil {
+	var in struct {
+		*Result
+		Omitted json.RawMessage `json:"prior_findings_omitted"`
+		Filled  json.RawMessage `json:"prior_findings_filled"`
+		Unknown json.RawMessage `json:"prior_findings_unknown"`
+	}
+	in.Result = &r
+	if err := json.Unmarshal(data, &in); err != nil {
 		return nil, fmt.Errorf("verdict: parse: %w", err)
 	}
-	// The prior-finding diagnostics are om's own, not the reviewer's.
-	r.PriorFindingsOmitted = false
-	r.PriorFindingsFilled = nil
-	r.UnknownPriorRefs = nil
+	for _, m := range []struct {
+		name string
+		raw  json.RawMessage
+	}{
+		{"prior_findings_omitted", in.Omitted},
+		{"prior_findings_filled", in.Filled},
+		{"prior_findings_unknown", in.Unknown},
+	} {
+		if m.raw != nil {
+			r.ReviewerSupplied = append(r.ReviewerSupplied, m.name)
+		}
+	}
 	// Only a "findings" member that is a JSON array is the reviewer stating
 	// there are no findings; an absent or null member is a reply that never
 	// made the statement. A non-array value cannot reach here: the decode

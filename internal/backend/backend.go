@@ -821,13 +821,17 @@ func warnReaskedVerdict() {
 
 // warnAcceptedVerdict reports the diagnostics Parse recorded on a verdict om
 // accepted anyway — the "line" values it read past and the prior-finding ids
-// the reviewer cited without being given them. The verdict stands, so each
-// path that returns one runs this once; the prior-finding values also reach
-// the verdict document. saved means an earlier announcement on
-// this path already wrote the backend's output under the shared name; see
-// warnRepairedLines. file is that name.
+// the reviewer cited without being given them, and the prior-finding members
+// the reviewer wrote, which om ignored. The verdict stands, so each path that
+// returns one runs this once; the prior-finding values also reach the verdict
+// document. saved means an earlier announcement on this path already wrote the
+// backend's output under the shared name; see warnRepairedLines. file is that
+// name.
 func warnAcceptedVerdict(rawDir string, res *verdict.Result, raw []byte, saved bool, file string) {
 	warnRepairedLines(rawDir, res, raw, saved, file)
+	if len(res.ReviewerSupplied) > 0 {
+		fmt.Fprintf(os.Stderr, "om: verdict: the reviewer wrote om's own member(s) %s; ignored\n", strings.Join(res.ReviewerSupplied, ", "))
+	}
 	if res.PriorFindingsOmitted {
 		fmt.Fprintf(os.Stderr, "om: verdict: prior_findings: no classification in the response; %d given id(s) recorded as unresolved\n", len(res.PriorFindings.Unresolved))
 	}
