@@ -280,6 +280,7 @@ func TestDeriveReworkRound(t *testing.T) {
 	t.Parallel()
 	const below, above = 0.10, 0.80
 	minor := Finding{Severity: SeverityMinor}
+	info := Finding{Severity: SeverityInfo}
 	major := Finding{Severity: SeverityMajor}
 	priorMajor := PriorFinding{ID: "p1", Severity: SeverityMajor}
 	priorMinor := PriorFinding{ID: "p2", Severity: SeverityMinor}
@@ -299,6 +300,9 @@ func TestDeriveReworkRound(t *testing.T) {
 		{"prior major regressed and absent from findings", above, nil, []PriorFinding{priorMajor}, &PriorFindingsSummary{Regressed: []string{"p1"}}, false, RequestChanges},
 		{"prior major resolved and absent from findings", below, []Finding{minor}, []PriorFinding{priorMajor}, &PriorFindingsSummary{Resolved: []string{"p1"}}, false, Approve},
 		{"prior major with no classification", above, nil, []PriorFinding{priorMajor}, nil, false, RequestChanges},
+		{"prior major accepted, info findings only, approves at any score", above, []Finding{info}, []PriorFinding{priorMajor}, &PriorFindingsSummary{Accepted: []AcceptedFinding{{ID: "p1", Quote: acceptedQuote}}}, false, Approve},
+		{"prior major accepted but a major finding is open", above, []Finding{major}, []PriorFinding{priorMajor}, &PriorFindingsSummary{Accepted: []AcceptedFinding{{ID: "p1", Quote: acceptedQuote}}}, false, RequestChanges},
+		{"same prior major in unresolved, info findings only, requests changes", above, []Finding{info}, []PriorFinding{priorMajor}, &PriorFindingsSummary{Unresolved: []string{"p1"}}, false, RequestChanges},
 		{"unknown severity counts as open", below, []Finding{{Severity: Severity("catastrophic")}}, nil, nil, false, RequestChanges},
 		{"omitted findings below the threshold follows the score", below, nil, []PriorFinding{priorMinor}, &PriorFindingsSummary{Unresolved: []string{"p2"}}, true, RequestChanges},
 		{"omitted findings above the threshold follows the score", above, nil, []PriorFinding{priorMajor}, &PriorFindingsSummary{Unresolved: []string{"p1"}}, true, Approve},

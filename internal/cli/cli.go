@@ -472,6 +472,10 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		for _, line := range res.AdoptPriorIDs() {
 			fmt.Fprintf(stderr, "om: %s\n", line)
 		}
+		// An accepted prior finding holds only if its quote is in the work item (om-tx4t).
+		for _, line := range res.CheckAccepted(work) {
+			fmt.Fprintf(stderr, "om: %s\n", line)
+		}
 	}
 
 	// A reviewer that read only the diff can call a symbol undeclared that

@@ -805,6 +805,31 @@ func TestAssembleReworkRoundInstruction(t *testing.T) {
 	}
 }
 
+// TestAssemblePriorFindingsAcceptedArray: the fourth array is offered only with
+// prior findings and a work item; without one the prompt keeps its three arrays.
+func TestAssemblePriorFindingsAcceptedArray(t *testing.T) {
+	t.Parallel()
+	const sentence = `"accepted" is for a finding that still holds but that the work item states as a decision or limit.`
+	in := Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff, PriorFindings: fixturePriorFindings, Work: "Goal: ship."}
+	with, err := Assemble(in)
+	if err != nil {
+		t.Fatalf("Assemble with a work item: %v", err)
+	}
+	for _, want := range []string{"into one of four arrays", sentence, `"accepted": [{"id": <id>, "quote": <text>}]`} {
+		if !strings.Contains(oneLine(with), want) {
+			t.Errorf("prompt with a work item does not contain %q", want)
+		}
+	}
+	in.Work = ""
+	without, err := Assemble(in)
+	if err != nil {
+		t.Fatalf("Assemble without a work item: %v", err)
+	}
+	if !strings.Contains(oneLine(without), "into one of three arrays") || strings.Contains(without, "accepted") {
+		t.Errorf("prompt without a work item must keep the three arrays and no accepted array")
+	}
+}
+
 func diffWithCommits(commits ...gitdiff.Commit) *gitdiff.Result {
 	d := *fixtureDiff
 	d.Commits = commits

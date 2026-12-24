@@ -148,6 +148,7 @@ func Assemble(in Input) (string, error) {
 		fmt.Fprintf(&b, "This change is tracked as bead %s.\n", bead)
 	}
 
+	work := strings.TrimSpace(in.Work)
 	if len(in.PriorFindings) > 0 {
 		b.WriteString("\n# Prior findings\n\n")
 		b.WriteString("A previous review attempt on this work raised the findings below. For\n")
@@ -166,8 +167,16 @@ func Assemble(in Input) (string, error) {
 			b.WriteString("approved review and is where a regression is most likely to hide.\n")
 		}
 		b.WriteString("\nAdd a \"prior_findings\" object to your JSON response classifying every id\n")
-		b.WriteString("above into one of three arrays:\n\n")
-		b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}` + "\n")
+		if work != "" {
+			b.WriteString("above into one of four arrays:\n\n")
+			b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>], "accepted": [{"id": <id>, "quote": <text>}]}` + "\n")
+			b.WriteString("\n\"accepted\" is for a finding that still holds but that the work item states as a decision or limit.\n")
+			b.WriteString("Quote the work item sentence that says so, copied exactly, at least 30 characters. An\n")
+			b.WriteString("accepted finding is closed in this round; a quote not in the work item leaves it unresolved.\n")
+		} else {
+			b.WriteString("above into one of three arrays:\n\n")
+			b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}` + "\n")
+		}
 		b.WriteString("\nWhen a finding in \"findings\" is a prior finding still open, set \"prior_id\" to that\n")
 		b.WriteString("finding's id, even if reworded. Leave \"prior_id\" out of any other finding.\n")
 
@@ -232,7 +241,6 @@ func Assemble(in Input) (string, error) {
 	history := strings.TrimSpace(in.History)
 	criteria := strings.TrimSpace(in.Criteria)
 	decisions := strings.TrimSpace(in.Decisions)
-	work := strings.TrimSpace(in.Work)
 	policy := strings.TrimSpace(in.Policy)
 	hasRounds := in.Round > 0 || len(in.Rounds) > 0
 	commits := len(in.Diff.Commits) > 0
@@ -342,7 +350,7 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("\n")
 	}
 
-	b.WriteString(responseFormat(len(in.PriorFindings) > 0))
+	b.WriteString(responseFormat(len(in.PriorFindings) > 0, work != ""))
 	return b.String(), nil
 }
 
@@ -533,7 +541,7 @@ func fencedTrustBoundary(s sources) string {
 // asking for the integer is what keeps the field from being used for
 // something it cannot hold: the reviews that motivated the tolerance were
 // reviewers with no line to name, writing one anyway.
-func responseFormat(withPriorFindings bool) string {
+func responseFormat(withPriorFindings, withAccepted bool) string {
 	var b strings.Builder
 	b.WriteString(`
 # Response format
@@ -556,8 +564,12 @@ no code fences. Schema:
     }
   ]`)
 	if withPriorFindings {
+		accepted := ""
+		if withAccepted {
+			accepted = `, "accepted": [{"id": <id>, "quote": <text>}]`
+		}
 		b.WriteString(`,
-  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}`)
+  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]` + accepted + `}`)
 	}
 	b.WriteString(`
 }

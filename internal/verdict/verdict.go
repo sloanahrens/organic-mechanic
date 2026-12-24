@@ -272,6 +272,14 @@ type PriorFindingsSummary struct {
 	Resolved   []string `json:"resolved"`
 	Unresolved []string `json:"unresolved"`
 	Regressed  []string `json:"regressed"`
+	// Accepted: still holds, but the work item accepts it; see CheckAccepted.
+	Accepted []AcceptedFinding `json:"accepted,omitempty"`
+}
+
+// AcceptedFinding is one accepted entry: a prior finding's id and the work item quote.
+type AcceptedFinding struct {
+	ID    string `json:"id"`
+	Quote string `json:"quote"`
 }
 
 // LineRepairs counts the "line" members Parse read rather than enforced —
@@ -634,7 +642,7 @@ func ParseWithPriorFindings(data []byte, priorIDs []string) (*Result, error) {
 	return r, nil
 }
 
-// validate checks that resolved/unresolved/regressed together classify
+// validate checks that resolved/unresolved/regressed/accepted together classify
 // priorIDs: no id appears in two buckets. An id in no bucket is appended to
 // Unresolved and returned in priorIDs order; an id outside priorIDs is removed
 // from its bucket and returned, in first-seen order and without repeats. The
@@ -648,10 +656,17 @@ func (p *PriorFindingsSummary) validate(priorIDs []string) (unknown, filled []st
 		name string
 		ids  *[]string
 	}
+	// Accepted entries are classified by id, like the buckets; the entries whose
+	// ids survive are kept after the loop.
+	accepted := make([]string, 0, len(p.Accepted))
+	for _, a := range p.Accepted {
+		accepted = append(accepted, a.ID)
+	}
 	buckets := []bucket{
 		{"resolved", &p.Resolved},
 		{"unresolved", &p.Unresolved},
 		{"regressed", &p.Regressed},
+		{"accepted", &accepted},
 	}
 	seenIn := make(map[string]string, len(want))
 	unknownSeen := make(map[string]bool)
@@ -673,6 +688,13 @@ func (p *PriorFindingsSummary) validate(priorIDs []string) (unknown, filled []st
 		}
 		*b.ids = kept
 	}
+	kept := p.Accepted[:0]
+	for _, a := range p.Accepted {
+		if slices.Contains(accepted, a.ID) {
+			kept = append(kept, a)
+		}
+	}
+	p.Accepted = kept
 	for _, id := range priorIDs {
 		if _, ok := seenIn[id]; !ok {
 			seenIn[id] = "unresolved"
@@ -750,8 +772,8 @@ func DeriveFollowup(score, threshold float64, findings []Finding) Decision {
 // whatever the score, and requests changes when one is. Open means a verdict
 // finding at any severity other than minor or info after ApplyReworkRound,
 // symclaim and ApplyClassRule, or a prior finding of that severity not
-// classified resolved (unresolved, regressed, unclassified or missing
-// classification). Omitted findings follow the score, as DeriveFollowup does.
+// classified resolved or accepted (unresolved, regressed, unclassified or
+// missing classification). Omitted findings follow the score, as DeriveFollowup does.
 func (r *Result) DeriveReworkRound(threshold float64, prior []PriorFinding) Decision {
 	if r.FindingsOmitted {
 		return Derive(r.Score, threshold)
@@ -762,11 +784,17 @@ func (r *Result) DeriveReworkRound(threshold float64, prior []PriorFinding) Deci
 		}
 	}
 	for _, p := range prior {
-		if severityOpen(p.Severity) && (r.PriorFindings == nil || !slices.Contains(r.PriorFindings.Resolved, p.ID)) {
+		if severityOpen(p.Severity) && !r.closed(p.ID) {
 			return RequestChanges
 		}
 	}
 	return Approve
+}
+
+// closed reports whether the prior finding id is classified resolved or accepted.
+func (r *Result) closed(id string) bool {
+	p := r.PriorFindings
+	return p != nil && (slices.Contains(p.Resolved, id) || slices.ContainsFunc(p.Accepted, func(a AcceptedFinding) bool { return a.ID == id }))
 }
 
 // severityOpen: minor and info are closed; every other severity, including
