@@ -815,7 +815,7 @@ func TestAssemblePriorFindingsAcceptedArray(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Assemble with a work item: %v", err)
 	}
-	for _, want := range []string{"into one of four arrays", sentence, `"accepted": [{"id": <id>, "quote": <text>}]`} {
+	for _, want := range []string{"into one of four arrays", sentence, `"accepted": [{"id": <id>, "quote": <text>}]`, `above the "## Decision comments" heading`} {
 		if !strings.Contains(oneLine(with), want) {
 			t.Errorf("prompt with a work item does not contain %q", want)
 		}

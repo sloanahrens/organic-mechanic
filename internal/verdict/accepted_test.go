@@ -14,19 +14,26 @@ func TestAcceptedQuoteCheck(t *testing.T) {
 	t.Parallel()
 	const short = "the bead sanctions it"
 	work := "Goal: ship.\nDecision: " + acceptedQuote + ".\nLimit: " + short + ".\n"
+	const comments = "Goal: ship.\n\n## Decision comments\n\n> REBUTTAL: " + acceptedQuote + ".\n"
+	const above = "Goal: ship.\nDecision: " + acceptedQuote + ".\n\n## Decision comments\n\n> REBUTTAL: a different sentence long enough to be a quote.\n"
+	const quotedHeading = "Goal: ship.\n> ## Decision comments\nDecision: " + acceptedQuote + ".\n"
 	cases := []struct {
 		name      string
 		work      string
 		accepted  []AcceptedFinding
 		wantKept  []string
 		wantMoved []string
+		wantWhy   string
 	}{
-		{"quote in the work item is kept", work, []AcceptedFinding{{"p1", acceptedQuote}}, []string{"p1"}, nil},
-		{"quote is trimmed first", work, []AcceptedFinding{{"p1", " " + acceptedQuote + "\n"}}, []string{"p1"}, nil},
-		{"quote absent from the work item moves", work, []AcceptedFinding{{"p1", "the bead sanctions an overdue major"}}, nil, []string{"p1"}},
-		{"quote under 30 characters moves though present", work, []AcceptedFinding{{"p1", short}}, nil, []string{"p1"}},
-		{"blank work item moves every entry", " \n", []AcceptedFinding{{"p1", acceptedQuote}}, nil, []string{"p1"}},
-		{"each entry is judged by its own quote", work, []AcceptedFinding{{"p1", acceptedQuote}, {"p2", short}}, []string{"p1"}, []string{"p2"}},
+		{"quote in the work item is kept", work, []AcceptedFinding{{"p1", acceptedQuote}}, []string{"p1"}, nil, ""},
+		{"quote is trimmed first", work, []AcceptedFinding{{"p1", " " + acceptedQuote + "\n"}}, []string{"p1"}, nil, ""},
+		{"quote absent from the work item moves", work, []AcceptedFinding{{"p1", "the bead sanctions an overdue major"}}, nil, []string{"p1"}, "not verbatim in the work item"},
+		{"quote under 30 characters moves though present", work, []AcceptedFinding{{"p1", short}}, nil, []string{"p1"}, "under 30 characters"},
+		{"blank work item moves every entry", " \n", []AcceptedFinding{{"p1", acceptedQuote}}, nil, []string{"p1"}, "no work item text"},
+		{"each entry is judged by its own quote", work, []AcceptedFinding{{"p1", acceptedQuote}, {"p2", short}}, []string{"p1"}, []string{"p2"}, "under 30 characters"},
+		{"quote only under a REBUTTAL below the heading moves", comments, []AcceptedFinding{{"p1", acceptedQuote}}, nil, []string{"p1"}, "only in the comments"},
+		{"quote above the heading is kept", above, []AcceptedFinding{{"p1", acceptedQuote}}, []string{"p1"}, nil, ""},
+		{"quoted heading inside a section does not cut the text", quotedHeading, []AcceptedFinding{{"p1", acceptedQuote}}, []string{"p1"}, nil, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,6 +53,9 @@ func TestAcceptedQuoteCheck(t *testing.T) {
 			for i, id := range tc.wantMoved {
 				if !strings.Contains(lines[i], id) {
 					t.Errorf("line %q does not name %q", lines[i], id)
+				}
+				if tc.wantWhy != "" && !strings.Contains(lines[i], tc.wantWhy) {
+					t.Errorf("line %q does not say %q", lines[i], tc.wantWhy)
 				}
 			}
 		})

@@ -172,7 +172,8 @@ func Assemble(in Input) (string, error) {
 			b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>], "accepted": [{"id": <id>, "quote": <text>}]}` + "\n")
 			b.WriteString("\n\"accepted\" is for a finding that still holds but that the work item states as a decision or limit.\n")
 			b.WriteString("Quote the work item sentence that says so, copied exactly, at least 30 characters. An\n")
-			b.WriteString("accepted finding is closed in this round; a quote not in the work item leaves it unresolved.\n")
+			b.WriteString("accepted finding is closed in this round; the quote must come from the work item\n")
+			b.WriteString("above the \"## Decision comments\" heading, or the finding stays unresolved.\n")
 		} else {
 			b.WriteString("above into one of three arrays:\n\n")
 			b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}` + "\n")
