@@ -570,17 +570,19 @@ func TestParseWithPriorFindingsOmitted(t *testing.T) {
 	if len(r.PriorFindings.Resolved) != 0 || len(r.PriorFindings.Regressed) != 0 {
 		t.Errorf("PriorFindings = %+v, want nothing resolved or regressed", r.PriorFindings)
 	}
-	// The fill is a diagnostic, not new document content: the emitted JSON
-	// still carries the three arrays and nothing about how they got there.
+	// The fill is recorded in the verdict document itself.
 	data, err := json.Marshal(r)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
-	if !strings.Contains(string(data), `"prior_findings":{"resolved":[],"unresolved":["a","b"],"regressed":[]}`) {
-		t.Errorf("marshaled verdict = %s, want the filled classification", data)
-	}
-	if strings.Contains(string(data), "omitted") {
-		t.Errorf("marshaled verdict carries the diagnostic: %s", data)
+	for _, want := range []string{
+		`"prior_findings":{"resolved":[],"unresolved":["a","b"],"regressed":[]}`,
+		`"prior_findings_omitted":true`,
+		`"prior_findings_filled":["a","b"]`,
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("marshaled verdict = %s, want %s", data, want)
+		}
 	}
 
 	// Round 1 — no ids given — has nothing to fill and nothing to flag.
@@ -590,6 +592,93 @@ func TestParseWithPriorFindingsOmitted(t *testing.T) {
 	}
 	if r.PriorFindings != nil || r.PriorFindingsOmitted {
 		t.Errorf("round 1 result = %+v, want no classification and no fill flagged", r)
+	}
+}
+
+// TestParseWithPriorFindingsWritesDiagnostics covers om-sn1y: the document
+// records filled and unknown ids, overwriting any the reviewer wrote.
+func TestParseWithPriorFindingsWritesDiagnostics(t *testing.T) {
+	t.Parallel()
+	doc := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],` +
+		`"prior_findings":{"resolved":["a","z"],"unresolved":[],"regressed":[]}}`
+	r, err := ParseWithPriorFindings([]byte(doc), []string{"a", "b"})
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings: %v", err)
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	for _, want := range []string{`"prior_findings_filled":["b"]`, `"prior_findings_unknown":["z"]`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("marshaled verdict = %s, want %s", data, want)
+		}
+	}
+	// A complete classification writes none of the three, reviewer members included.
+	forged := `"prior_findings_omitted":true,"prior_findings_filled":["a"],"prior_findings_unknown":["z"]`
+	complete := `{"score":0.8,"verdict":"approve","summary":"ok","findings":[],` +
+		`"prior_findings":{"resolved":["a"],"unresolved":[],"regressed":[]},` + forged + `}`
+	r, err = ParseWithPriorFindings([]byte(complete), []string{"a"})
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings with reviewer diagnostics: %v", err)
+	}
+	data, err = json.Marshal(r)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	for _, member := range []string{"prior_findings_omitted", "prior_findings_filled", "prior_findings_unknown"} {
+		if strings.Contains(string(data), member) {
+			t.Errorf("marshaled verdict = %s, want no %s", data, member)
+		}
+	}
+	r, err = Parse([]byte(`{"score":0.8,"verdict":"approve","summary":"ok","findings":[],` + forged + `}`))
+	if err != nil {
+		t.Fatalf("Parse with reviewer diagnostics: %v", err)
+	}
+	if r.PriorFindingsOmitted || r.PriorFindingsFilled != nil || r.UnknownPriorRefs != nil {
+		t.Errorf("round 1 kept reviewer diagnostics: %+v", r)
+	}
+}
+
+// TestParseWithPriorFindingsReviewerWrongType covers om-sn1y: a reviewer's
+// prior-finding member of any JSON type is ignored, so the parse matches the
+// one without it and the document carries only om's values.
+func TestParseWithPriorFindingsReviewerWrongType(t *testing.T) {
+	t.Parallel()
+	const head = `{"score":0.8,"verdict":"approve","summary":"ok","findings":[{"severity":"minor","path":"a.go","title":"t","detail":"d"}],`
+	const tail = `"prior_findings":{"resolved":["a"],"unresolved":[],"regressed":[]}}`
+	want, err := ParseWithPriorFindings([]byte(head+tail), []string{"a"})
+	if err != nil {
+		t.Fatalf("ParseWithPriorFindings: %v", err)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	for _, name := range []string{"prior_findings_omitted", "prior_findings_filled", "prior_findings_unknown"} {
+		for _, value := range []string{`"none"`, `7`, `{"a":1}`} {
+			t.Run(name+"="+value, func(t *testing.T) {
+				t.Parallel()
+				got, err := ParseWithPriorFindings([]byte(head+`"`+name+`":`+value+`,`+tail), []string{"a"})
+				if err != nil {
+					t.Fatalf("ParseWithPriorFindings with %s: %v", name, err)
+				}
+				if got.Score != want.Score || got.Verdict != want.Verdict || !reflect.DeepEqual(got.Findings, want.Findings) {
+					t.Errorf("score, verdict or findings changed: got %v %v %+v, want %v %v %+v",
+						got.Score, got.Verdict, got.Findings, want.Score, want.Verdict, want.Findings)
+				}
+				if !slices.Equal(got.ReviewerSupplied, []string{name}) {
+					t.Errorf("ReviewerSupplied = %v, want [%s]", got.ReviewerSupplied, name)
+				}
+				gotJSON, err := json.Marshal(got)
+				if err != nil {
+					t.Fatalf("Marshal: %v", err)
+				}
+				if string(gotJSON) != string(wantJSON) {
+					t.Errorf("marshaled verdict = %s, want %s", gotJSON, wantJSON)
+				}
+			})
+		}
 	}
 }
 
