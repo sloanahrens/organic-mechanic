@@ -294,7 +294,7 @@ func TestExitPathsAcrossInputForms(t *testing.T) {
 // TestBackendOverrideStillConfined pins om-4ne end to end: `backend`
 // replaces the default argv wholesale, so an override that exists to pick a
 // different model or add a flag also dropped the reviewer's read-only
-// confinement — the state that had a rig's refinery gate reviewing with an
+// confinement — the state that had a gate consuming om reviewing with an
 // unrestricted claude (Bash calls and a /tmp write in a hand-run review).
 // The stub is reached through a claude-shaped symlink, so om sees a wrapper,
 // and it reports the argv it was executed with: the confinement has to be
@@ -334,70 +334,12 @@ func TestMalformedBackendOutput(t *testing.T) {
 	}
 }
 
-// TestGateScriptFailsClosedOnExecutionError pins contrib/gastown/
-// om-gate.sh's fail-closed policy on execution error (om-yed): an
-// unobtainable verdict must block the merge, never admit it. This is a
-// regression test for the incident that prompted the fix — a malformed
-// backend response fail-opened by default, and only the refinery's own
-// retry-and-distrust policy (not the gate) caught it that time.
-func TestGateScriptFailsClosedOnExecutionError(t *testing.T) {
-	dir := initRepo(t, "malformed", nil)
-
-	jqPath, err := exec.LookPath("jq")
-	if err != nil {
-		t.Skip("jq not found on PATH")
-	}
-
-	// The gate script resolves `om`, `jq`, and (optionally) `bd`/`gt` by
-	// name via PATH. Build a minimal PATH exposing only what the script
-	// needs plus core system utilities (mktemp, shasum, cat) — deliberately
-	// never the real `bd`/`gt` on this machine, since a found `gt` would
-	// make record_wisp_failure place a live call against the Gas Town Dolt
-	// database as a side effect of running this test.
-	binDir := t.TempDir()
-	if err := os.Symlink(omPath, filepath.Join(binDir, "om")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(jqPath, filepath.Join(binDir, "jq")); err != nil {
-		t.Fatal(err)
-	}
-	minimalPath := strings.Join([]string{binDir, "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, string(os.PathListSeparator))
-
-	gateScript, err := filepath.Abs("../contrib/gastown/om-gate.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(gateScript, "--base", "main", "--head", "feature", "--dir", dir)
-	cmd.Env = []string{"PATH=" + minimalPath, "HOME=" + t.TempDir()}
-	var stdout, stderr strings.Builder
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	exit := 0
-	switch e := runErr.(type) {
-	case nil:
-	case *exec.ExitError:
-		exit = e.ExitCode()
-	default:
-		t.Fatalf("run gate script: %v", runErr)
-	}
-
-	if exit != 2 {
-		t.Errorf("gate exit = %d, want 2 (fail closed on execution error)\nstdout:\n%s\nstderr:\n%s",
-			exit, stdout.String(), stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "fail-closed: blocking the merge") {
-		t.Errorf("stderr should confirm fail-closed, got:\n%s", stderr.String())
-	}
-}
-
 // TestConfigError: a malformed repo config (here, an unknown field) is an
 // execution error like any other, but labeled "config error" rather than
-// the generic "execution error" — the wording a gate uses to fail closed
-// on a deterministic config problem instead of failing open as it would
-// for a transient infra flake (contrib/gastown/om-gate.sh). The message
-// must also name the offending field so a human fixing the file does not
-// have to guess.
+// the generic "execution error" — the wording a gate consuming om uses to
+// fail closed on a deterministic config problem instead of failing open as
+// it would for a transient infra flake. The message must also name the
+// offending field so a human fixing the file does not have to guess.
 func TestConfigError(t *testing.T) {
 	dir := initRepo(t, "good", map[string]any{"treshold": 0.9})
 	res := runOM(t, dir, "", "review", "--branch", "feature")
@@ -422,10 +364,10 @@ func TestConfigError(t *testing.T) {
 // OTHER way a repo file fails: not an unknown field, but a value that
 // parses fine and is out of range. om-j23 widened the "config error" label
 // to cover it, and the distinction is load-bearing end-to-end — the label
-// is what sends a gate down fail_config instead of fail_infra
-// (contrib/gastown/om-gate.sh). This pins it at the real CLI seam, so a
-// refactor of the FileError dispatch in runReview cannot silently revert
-// the widening without failing here.
+// is what sends a gate consuming om down fail_config instead of fail_infra.
+// This pins it at the real CLI seam, so a refactor of the FileError
+// dispatch in runReview cannot silently revert the widening without failing
+// here.
 func TestConfigErrorFromOutOfRangeValue(t *testing.T) {
 	dir := initRepo(t, "good", map[string]any{"threshold": 1.5})
 	res := runOM(t, dir, "", "review", "--branch", "feature")
@@ -1480,8 +1422,8 @@ func TestBackendFlagArgvFailureIsExecutionError(t *testing.T) {
 	}
 }
 
-// TestConfigErrorIsStillTheFirstStderrWrite protects an invariant the gate
-// depends on. contrib/gastown/om-gate.sh classifies a failure by matching
+// TestConfigErrorIsStillTheFirstStderrWrite protects an invariant a gate
+// consuming om depends on. Such a gate classifies a failure by matching
 // "om: config error:" anchored at the START of stderr, and its comment
 // justifies the anchor: "a config-load failure is om's first write to
 // stderr". om now also prints warnings — for a repo file's ignored backend,
@@ -1503,7 +1445,7 @@ func TestConfigErrorIsStillTheFirstStderrWrite(t *testing.T) {
 		t.Fatalf("exit = %d, want 2 for a malformed config", res.exit)
 	}
 	if !strings.HasPrefix(res.stderr, "om: config error:") {
-		t.Fatalf("stderr must START with the config-error label or om-gate.sh fails open; got:\n%s", res.stderr)
+		t.Fatalf("stderr must START with the config-error label or a gate consuming om fails open; got:\n%s", res.stderr)
 	}
 }
 

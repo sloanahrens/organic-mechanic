@@ -456,10 +456,9 @@ func UserConfigPath() (string, error) {
 //
 // The distinction matters to callers: a FileError is deterministic across
 // every run against this repo at this commit — the same file fails the
-// same way until a human edits it — so a gate consuming om (see
-// contrib/gastown/om-gate.sh) always fails closed on it rather than
-// defaulting to the fail-open behavior appropriate for a transient
-// execution error.
+// same way until a human edits it — so a gate consuming om always fails
+// closed on it rather than defaulting to the fail-open behavior appropriate
+// for a transient execution error.
 type FileError struct {
 	err error
 }

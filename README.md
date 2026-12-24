@@ -51,4 +51,3 @@ Keys: `threshold`, `depth`, `timeout`, `rubric`, `context`, `context_file`, `com
 - [docs/spec.md](docs/spec.md): flags, the verdict document, rework rounds, the backend protocol, configuration.
 - [docs/architecture.md](docs/architecture.md): how the packages fit together.
 - [docs/landing.md](docs/landing.md): how a change lands in this repository.
-- [contrib/gastown](contrib/gastown/README.md): the retired refinery overlay, kept for forks.
