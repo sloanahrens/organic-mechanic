@@ -555,8 +555,8 @@ func TestPriorFindingsOmitted(t *testing.T) {
 	}
 	outPath := filepath.Join(t.TempDir(), "verdict.json")
 	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath, "--out", outPath)
-	if res.exit != 0 {
-		t.Fatalf("exit = %d, want 0 (a verdict)\nstderr:\n%s", res.exit, res.stderr)
+	if res.exit != 1 {
+		t.Fatalf("exit = %d, want 1 (a verdict requesting changes: the prior major is unresolved)\nstderr:\n%s", res.exit, res.stderr)
 	}
 	if want := "no classification in the response; 1 given id(s) recorded as unresolved"; !strings.Contains(res.stderr, want) {
 		t.Errorf("stderr should contain %q, got:\n%s", want, res.stderr)
@@ -772,8 +772,8 @@ func TestReworkRoundReportsNewMinorsAsInfo(t *testing.T) {
 	dir := initRepo(t, "rework", nil)
 	findingsPath := writePriorFindings(t, reworkPriorFindings)
 	res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", findingsPath)
-	if res.exit != 0 {
-		t.Fatalf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+	if res.exit != 1 {
+		t.Fatalf("exit = %d, want 1\nstderr:\n%s", res.exit, res.stderr)
 	}
 	v := parseVerdict(t, res.stdout)
 	byTitle := findingByTitle(t, v)
@@ -803,15 +803,62 @@ func TestReworkRoundReportsNewMinorsAsInfo(t *testing.T) {
 	}
 }
 
+// TestReworkRoundDecision is the table for the rework-round decision: a round
+// given a prior finding approves when no major or critical finding is open,
+// whatever the score, and requests changes when one is. The first-round row
+// follows the threshold.
+func TestReworkRoundDecision(t *testing.T) {
+	t.Parallel()
+	minorPrior := `[{"id":"bbbbbbbbbbbb","severity":"minor","path":"gone.go","title":"no longer raised"}]`
+	majorPrior := `[{"id":"bbbbbbbbbbbb","severity":"major","path":"README.md","title":"docs drift"}]`
+	cases := []struct {
+		name, mode, prior string
+		args              []string
+		want              int
+	}{
+		{"rework with only minor findings under the threshold approves", "good", minorPrior, []string{"--threshold", "0.9"}, 0},
+		{"rework with one major at or above the threshold requests changes", "rework", reworkPriorFindings, []string{"--threshold", "0.6"}, 1},
+		{"prior major unresolved and absent from findings requests changes", "prior-findings", majorPrior, nil, 1},
+		{"first round with only minor findings under the threshold requests changes", "good", "", []string{"--threshold", "0.9"}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := initRepo(t, tc.mode, nil)
+			args := []string{"review", "--branch", "feature"}
+			if tc.prior != "" {
+				args = append(args, "--prior-findings", writePriorFindings(t, tc.prior))
+			}
+			args = append(args, tc.args...)
+			res := runOM(t, dir, "", args...)
+			if res.exit != tc.want {
+				t.Errorf("exit = %d, want %d\nstderr:\n%s", res.exit, tc.want, res.stderr)
+			}
+		})
+	}
+
+	t.Run("a reply that omitted findings is decided by the score", func(t *testing.T) {
+		t.Parallel()
+		answerDir := t.TempDir()
+		writeFile(t, answerDir, "answer.json", `{"score":0.9,"verdict":"approve","summary":"s"}`)
+		answer := filepath.Join(answerDir, "answer.json")
+		dir := initRepo(t, "", map[string]any{"backend": []string{stubPath, "file-answers", answer, answer}})
+		res := runOM(t, dir, "", "review", "--branch", "feature", "--prior-findings", writePriorFindings(t, majorPrior))
+		if res.exit != 0 {
+			t.Errorf("exit = %d, want 0\nstderr:\n%s", res.exit, res.stderr)
+		}
+	})
+}
+
 // TestPriorFindingsDocumentedInHelp: gastown feature-detects flags from om's
 // help text, so a caller that can pass a rejected round's findings is one
 // that can see in the usage that it may. The rework round's consequence for
-// the score is the part worth naming there: a caller reading only the flag's
+// the decision is the part worth naming there: a caller reading only the flag's
 // one-line description otherwise learns that findings are carried over and
 // nothing about what carrying them does.
 func TestPriorFindingsDocumentedInHelp(t *testing.T) {
 	res := runOM(t, t.TempDir(), "", "review", "--help")
-	for _, want := range []string{"--prior-findings <file>", "rework round", "info"} {
+	for _, want := range []string{"--prior-findings <file>", "rework round", "no major or critical", "whatever the score", "info"} {
 		if !strings.Contains(res.stderr, want) {
 			t.Errorf("usage does not mention %q:\n%s", want, res.stderr)
 		}

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -694,6 +695,36 @@ func DeriveFollowup(score, threshold float64, findings []Finding) Decision {
 		}
 	}
 	return Approve
+}
+
+// DeriveReworkRound is the decision for a rework round: given at least one
+// prior finding, it approves when no major or critical finding is open,
+// whatever the score, and requests changes when one is. Open means a verdict
+// finding at any severity other than minor or info after ApplyReworkRound,
+// symclaim and ApplyClassRule, or a prior finding of that severity not
+// classified resolved (unresolved, regressed, unclassified or missing
+// classification). Omitted findings follow the score, as DeriveFollowup does.
+func (r *Result) DeriveReworkRound(threshold float64, prior []PriorFinding) Decision {
+	if r.FindingsOmitted {
+		return Derive(r.Score, threshold)
+	}
+	for _, f := range r.Findings {
+		if severityOpen(f.Severity) {
+			return RequestChanges
+		}
+	}
+	for _, p := range prior {
+		if severityOpen(p.Severity) && (r.PriorFindings == nil || !slices.Contains(r.PriorFindings.Resolved, p.ID)) {
+			return RequestChanges
+		}
+	}
+	return Approve
+}
+
+// severityOpen: minor and info are closed; every other severity, including
+// one this package does not know, is open.
+func severityOpen(s Severity) bool {
+	return s != SeverityMinor && s != SeverityInfo
 }
 
 // SeverityWeight is the share of the score one finding of this severity takes

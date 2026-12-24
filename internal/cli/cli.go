@@ -89,7 +89,7 @@ Review options:
                       with the default branch
   --stdin             review a unified diff read from stdin
   --depth <d>         review depth: quick, standard, or deep
-  --threshold <t>     approve threshold in [0.0, 1.0]
+  --threshold <t>     approve threshold in [0.0, 1.0]; ignored on a rework round
   --timeout <s>       backend run timeout in whole seconds (default 300)
   --backend <arg>     reviewer command, one argv element per flag, e.g.
                       --backend claude --backend -p. Overrides the operator
@@ -98,10 +98,10 @@ Review options:
   --prior-findings <file>
                       JSON array of prior findings to classify as
                       resolved, unresolved, or regressed; naming at
-                      least one makes this a rework round, which is
-                      scored on unresolved, regressed and new
-                      major/critical findings only — a new minor
-                      finding is reported as info
+                      least one makes this a rework round, which
+                      approves when no major or critical finding is
+                      open, whatever the score — a new minor finding
+                      is reported as info
   --prior-head <sha>  sha of the last approved review; only valid with
                       --prior-findings
   --bead <id>         work item this review belongs to; named in the review
@@ -136,7 +136,7 @@ Review options:
   --followup          treat the change as the fix of an om follow-up bead: a
                       review carrying only minor and info findings approves
                       whatever the score, while a major or critical finding
-                      still decides on the score as usual
+                      still decides on the score as usual, except on a rework round
 
 Exit codes: 0 approve, 1 request_changes, 2 execution error.
 `
@@ -491,28 +491,13 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	// The threshold is om's contract, not the backend's opinion: the final
-	// verdict is always derived from score and configured threshold. A score
+	// verdict is derived from score and threshold, except a rework round,
+	// which follows DeriveReworkRound. A score
 	// is credited for the findings om withdrew, so a false major no longer
 	// blocks the landing it was filed against, and never above what the most
 	// severe finding still open allows — one code path for a review om
 	// changed and one it did not.
 	res.Score = verdict.Credited(res.Score, loweredFrom(lowered), res.Findings)
-	// A follow-up fix answers a nit, so with --followup a review carrying
-	// only minor and info findings approves whatever the score, and any
-	// other finding hands the decision back to Derive; without the flag the
-	// score alone decides, as it always has (om-dacm). The findings read
-	// here are the ones symclaim left in res, so a finding om lowered counts
-	// at its lowered severity; Credited above moved only the score.
-	//
-	// DeriveFollowup reads an empty findings list as "nothing to report" and
-	// approves at any score; that holds only when the reviewer wrote the
-	// list. A reply that omitted the member never said so, so it is decided
-	// by the score like a run without the flag (om-ujoq).
-	if *followup && !res.FindingsOmitted {
-		res.Verdict = verdict.DeriveFollowup(res.Score, cfg.Threshold, res.Findings)
-	} else {
-		res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
-	}
 
 	// With prior findings this is a rework round, and a finding new to it
 	// that is not major or critical is reported as info rather than scored —
@@ -528,6 +513,19 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	// Minor process findings are reported at info in every round (om-ao8d).
 	res.ApplyClassRule()
+
+	// The decision reads the findings after symclaim and the rework and class
+	// rules: a rework round approves when no major or critical finding is
+	// open, whatever the score; --followup follows DeriveFollowup, and an
+	// omitted findings member is decided by the score (om-ujoq).
+	switch {
+	case len(priorFindings) > 0:
+		res.Verdict = res.DeriveReworkRound(cfg.Threshold, priorFindings)
+	case *followup && !res.FindingsOmitted:
+		res.Verdict = verdict.DeriveFollowup(res.Score, cfg.Threshold, res.Findings)
+	default:
+		res.Verdict = verdict.Derive(res.Score, cfg.Threshold)
+	}
 
 	// The bead is the caller's, never the reviewer's: Parse is not strict, so
 	// a backend that emits its own "bead" lands in this field, and assigning
