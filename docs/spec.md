@@ -22,7 +22,7 @@ om version
 | `--branch <name>` | Review the branch since its merge base with the default branch. |
 | `--stdin` | Review a unified diff read from standard input. |
 | `--depth <d>` | `quick`, `standard` or `deep`. |
-| `--threshold <t>` | Approve threshold in `[0.0, 1.0]`. |
+| `--threshold <t>` | Approve threshold in `[0.0, 1.0]`; not used on a rework round. |
 | `--timeout <s>` | Backend timeout in whole seconds (default 300). |
 | `--backend <arg>` | One argv element of the reviewer command per flag; overrides the user config. |
 | `--out <file>` | Write the JSON verdict to a file instead of standard output. |
@@ -53,7 +53,7 @@ om version
 ```
 
 - `score` is in `[0.0, 1.0]` and required. `severity` is `critical`, `major`, `minor` or `info`. An empty `findings` array is valid.
-- om derives the decision itself: approve when the score reaches the threshold (default 0.60), else request_changes. The `verdict` field the backend writes is not trusted. With `--followup`, a review whose findings are all minor or info approves whatever the score; any major or critical finding decides on the score as usual.
+- om derives the decision itself: approve when the score reaches the threshold (default 0.60), else request_changes. The `verdict` field the backend writes is not trusted. With `--followup`, a review whose findings are all minor or info approves whatever the score; any major or critical finding decides on the score as usual. On a rework round the decision follows the open-finding rule in Rework rounds instead of the threshold.
 - `findings[].id` is derived, never supplied by the backend: the first 12 hex characters of sha256(`path|title`). A second finding with the same path and title in one verdict gets `-2`, `-3`, and so on, so the emitted array is valid `--prior-findings` input.
 - `class` is optional and names the work a finding asks for: `behaviour`, `design`, `missing_test`, `test_style`, `comment` or `process`. An absent or unknown class reads as none and never fails the verdict. A minor finding of class `process` is reported at `info`.
 - `line` is optional. A non-integer location is read, not rejected: a quoted number is that number, and any other text becomes no line with the text kept in `detail` as `(location: <text>)`.
@@ -65,6 +65,7 @@ A `--prior-findings` file naming at least one finding makes the run a rework rou
 
 - The reviewer classifies every given id as resolved, unresolved or regressed. A classification that puts an id in two buckets fails the run, and an id it omits is recorded `unresolved` and announced on standard error. A response with no `prior_findings` member at all is filled with every id `unresolved`, announced the same way, and its verdict kept; the fill is never `resolved`. An id a bucket names that was not given is dropped and reported as an unknown reference, and the verdict stands.
 - The round is scored on what is still open: prior findings left unresolved or regressed, plus any new major or critical finding. A new finding that is not major or critical is reported at `info`, listed for the author and never charged. A prior finding counts at any severity.
+- The round approves when no major or critical finding is open, whatever the score, and requests changes when one is, also at or above the threshold. A finding is open when the verdict carries it at that severity after the rework and class rules and the undeclared-symbol check, or when a prior finding of that severity was classified unresolved or regressed, whether or not the findings list repeats it. A severity om does not know counts as open. A reply that omitted its findings member is decided by the score alone.
 - Findings match by derived id, with a path-and-title fallback, so a reworded title is still the same finding. om states the scoring rule in the prompt and records the severity it implies; it does not recompute the reviewer's score.
 - Round 1 (no prior findings) is byte-identical in prompt and verdict to a run without the flag.
 
@@ -123,7 +124,7 @@ Sources, highest first: flags, `.om.json` at the reviewed repository's root, the
 
 | Key | Meaning | Default |
 |---|---|---|
-| `threshold` | Score at or above which a review approves | `0.6` |
+| `threshold` | Score at or above which a review approves, except on a rework round | `0.6` |
 | `depth` | `quick`, `standard` or `deep` | `standard` |
 | `backend` | Reviewer argv. Operator config only | the confined `claude` argv above |
 | `timeout` | Positive whole seconds per backend run | `300` |

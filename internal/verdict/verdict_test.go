@@ -273,6 +273,47 @@ func TestDeriveFollowup(t *testing.T) {
 	}
 }
 
+// TestDeriveReworkRound pins the rework-round decision: a round given prior
+// findings approves when no major or critical finding is open, whatever the
+// score, and requests changes when one is, on either side of the threshold.
+func TestDeriveReworkRound(t *testing.T) {
+	t.Parallel()
+	const below, above = 0.10, 0.80
+	minor := Finding{Severity: SeverityMinor}
+	major := Finding{Severity: SeverityMajor}
+	priorMajor := PriorFinding{ID: "p1", Severity: SeverityMajor}
+	priorMinor := PriorFinding{ID: "p2", Severity: SeverityMinor}
+	cases := []struct {
+		name     string
+		score    float64
+		findings []Finding
+		prior    []PriorFinding
+		class    *PriorFindingsSummary
+		omitted  bool
+		want     Decision
+	}{
+		{"only minor findings below the threshold", below, []Finding{minor}, []PriorFinding{priorMinor}, &PriorFindingsSummary{Unresolved: []string{"p2"}}, false, Approve},
+		{"one major at or above the threshold", above, []Finding{major}, []PriorFinding{priorMinor}, &PriorFindingsSummary{Unresolved: []string{"p2"}}, false, RequestChanges},
+		{"one critical below the threshold", below, []Finding{{Severity: SeverityCritical}}, nil, nil, false, RequestChanges},
+		{"prior major unresolved and absent from findings", above, nil, []PriorFinding{priorMajor}, &PriorFindingsSummary{Unresolved: []string{"p1"}}, false, RequestChanges},
+		{"prior major regressed and absent from findings", above, nil, []PriorFinding{priorMajor}, &PriorFindingsSummary{Regressed: []string{"p1"}}, false, RequestChanges},
+		{"prior major resolved and absent from findings", below, []Finding{minor}, []PriorFinding{priorMajor}, &PriorFindingsSummary{Resolved: []string{"p1"}}, false, Approve},
+		{"prior major with no classification", above, nil, []PriorFinding{priorMajor}, nil, false, RequestChanges},
+		{"unknown severity counts as open", below, []Finding{{Severity: Severity("catastrophic")}}, nil, nil, false, RequestChanges},
+		{"omitted findings below the threshold follows the score", below, nil, []PriorFinding{priorMinor}, &PriorFindingsSummary{Unresolved: []string{"p2"}}, true, RequestChanges},
+		{"omitted findings above the threshold follows the score", above, nil, []PriorFinding{priorMajor}, &PriorFindingsSummary{Unresolved: []string{"p1"}}, true, Approve},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &Result{Score: tc.score, Findings: tc.findings, PriorFindings: tc.class, FindingsOmitted: tc.omitted}
+			if got := r.DeriveReworkRound(DefaultThreshold, tc.prior); got != tc.want {
+				t.Errorf("DeriveReworkRound = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDefaultThreshold(t *testing.T) {
 	if DefaultThreshold != 0.60 {
 		t.Errorf("DefaultThreshold = %v, want 0.60", DefaultThreshold)
