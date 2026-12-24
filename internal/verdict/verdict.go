@@ -310,32 +310,30 @@ type Result struct {
 	// write as an integer, and nil when every finding's line was an integer
 	// or absent. Nothing in the document is derived from it: it is there so
 	// the caller can report the read, and json:"-" keeps it out of om's own
-	// output, whose schema does not change.
+	// output, whose schema this does not change.
 	LineRepairs *LineRepairs `json:"-"`
 
 	// UnknownPriorRefs lists the prior-finding ids the reviewer classified
 	// that it was not given, in prior_findings order and without repeats.
-	// Like LineRepairs it is a diagnostic, not part of the document:
-	// json:"-" keeps om's output schema unchanged, and backend.Run reports
-	// each id on stderr. The classification om emits holds only the ids it
-	// was given — the unknown ones are dropped from their bucket — so a
-	// reviewer citing an id from memory costs a warning, not the verdict.
-	UnknownPriorRefs []string `json:"-"`
+	// It is written as prior_findings_unknown (overwriting any the reviewer
+	// wrote) and omitted when empty; backend.Run reports each id on stderr.
+	// The classification om emits holds only the ids it was given — the
+	// unknown ones are dropped from their bucket — so a reviewer citing an
+	// id from memory costs a warning, not the verdict.
+	UnknownPriorRefs []string `json:"prior_findings_unknown,omitempty"`
 
 	// PriorFindingsOmitted is set when the review was given prior findings
 	// and the response carried no prior_findings member at all, so om filled
-	// the classification itself: every given id recorded unresolved. Like
-	// the other diagnostics it never reaches the document's JSON, and
-	// backend.Run reports the fill on stderr. A reviewer that skips the
-	// whole member has still returned a verdict, and failing the run over it
-	// cost a full review cycle on a green tree (gt-b9j3o.6, om-sv4); filling
-	// every id unresolved is the reading that can never approve work by
-	// omission.
-	PriorFindingsOmitted bool `json:"-"`
+	// the classification itself: every given id recorded unresolved. Written
+	// as prior_findings_omitted, omitted when false, overwriting any the
+	// reviewer wrote; backend.Run reports the fill on stderr. Filling every
+	// id unresolved is the reading that can never approve work by omission,
+	// and failing the run over it cost a cycle (gt-b9j3o.6, om-sv4).
+	PriorFindingsOmitted bool `json:"prior_findings_omitted,omitempty"`
 
 	// PriorFindingsFilled lists the given ids a classification left out, each
-	// recorded unresolved (never resolved). nil when none.
-	PriorFindingsFilled []string `json:"-"`
+	// recorded unresolved (never resolved); omitted when empty. nil when none.
+	PriorFindingsFilled []string `json:"prior_findings_filled,omitempty"`
 
 	// FindingsOmitted is set when the response carried no "findings" member,
 	// or carried it as null: Parse reads either as an empty list, which is
@@ -344,7 +342,7 @@ type Result struct {
 	// a reply that never said so (a truncated or malformed answer that still
 	// parsed). A --followup review is decided by the score when it is set,
 	// since DeriveFollowup approves an empty list whatever the score
-	// (om-ujoq). Like the other diagnostics it never reaches the JSON.
+	// (om-ujoq). It never reaches the JSON.
 	FindingsOmitted bool `json:"-"`
 }
 
@@ -415,6 +413,10 @@ func Parse(data []byte) (*Result, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return nil, fmt.Errorf("verdict: parse: %w", err)
 	}
+	// The prior-finding diagnostics are om's own, not the reviewer's.
+	r.PriorFindingsOmitted = false
+	r.PriorFindingsFilled = nil
+	r.UnknownPriorRefs = nil
 	// Only a "findings" member that is a JSON array is the reviewer stating
 	// there are no findings; an absent or null member is a reply that never
 	// made the statement. A non-array value cannot reach here: the decode
@@ -571,9 +573,8 @@ func ParseWithPriorFindings(data []byte, priorIDs []string) (*Result, error) {
 	}
 	if r.PriorFindings == nil {
 		r.PriorFindings = &PriorFindingsSummary{
-			Resolved:   []string{},
-			Unresolved: append([]string{}, priorIDs...),
-			Regressed:  []string{},
+			Resolved:  []string{},
+			Regressed: []string{},
 		}
 		r.PriorFindingsOmitted = true
 	}

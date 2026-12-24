@@ -821,9 +821,9 @@ func warnReaskedVerdict() {
 
 // warnAcceptedVerdict reports the diagnostics Parse recorded on a verdict om
 // accepted anyway — the "line" values it read past and the prior-finding ids
-// the reviewer cited without being given them. Both are side channels: the
-// verdict stands, so each path that returns one runs this once, and without
-// it the tolerance would be invisible. saved means an earlier announcement on
+// the reviewer cited without being given them. The verdict stands, so each
+// path that returns one runs this once; the prior-finding values also reach
+// the verdict document. saved means an earlier announcement on
 // this path already wrote the backend's output under the shared name; see
 // warnRepairedLines. file is that name.
 func warnAcceptedVerdict(rawDir string, res *verdict.Result, raw []byte, saved bool, file string) {
