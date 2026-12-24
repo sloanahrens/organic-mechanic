@@ -40,4 +40,4 @@ flowchart TD
 
 ## Where om runs
 
-om runs standalone, as a CI step, or as the editorial gate of a Gas Town landing; how a landing uses it is in [landing.md](landing.md). The retired refinery overlay is kept for forks in [contrib/gastown](../contrib/gastown/README.md). User-facing setup is in the [README](../README.md).
+om runs standalone, as a CI step, or as the editorial gate of a Gas Town landing; how a landing uses it is in [landing.md](landing.md). User-facing setup is in the [README](../README.md).

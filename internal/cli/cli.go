@@ -766,12 +766,11 @@ func fail(stderr io.Writer, err error) int {
 // Both labels still exit 2 and both still fail closed (om-yed: there is no
 // fail-open mode), so this is not a new verdict, only a louder and more
 // durable label on an existing one. The distinction matters to a gate
-// consumer (contrib/gastown/om-gate.sh) because a config error is
-// deterministic — the same repo, at the same commit, fails the same way
-// on every run until a human fixes it — and so is worth routing as
-// its own comment on the MR bead rather than left to read like a transient
-// backend flake. Getting this wrong is how two merges once landed with
-// editorial review silently disabled (om-cix).
+// consumer because a config error is deterministic — the same repo, at the
+// same commit, fails the same way on every run until a human fixes it — and
+// so is worth routing as its own comment on the MR bead rather than left to
+// read like a transient backend flake. Getting this wrong is how two merges
+// once landed with editorial review silently disabled (om-cix).
 //
 // config.Load's own error already names the offending file and field
 // (e.g. `config: parse .om.json: json: unknown field "description"`);
