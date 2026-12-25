@@ -132,11 +132,22 @@ func TestReadBeadFile(t *testing.T) {
 	}
 }
 
-// TestReadPolicyFile covers --policy-file: the criteria cut of 8 KiB with its
-// own marker, and the same refusals.
+// TestReadPolicyFile covers --policy-file: the 16 KiB cut with its own marker,
+// and the same refusals.
 func TestReadPolicyFile(t *testing.T) {
-	t.Run("over the 8 KiB cut is cut with a policy marker", func(t *testing.T) {
-		text := strings.Repeat("p", inputTruncateBytes+1)
+	t.Run("exactly 16 KiB is not truncated", func(t *testing.T) {
+		text := strings.Repeat("p", 16<<10)
+		got, err := readPolicyFile(writeInput(t, text))
+		if err != nil {
+			t.Fatalf("readPolicyFile: %v", err)
+		}
+		if got != text {
+			t.Errorf("got %d bytes, want the 16 KiB text whole", len(got))
+		}
+	})
+
+	t.Run("over the 16 KiB cut is cut with a policy marker", func(t *testing.T) {
+		text := strings.Repeat("p", (16<<10)+1)
 		got, err := readPolicyFile(writeInput(t, text))
 		if err != nil {
 			t.Fatalf("readPolicyFile: %v", err)
@@ -145,11 +156,14 @@ func TestReadPolicyFile(t *testing.T) {
 		if !ok {
 			t.Fatalf("truncated text carries no marker line")
 		}
-		if prefix != strings.Repeat("p", inputTruncateBytes) {
-			t.Errorf("kept %d bytes, want %d", len(prefix), inputTruncateBytes)
+		if prefix != strings.Repeat("p", 16<<10) {
+			t.Errorf("kept %d bytes, want %d", len(prefix), 16<<10)
 		}
 		if rest != policyTruncatedMarker+"\n" {
 			t.Errorf("marker line = %q, want %q", rest, policyTruncatedMarker+"\n")
+		}
+		if !strings.Contains(policyTruncatedMarker, "16384") {
+			t.Errorf("marker %q does not name the 16 KiB cut", policyTruncatedMarker)
 		}
 	})
 
@@ -180,6 +194,29 @@ func TestReadPolicyFile(t *testing.T) {
 			t.Errorf("err = %v, want an is-empty error", err)
 		}
 	})
+}
+
+// TestReadContextFileCut pins the 8 KiB cut that --context-file still shares
+// with --criteria-file.
+func TestReadContextFileCut(t *testing.T) {
+	t.Parallel()
+	got, err := readContextFile(writeInput(t, strings.Repeat("c", (8<<10)+1)))
+	if err != nil {
+		t.Fatalf("readContextFile: %v", err)
+	}
+	prefix, rest, ok := strings.Cut(got, "\n")
+	if !ok {
+		t.Fatalf("truncated text carries no marker line")
+	}
+	if prefix != strings.Repeat("c", 8<<10) {
+		t.Errorf("kept %d bytes, want %d", len(prefix), 8<<10)
+	}
+	if rest != contextTruncatedMarker+"\n" {
+		t.Errorf("marker line = %q, want %q", rest, contextTruncatedMarker+"\n")
+	}
+	if !strings.Contains(contextTruncatedMarker, "8192") {
+		t.Errorf("marker %q does not name the 8 KiB cut", contextTruncatedMarker)
+	}
 }
 
 // TestRunReviewRefusesAMissingBeadFile drives the whole review command with a

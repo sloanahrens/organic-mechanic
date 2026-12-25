@@ -109,7 +109,7 @@ Every text below enters the prompt inside the trust boundary: fenced by `~~~~` l
 | `--criteria-file` | What the author said the change must do; the reviewer flags a change that contradicts a listed criterion | cut at 8 KiB, refused over 64 KiB |
 | `--context-file` | Decisions and accepted risks: a finding that only restates a specific recorded one is reported at `info` with a detail beginning `accepted: <quote>`; a blanket acceptance demotes nothing | cut at 8 KiB, refused over 64 KiB |
 | `--bead-file` | The work item: goal, constraints, scope and decision comments; out-of-scope code is not a finding | cut at 16 KiB, refused over 64 KiB |
-| `--policy-file` | The town's fixed review policy | cut at 8 KiB, refused over 64 KiB |
+| `--policy-file` | The town's fixed review policy | cut at 16 KiB, refused over 64 KiB |
 | `--rounds-file` | Earlier rounds: a JSON array of `{round, head, findings: [{id, text, outcome}]}`, outcome `fixed`, `accepted`, `rebutted` or `open`; the newest rounds are kept past 16 KiB | refused over 64 KiB |
 | range commits | Commit messages of `base..head`, oldest first, so an explanation in a commit body can answer a rubric item; capped by `commit_log_max_bytes`, newest kept whole | none for `--stdin` |
 | history-man | Related history (below) | enrichment only |
