@@ -56,7 +56,7 @@ var (
 	criteriaTruncatedMarker = truncatedMarker("criteria")
 	contextTruncatedMarker  = truncatedMarker("context")
 	workTruncatedMarker     = truncatedMarkerAt("work", workTruncateBytes)
-	policyTruncatedMarker   = truncatedMarker("policy")
+	policyTruncatedMarker   = truncatedMarkerAt("policy", policyTruncateBytes)
 )
 
 func truncatedMarker(name string) string {
@@ -67,11 +67,13 @@ func truncatedMarkerAt(name string, n int) string {
 	return fmt.Sprintf("[%s truncated at %d bytes]", name, n)
 }
 
-// The work item (--bead-file) is a document, not acceptance lines, so it keeps
-// more of its text before it is cut. It is refused over the same 64 KiB as the
-// other caller-supplied files. The town policy (--policy-file) shares the 8 KiB
-// cut of --criteria-file and --context-file.
-const workTruncateBytes = 16 << 10
+// The work item (--bead-file) and the town policy (--policy-file) are
+// documents, not acceptance lines, so each keeps more of its text before it is
+// cut; a file over inputMaxBytes is refused.
+const (
+	workTruncateBytes   = 16 << 10
+	policyTruncateBytes = 16 << 10
+)
 
 const usage = `om — editorial reviewer
 
@@ -124,7 +126,7 @@ Review options:
                       refused over 64 KiB; out-of-scope code is not a finding
   --policy-file <path>
                       file of the town's fixed review policy. Given to the
-                      reviewer as untrusted text, truncated past 8 KiB, and
+                      reviewer as untrusted text, truncated past 16 KiB, and
                       refused over 64 KiB
   --round <n>         number of this review round of the work (1 or more)
   --rounds-file <path>
@@ -735,9 +737,10 @@ func readBeadFile(path string) (string, error) {
 }
 
 // readPolicyFile reads the --policy-file path into the town policy text the
-// prompt carries. It is read, capped and fenced like --criteria-file.
+// prompt carries: the cut is policyTruncateBytes; a file over inputMaxBytes is
+// refused.
 func readPolicyFile(path string) (string, error) {
-	return readInputFile("--policy-file", policyTruncatedMarker, path)
+	return readInputFileCapped("--policy-file", policyTruncatedMarker, policyTruncateBytes, path)
 }
 
 // cutUTF8 shortens s to at most n bytes without splitting a rune, so a
