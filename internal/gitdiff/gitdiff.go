@@ -17,6 +17,7 @@ import (
 // Result is the extracted diff handed to prompt assembly.
 type Result struct {
 	Text  string   // unified diff text
+	Wide  string   // --function-context diff, whole changed functions; empty for stdin, over maxWideDiffBytes, or on failure
 	Files []string // changed file paths (new path for renames)
 
 	// Commits lists the commits in base..head, oldest first. Only a result
@@ -58,6 +59,9 @@ func diffArgs(extra ...string) []string {
 	return append([]string{"diff", "--no-color", "--no-ext-diff", "-M"}, extra...)
 }
 
+// maxWideDiffBytes caps Result.Wide; a larger wide diff falls back to Text.
+const maxWideDiffBytes = 96 * 1024
+
 // extract produces the diff text and changed-file list from diffBase to head,
 // and the commit list of commitBase..head. The two bases differ for FromRefs,
 // whose diff starts at the merge base while its commit list stays base..head.
@@ -65,6 +69,12 @@ func extract(dir, diffBase, commitBase, head string) (*Result, error) {
 	text, err := runGit(dir, diffArgs(diffBase, head, "--")...)
 	if err != nil {
 		return nil, err
+	}
+	// The wide diff is optional context: a failure or oversize falls back to
+	// Text, which is complete, so no new error is returned.
+	wide, werr := runGit(dir, diffArgs("--function-context", diffBase, head, "--")...)
+	if werr != nil || len(wide) > maxWideDiffBytes {
+		wide = ""
 	}
 	namesOut, err := runGit(dir, diffArgs("--name-only", "-z", diffBase, head, "--")...)
 	if err != nil {
@@ -80,7 +90,7 @@ func extract(dir, diffBase, commitBase, head string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Result{Text: text, Files: files, Commits: commits}, nil
+	return &Result{Text: text, Wide: wide, Files: files, Commits: commits}, nil
 }
 
 // Field and record separators for the git log format below. Control

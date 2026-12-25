@@ -68,6 +68,46 @@ func TestFromRefsBasic(t *testing.T) {
 	}
 }
 
+// TestFromRefsWideDiffCarriesTheWholeFunction pins the guard-line and 96 KiB
+// limits of Result.Wide (om-eyrk).
+func TestFromRefsWideDiffCarriesTheWholeFunction(t *testing.T) {
+	t.Parallel()
+	t.Run("guard line", func(t *testing.T) {
+		t.Parallel()
+		dir := initRepo(t)
+		base := "package g\n\nfunc f() int {\n\tif guard {\n\t\treturn 0\n\t}\n\ta := 1\n\tb := 2\n\tc := 3\n\td := 4\n\treturn d + a + b + c\n}\n"
+		writeFile(t, dir, "g.go", base)
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-m", "add g")
+		writeFile(t, dir, "g.go", strings.Replace(base, "d := 4", "d := 5", 1))
+		git(t, dir, "commit", "-am", "change d")
+		res, err := FromRefs(dir, "HEAD~1", "HEAD")
+		if err != nil {
+			t.Fatalf("FromRefs: %v", err)
+		}
+		if strings.Contains(res.Text, "if guard") || !strings.Contains(res.Wide, "if guard") || !strings.Contains(res.Wide, "d := 5") {
+			t.Errorf("Text=%q\nWide=%q", res.Text, res.Wide)
+		}
+	})
+	t.Run("over limit", func(t *testing.T) {
+		t.Parallel()
+		dir := initRepo(t)
+		base := "package g\n\nfunc big() {\n" + strings.Repeat("\t_ = \""+strings.Repeat("x", 5000)+"\"\n", 20) + "\tv := 1\n\t_ = v\n}\n"
+		writeFile(t, dir, "big.go", base)
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-m", "add big")
+		writeFile(t, dir, "big.go", strings.Replace(base, "v := 1", "v := 2", 1))
+		git(t, dir, "commit", "-am", "change v")
+		res, err := FromRefs(dir, "HEAD~1", "HEAD")
+		if err != nil {
+			t.Fatalf("FromRefs: %v", err)
+		}
+		if res.Wide != "" || !strings.Contains(res.Text, "+	v := 2") {
+			t.Errorf("Wide=%d bytes, want empty over %d; Text=%q", len(res.Wide), maxWideDiffBytes, res.Text)
+		}
+	})
+}
+
 func TestFromRefsEmptyDiff(t *testing.T) {
 	dir := initRepo(t)
 

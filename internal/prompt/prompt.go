@@ -107,8 +107,12 @@ func Assemble(in Input) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("prompt: unknown depth %q", in.Depth)
 	}
-	if in.Diff == nil || strings.TrimSpace(in.Diff.Text) == "" {
+	if in.Diff == nil || (strings.TrimSpace(in.Diff.Wide) == "" && strings.TrimSpace(in.Diff.Text) == "") {
 		return "", errors.New("prompt: diff is empty; nothing to review")
+	}
+	diffText := in.Diff.Wide
+	if diffText == "" {
+		diffText = in.Diff.Text
 	}
 
 	var b strings.Builder
@@ -346,8 +350,8 @@ func Assemble(in Input) (string, error) {
 	}
 
 	b.WriteString("\n# Diff\n\n")
-	b.WriteString(in.Diff.Text)
-	if !strings.HasSuffix(in.Diff.Text, "\n") {
+	b.WriteString(diffText)
+	if !strings.HasSuffix(diffText, "\n") {
 		b.WriteString("\n")
 	}
 

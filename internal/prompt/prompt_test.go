@@ -118,6 +118,27 @@ func TestAssembleCheckoutParagraph(t *testing.T) {
 	}
 }
 
+// TestBuildWritesTheWideDiff checks that the prompt prefers Wide over Text.
+func TestBuildWritesTheWideDiff(t *testing.T) {
+	t.Parallel()
+	wide := *fixtureDiff
+	wide.Wide = "diff --git a/greet.go b/greet.go\n@@ -1,6 +1,7 @@\n+// guard\n"
+	got, err := Assemble(Input{Depth: config.DepthQuick, Diff: &wide})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := Assemble(Input{Depth: config.DepthQuick, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "+// guard") || strings.Contains(got, "+func Greet(name string)") {
+		t.Errorf("prompt should carry Wide in place of Text:\n%s", got)
+	}
+	if !strings.Contains(plain, "+func Greet(name string)") {
+		t.Errorf("prompt should carry Text when Wide is empty:\n%s", plain)
+	}
+}
+
 func TestAssembleNoRubric(t *testing.T) {
 	got, err := Assemble(Input{Depth: config.DepthStandard, Diff: fixtureDiff})
 	if err != nil {
