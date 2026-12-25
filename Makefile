@@ -16,7 +16,7 @@ test:
 	go test -count=1 ./internal/hygiene
 
 lint:
-	test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
+	@out="$$(gofmt -l . 2>&1)" && test -z "$$out" || { echo "$$out"; exit 1; }
 	go vet ./...
 
 # The pre-submit gate: lint then test, as separate sequential sub-makes so the
