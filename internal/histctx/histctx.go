@@ -117,7 +117,7 @@ func render(hits []hit, max int) string {
 		block := renderHit(h)
 		if b.Len()+len(block) > max {
 			if shown == 0 {
-				b.WriteString(cut(block, max) + "…\n")
+				b.WriteString(CutRunes(block, max) + "…\n")
 				shown = 1
 			}
 			break
@@ -195,8 +195,8 @@ func Unfence(s string) string {
 	return s
 }
 
-// cut shortens s to at most n bytes without splitting a rune.
-func cut(s string, n int) string {
+// CutRunes shortens s to at most n bytes without splitting a rune.
+func CutRunes(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}

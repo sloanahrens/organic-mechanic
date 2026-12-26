@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sloanahrens/organic-mechanic/internal/histctx"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
@@ -64,7 +63,7 @@ func renderRounds(rounds []verdict.Round, max int) string {
 		block := renderRound(r)
 		if used+len(block) > limit {
 			if len(kept) == 0 {
-				kept = append(kept, cutRunes(block, limit)+"[round truncated]\n")
+				kept = append(kept, histctx.CutRunes(block, limit)+"[round truncated]\n")
 			}
 			break
 		}
@@ -104,15 +103,4 @@ func renderRound(r verdict.Round) string {
 // flatLine collapses s to single spaces, so it occupies one line.
 func flatLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
-}
-
-// cutRunes shortens s to at most n bytes without splitting a rune.
-func cutRunes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }
