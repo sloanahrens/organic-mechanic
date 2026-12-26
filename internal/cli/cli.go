@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/sloanahrens/organic-mechanic/internal/backend"
 	"github.com/sloanahrens/organic-mechanic/internal/config"
@@ -675,7 +674,7 @@ func readInputFileCapped(flagName, cutMarker string, truncateBytes int, path str
 		return "", fmt.Errorf("%s: %s is empty", flagName, path)
 	}
 	if len(text) > truncateBytes {
-		text = cutUTF8(text, truncateBytes) + "\n" + cutMarker + "\n"
+		text = histctx.CutRunes(text, truncateBytes) + "\n" + cutMarker + "\n"
 	}
 	return text, nil
 }
@@ -741,18 +740,6 @@ func readBeadFile(path string) (string, error) {
 // refused.
 func readPolicyFile(path string) (string, error) {
 	return readInputFileCapped("--policy-file", policyTruncatedMarker, policyTruncateBytes, path)
-}
-
-// cutUTF8 shortens s to at most n bytes without splitting a rune, so a
-// truncated criteria text never ends in half a character.
-func cutUTF8(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }
 
 // fail reports an execution error and returns the error exit code. The

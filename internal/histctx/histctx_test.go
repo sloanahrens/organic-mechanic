@@ -146,3 +146,25 @@ func TestFetchRefusesAnOversizedAnswer(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestCutRunes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		s    string
+		n    int
+		want string
+	}{
+		{"within budget is whole", "abc", 3, "abc"},
+		{"ascii cut at budget", "abcdef", 4, "abcd"},
+		{"budget inside a rune cuts before it", "aé", 2, "a"},
+		{"zero budget is empty", "abc", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := CutRunes(tc.s, tc.n); got != tc.want {
+				t.Fatalf("CutRunes(%q, %d) = %q, want %q", tc.s, tc.n, got, tc.want)
+			}
+		})
+	}
+}
