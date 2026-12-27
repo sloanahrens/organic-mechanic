@@ -841,6 +841,10 @@ func TestAssemblePriorFindingsAcceptedArray(t *testing.T) {
 			t.Errorf("prompt with a work item does not contain %q", want)
 		}
 	}
+	const leave = `Leave a finding you classify as accepted out of "findings".`
+	if !strings.Contains(oneLine(with), leave) {
+		t.Errorf("prompt with a work item does not contain %q", leave)
+	}
 	in.Work = ""
 	without, err := Assemble(in)
 	if err != nil {
