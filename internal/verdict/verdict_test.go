@@ -794,6 +794,67 @@ func TestParseWithPriorFindingsUnknownRef(t *testing.T) {
 	}
 }
 
+// TestReclassifyPriorFindings: the classification fields are replaced and no
+// other field changes; a refusal leaves the result as it was.
+func TestReclassifyPriorFindings(t *testing.T) {
+	t.Parallel()
+	base := func() *Result {
+		return &Result{
+			Score: 0.75, Verdict: Approve, Summary: "ok", Bead: "om-3w89",
+			Findings:      []Finding{{ID: "old", Severity: SeverityMinor, Path: "a.go", Line: 4, Title: "t", Detail: "d", Class: ClassDesign}},
+			PriorFindings: &PriorFindingsSummary{Resolved: []string{"old"}, Unresolved: []string{}, Regressed: []string{}},
+			LineRepairs:   &LineRepairs{Located: 1}, UnknownPriorRefs: []string{"oldunknown"},
+			PriorFindingsOmitted: true, PriorFindingsFilled: []string{"oldfilled"},
+			ReviewerSupplied: []string{"prior_findings_filled"}, FindingsOmitted: true,
+		}
+	}
+	cases := []struct {
+		name        string
+		answer      string
+		ids         []string
+		wantErr     bool
+		wantPrior   *PriorFindingsSummary
+		wantFilled  []string
+		wantUnknown []string
+	}{
+		{"every id resolved", `{"prior_findings":{"resolved":["a","b"],"unresolved":[],"regressed":[]}}`, []string{"a", "b"}, false, &PriorFindingsSummary{Resolved: []string{"a", "b"}, Unresolved: []string{}, Regressed: []string{}}, nil, nil},
+		{"an id left out becomes unresolved and filled", `{"prior_findings":{"resolved":["a"]}}`, []string{"a", "b"}, false, &PriorFindingsSummary{Resolved: []string{"a"}, Unresolved: []string{"b"}, Regressed: []string{}}, []string{"b"}, nil},
+		{"an unknown id is recorded and dropped from its bucket", `{"prior_findings":{"resolved":["a","z"],"unresolved":[],"regressed":[]}}`, []string{"a"}, false, &PriorFindingsSummary{Resolved: []string{"a"}, Unresolved: []string{}, Regressed: []string{}}, nil, []string{"z"}},
+		{"an answer carrying a score and a finding changes neither", `{"score":0.1,"verdict":"request_changes","summary":"other","findings":[{"severity":"major","path":"b.go","title":"new","detail":"x"}],"prior_findings":{"resolved":["a"],"unresolved":[],"regressed":[]}}`, []string{"a"}, false, &PriorFindingsSummary{Resolved: []string{"a"}, Unresolved: []string{}, Regressed: []string{}}, nil, nil},
+		{"not JSON", `not json`, []string{"a"}, true, nil, nil, nil},
+		{"no prior_findings member", `{"score":0.8}`, []string{"a"}, true, nil, nil, nil},
+		{"null prior_findings", `{"prior_findings":null}`, []string{"a"}, true, nil, nil, nil},
+		{"malformed prior_findings", `{"prior_findings":"nope"}`, []string{"a"}, true, nil, nil, nil},
+		{"nothing classified", `{"prior_findings":{"resolved":["z"],"unresolved":[],"regressed":[]}}`, []string{"a"}, true, nil, nil, nil},
+		{"id classified twice", `{"prior_findings":{"resolved":["a"],"unresolved":["a"]}}`, []string{"a"}, true, nil, nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := base()
+			err := r.ReclassifyPriorFindings(tc.answer, tc.ids)
+			want := *base()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("ReclassifyPriorFindings = nil error, want refusal")
+				}
+				if !reflect.DeepEqual(*r, want) {
+					t.Errorf("result changed on error: got %+v, want %+v", *r, want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ReclassifyPriorFindings: %v", err)
+			}
+			want.PriorFindings, want.PriorFindingsOmitted, want.PriorFindingsFilled, want.UnknownPriorRefs =
+				tc.wantPrior, false, tc.wantFilled, tc.wantUnknown
+			if !reflect.DeepEqual(*r, want) {
+				t.Errorf("result = %+v, want %+v", *r, want)
+			}
+		})
+	}
+}
+
 // TestParseNormalizesNilPriorFindingsArrays confirms a backend that
 // populates only some buckets still gets all three back as arrays, never
 // null, so a machine consumer iterating them never has to nil-check.
