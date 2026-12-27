@@ -104,3 +104,41 @@ func renderRound(r verdict.Round) string {
 func flatLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
+
+// PriorFindingsOnly returns the second request asking only what became of the
+// prior findings the first answer did not mention: the original prompt, the
+// first answer fenced as untrusted text, and the instruction for ids, judged
+// against the diff. Accepted appears only when the prompt's contract has it.
+func PriorFindingsOnly(original, firstAnswer string, ids []string) string {
+	var b strings.Builder
+	b.WriteString(original)
+	if !strings.HasSuffix(original, "\n") {
+		b.WriteString("\n")
+	}
+	b.WriteString("\n# Prior findings only\n\nYour first answer did not classify every prior finding. It was:\n\n")
+	b.WriteString(histctx.Fence + "\n" + histctx.Unfence(firstAnswer) + "\n" + histctx.Fence + "\n\n")
+	b.WriteString("For each id below, decide " + flatLine(priorFindingsOutcomeWords) + ",\n" +
+		"judged against the diff above, and put each id in exactly one list.\n" +
+		"Answer with only this JSON object and nothing else:\n\n")
+	if strings.Contains(priorFindingsContract(original), priorFindingsAcceptedSchema) {
+		b.WriteString(`{"prior_findings":{"resolved":[],"unresolved":[],"regressed":[],"accepted":[]}}` + "\n")
+		b.WriteString(priorFindingsAcceptedWords + "\n")
+	} else {
+		b.WriteString(`{"prior_findings":{"resolved":[],"unresolved":[],"regressed":[]}}` + "\n")
+	}
+	b.WriteString("\nids:\n")
+	for _, id := range ids {
+		b.WriteString("- " + flatLine(id) + "\n")
+	}
+	return b.String()
+}
+
+// priorFindingsContract returns the last response-format section of original,
+// or ""; it is generated after the diff, so untrusted text cannot forge it.
+func priorFindingsContract(original string) string {
+	const heading = "\n# Response format\n"
+	if i := strings.LastIndex(original, heading); i >= 0 {
+		return original[i:]
+	}
+	return ""
+}
