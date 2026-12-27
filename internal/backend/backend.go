@@ -24,7 +24,8 @@
 // punctuation wrong: an answer that stopped before its document closed, and
 // one holding no single document for om to correct, are not re-asked, and a
 // corrected answer is taken only when it carries the first document's words
-// and findings; see reaskCandidate, sameWords and sameFindingsShape.
+// and findings; see reaskCandidate, sameWords and sameFindingsShape. An
+// accepted answer omitting prior_findings is re-asked once; see priorReask.
 // saveUnparseableOutput documents the bytes a rejection leaves behind.
 //
 // The command is executed directly (argv, no shell), so backend identity
@@ -92,17 +93,20 @@ func (o Options) rawDir() string {
 // entry), a classification the response does carry is read against those
 // ids; one that puts an id in two buckets is malformed output. An id it
 // leaves out is filled unresolved and reported on stderr (om-1iqn), and a
-// response that carries no prior_findings at all is filled the same way
-// (om-sv4), so a reviewer's omission costs a warning, not the verdict; see
+// response that carries no prior_findings at all is re-asked once for the
+// classification (see priorReask), else filled the same way (om-sv4), so a
+// reviewer's omission costs a warning, not the verdict; see
 // verdict.ParseWithPriorFindings. An empty priorFindingIDs behaves like
 // Parse: nothing was asked, so nothing is required.
 //
 // An answer that holds exactly one document and could not be read as JSON
 // because its punctuation is wrong earns one short second request for the
-// verdict alone, so a run spawns the backend at most twice; see reaskPrompt.
+// verdict alone; see reaskPrompt. A classification re-ask (priorReask) runs
+// only after the first answer was read, so neither follows the other and a run
+// spawns the backend at most twice.
 // Callers that bill or count invocations see that second spawn only on a run
 // that would otherwise have failed, and never see the review prompt sent
-// again. Two shapes are not re-asked at all, because the request carries no
+// again (the classification re-ask does carry it). Two shapes are not re-asked: the request carries no
 // diff and could only be answered from nothing: an answer that stopped
 // before its document closed, and an answer with no single document in it
 // (prose only, or two documents); see reaskCandidate.
@@ -160,7 +164,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 	out := unfence(stdout)
 	res, err := readVerdict(argv[0], out, rawDir, rawStdoutFile, priorFindingIDs)
 	if err == nil {
-		return res, nil
+		return priorReask(ctx, argv, dir, prompt, out, res, priorFindingIDs), nil
 	}
 	// The answer yielded no verdict. One shape of that is worth a second
 	// request rather than a second review: an answer om could not read as

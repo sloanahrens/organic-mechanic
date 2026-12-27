@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sloanahrens/organic-mechanic/internal/prompt"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
@@ -2236,6 +2238,78 @@ func TestRunPriorFindingsClassification(t *testing.T) {
 	}
 	if len(res.PriorFindings.Resolved) != 1 || len(res.PriorFindings.Unresolved) != 1 {
 		t.Errorf("PriorFindings = %+v, want one resolved and one unresolved", res.PriorFindings)
+	}
+}
+
+// TestRunPriorReask covers om-alfx at the call site: with the stub backend, a
+// first answer omitting prior_findings is re-asked once for the classification
+// alone, keeping its score and findings; a failed request or refused answer
+// leaves today's result; a classified answer and a round with no prior ids
+// spend one spawn. Not parallel: captureStderr swaps os.Stderr.
+func TestRunPriorReask(t *testing.T) {
+	priorIDs := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
+	const omitted = `{"score":0.92,"verdict":"approve","summary":"first answer","findings":[{"severity":"info","path":"a.go","line":1,"title":"kept","detail":"d"}]}`
+	const resolved = `{"prior_findings":{"resolved":["aaaaaaaaaaaa","bbbbbbbbbbbb"],"unresolved":[],"regressed":[]}}`
+	const classified = `{"score":0.92,"verdict":"approve","summary":"first answer","findings":[],"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":["bbbbbbbbbbbb"],"regressed":[]}}`
+	baseline, berr := verdict.ParseWithPriorFindings([]byte(omitted), priorIDs)
+	if berr != nil {
+		t.Fatalf("baseline: %v", berr)
+	}
+	for _, tc := range []struct {
+		name, first, second, wantStderr string
+		ids                             []string
+		calls                           int
+		used                            bool
+	}{
+		{"second answer resolves every id", omitted, resolved, "used the second answer's classification", priorIDs, 2, true},
+		{"second request fails", omitted, "", "the first result stands", priorIDs, 2, false},
+		{"second answer is not JSON", omitted, "not json", "the first result stands", priorIDs, 2, false},
+		{"first answer classifies the ids", classified, resolved, "", priorIDs, 1, false},
+		{"round with no prior ids", omitted, resolved, "", nil, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			firstPath, secondPath := filepath.Join(dir, "first.json"), filepath.Join(dir, "second.json")
+			if err := os.WriteFile(firstPath, []byte(tc.first), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.second != "" {
+				if err := os.WriteFile(secondPath, []byte(tc.second), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var res *verdict.Result
+			var err error
+			stderr := captureStderr(t, func() {
+				res, err = Run(context.Background(), []string{stubPath, "file-answers", firstPath, secondPath}, dir, "the original prompt", tc.ids, artifacts(t))
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if n := invocationCount(t, dir); n != tc.calls {
+				t.Errorf("backend ran %d times, want %d", n, tc.calls)
+			}
+			if !strings.Contains(stderr, tc.wantStderr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tc.wantStderr)
+			}
+			switch {
+			case tc.used:
+				if res.PriorFindingsOmitted || !slices.Equal(res.PriorFindings.Resolved, priorIDs) || res.Score != 0.92 || res.Summary != "first answer" || len(res.Findings) != 1 || res.Findings[0].Title != "kept" {
+					t.Errorf("result = %+v, want every id resolved with the first answer's score and findings", res)
+				}
+				if got := readRequest(t, dir, 2); got != prompt.PriorFindingsOnly("the original prompt", tc.first, priorIDs) {
+					t.Error("second request is not prompt.PriorFindingsOnly")
+				}
+			case tc.calls == 2:
+				if !reflect.DeepEqual(res, baseline) || !slices.Equal(res.PriorFindings.Unresolved, priorIDs) {
+					t.Errorf("result = %+v, want today's %+v with every id unresolved", res, baseline)
+				}
+			default:
+				if res.PriorFindingsOmitted || (tc.ids == nil) != (res.PriorFindings == nil) || tc.ids != nil && !slices.Equal(res.PriorFindings.Resolved, []string{"aaaaaaaaaaaa"}) {
+					t.Errorf("PriorFindings = %+v, want the first answer's own classification or none", res.PriorFindings)
+				}
+			}
+		})
 	}
 }
 
