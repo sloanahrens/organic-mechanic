@@ -184,6 +184,7 @@ func Assemble(in Input) (string, error) {
 			b.WriteString("Quote the work item sentence that says so, copied exactly, at least 30 characters. An\n")
 			b.WriteString("accepted finding is closed in this round; the quote must come from the work item\n")
 			b.WriteString("above the \"## Decision comments\" heading, or the finding stays unresolved.\n")
+			b.WriteString(`Leave a finding you classify as accepted out of "findings".` + "\n")
 		} else {
 			b.WriteString("above into one of three arrays:\n\n")
 			b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]}` + "\n")
