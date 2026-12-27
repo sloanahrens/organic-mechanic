@@ -88,6 +88,13 @@ type Input struct {
 	CommitLogMaxBytes int
 }
 
+// priorFindings* is shared by the review prompt, response format and PriorFindingsOnly.
+const (
+	priorFindingsOutcomeWords   = "whether the current change resolved it, left it\nunresolved, or regressed it (fixed once, now reintroduced)"
+	priorFindingsAcceptedWords  = `"accepted" is for a finding that still holds but that the work item states as a decision or limit.`
+	priorFindingsAcceptedSchema = `, "accepted": [{"id": <id>, "quote": <text>}]`
+)
+
 // depthInstructions maps each review depth to its effort framing.
 var depthInstructions = map[config.Depth]string{
 	config.DepthQuick: "Scan for serious problems only: correctness bugs, security issues, and " +
@@ -156,8 +163,7 @@ func Assemble(in Input) (string, error) {
 	if len(in.PriorFindings) > 0 {
 		b.WriteString("\n# Prior findings\n\n")
 		b.WriteString("A previous review attempt on this work raised the findings below. For\n")
-		b.WriteString("each one, decide whether the current change resolved it, left it\n")
-		b.WriteString("unresolved, or regressed it (fixed once, now reintroduced).\n\n")
+		b.WriteString("each one, decide " + priorFindingsOutcomeWords + ".\n\n")
 		for _, pf := range in.PriorFindings {
 			// Prior findings are the previous reviewer's text: keep each on one line.
 			fmt.Fprintf(&b, "- id:%s sev:%s %s", flatLine(pf.ID), pf.Severity, flatLine(pf.Path))
@@ -173,8 +179,8 @@ func Assemble(in Input) (string, error) {
 		b.WriteString("\nAdd a \"prior_findings\" object to your JSON response classifying every id\n")
 		if work != "" {
 			b.WriteString("above into one of four arrays:\n\n")
-			b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>], "accepted": [{"id": <id>, "quote": <text>}]}` + "\n")
-			b.WriteString("\n\"accepted\" is for a finding that still holds but that the work item states as a decision or limit.\n")
+			b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]` + priorFindingsAcceptedSchema + "}\n")
+			b.WriteString("\n" + priorFindingsAcceptedWords + "\n")
 			b.WriteString("Quote the work item sentence that says so, copied exactly, at least 30 characters. An\n")
 			b.WriteString("accepted finding is closed in this round; the quote must come from the work item\n")
 			b.WriteString("above the \"## Decision comments\" heading, or the finding stays unresolved.\n")
@@ -571,7 +577,7 @@ no code fences. Schema:
 	if withPriorFindings {
 		accepted := ""
 		if withAccepted {
-			accepted = `, "accepted": [{"id": <id>, "quote": <text>}]`
+			accepted = priorFindingsAcceptedSchema
 		}
 		b.WriteString(`,
   "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]` + accepted + `}`)
