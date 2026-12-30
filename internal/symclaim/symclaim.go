@@ -311,17 +311,17 @@ func rechecked(f *verdict.Finding) bool {
 // file, whose undeclared-symbol claim the review tree contradicts, and returns
 // what it lowered. Every other finding is left as the reviewer wrote it.
 // changed is the diff's changed-file list: only a file outside it counts as a
-// place the change does not touch, which is what keeps a claim about a symbol
-// the change itself declares from being lowered. diffText is the change's
-// unified diff, for reading a plain lowercase name as a symbol.
+// place the change does not touch, so a symbol the change declares is not
+// lowered. diffText is the diff, for reading a lowercase name as a symbol.
 //
 // A finding is lowered only when every symbol it names is DECLARED outside
 // the changed files and where the name could resolve: same language and
 // directory, a _test.go declaration only for a finding in a test file, and
-// only in a package and build the finding's file is compiled in. Otherwise it
-// is not lowered and gets a detail line per symbol with where the check found
-// it; a failing lookup lowers nothing and returns an error, since an unread
-// tree is neither an absent symbol nor a declaration.
+// only in a package and build the finding's file is compiled in.
+//
+// Otherwise it is not lowered and gets a detail line per symbol with where
+// the check found it; a failing lookup lowers nothing and returns an error,
+// since an unread tree is neither an absent symbol nor a declaration.
 func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) ([]Outcome, error) {
 	changedFiles := make(map[string]bool, len(changed))
 	for _, f := range changed {

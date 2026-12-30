@@ -187,10 +187,11 @@ type Overrides struct {
 // or grant tools. bypassPermissions avoids a headless run blocking on a
 // prompt no UI can answer but grants Bash, Write and Edit too. These flags
 // keep the no-hang property without that blast radius: --tools
-// Read,Grep,Glob; --restricted so project settings never load and
-// bypassPermissions is refused; --strict-mcp-config with no --mcp-config;
-// --permission-prompts none so uncovered calls are denied rather than
-// waiting. Load re-applies them after an override replaces argv.
+// Read,Grep,Glob as an allowlist, not a denylist that must enumerate every
+// writing tool; --restricted so project settings never load and
+// bypassPermissions is refused; --strict-mcp-config with no --mcp-config so
+// no MCP server loads; --permission-prompts none so uncovered calls are denied
+// rather than waiting. Load re-applies them after an override replaces argv.
 func Default() *Config {
 	return &Config{
 		Rubric:    append([]Criterion(nil), DefaultRubric...),
@@ -234,12 +235,12 @@ var confinementFlags = []struct{ name, value string }{
 // what an override is for. A non-claude backend is returned unchanged, as
 // is an empty argv.
 //
-// Default()'s confinement is part of the default argv an override replaces
-// wholesale: an override that picks another model or adds a flag would drop
-// the allowlist and run over the untrusted checkout with the CLI's default
-// tool set. Load reapplies it after every source merges, including flag
-// overrides. Only claude CLI flags are known here, so a wrapper is recognized
-// only through a claude-exec subcommand (see isClaudeBackend).
+// Default()'s confinement is part of the default argv overrides replace
+// wholesale: an override adding a model or flag would drop the allowlist and
+// run over the untrusted checkout with the CLI's default tools. Load
+// reapplies it after every merge, flag overrides included. Only claude CLI
+// flags are known here; appending them elsewhere breaks the any-model CLI
+// contract, and a wrapper is recognized only via claude-exec (see isClaudeBackend).
 func HardenBackend(argv []string) []string {
 	if !isClaudeBackend(argv) {
 		return argv
