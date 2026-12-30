@@ -22,8 +22,7 @@ type Result struct {
 
 	// Commits lists the commits in base..head, oldest first. Only a result
 	// extracted from a ref range has them; a diff read from a stream has no
-	// history behind it, so the prompt omits the commit-message section
-	// (om-t2t).
+	// history behind it, so the prompt omits the commit-message section.
 	Commits []Commit
 }
 

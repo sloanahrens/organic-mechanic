@@ -29,7 +29,7 @@ type Input struct {
 	// rework round — round 2 or later of the same work — so the section
 	// states the round's scoring rule: a finding new to this round that is
 	// not major or critical is recorded as info and does not lower the score
-	// (om-b1h; the rule itself is applied in verdict.ApplyReworkRound).
+	// (the rule itself is applied in verdict.ApplyReworkRound).
 	// PriorHead, when set, names the sha of the last approved review so the
 	// reviewer looks at what changed since then first.
 	PriorFindings []verdict.PriorFinding
@@ -84,7 +84,7 @@ type Input struct {
 
 	// CommitLogMaxBytes caps the rendered commit messages (Diff.Commits);
 	// zero means config.DefaultCommitLogMaxBytes. A diff without commits,
-	// one read from a stream, gets no section at all (om-t2t).
+	// one read from a stream, gets no section at all.
 	CommitLogMaxBytes int
 }
 
@@ -194,7 +194,7 @@ func Assemble(in Input) (string, error) {
 
 		// Round 2 and later is scored on what is still open, not on what a
 		// fresh pass notices: see verdict.ApplyReworkRound for the rule and
-		// om-b1h for the measurements behind it. om cannot recompute the
+		// the measurements behind it. om cannot recompute the
 		// reviewer's score, so the rule reaches the number only by being
 		// stated here; what om does enforce mechanically is the severity a
 		// new minor is reported at.
@@ -223,9 +223,7 @@ func Assemble(in Input) (string, error) {
 
 	// Every depth gets this paragraph: a reviewer shown only changed lines
 	// reports a symbol defined in an untouched file as undefined, and the
-	// backend is already rooted at the checkout so the search is possible
-	// (om-l6lf: of eight such majors checked, five were false, the symbol
-	// defined in a file the diff did not touch).
+	// backend is already rooted at the checkout so the search is possible.
 	// It states where the tree is and what to do before calling something
 	// missing — it grants no tool the allowlist in HardenBackend withholds.
 	b.WriteString("\n# Checkout\n\n")
@@ -235,12 +233,12 @@ func Assemble(in Input) (string, error) {
 	b.WriteString("it; a name the diff does not define may be defined in a file the diff\n")
 	b.WriteString("does not touch. Report it only if the search finds nothing.\n")
 	b.WriteString("\n")
-	// The second paragraph is what the search owes the reader (om-uen): a
+	// The second paragraph is what the search owes the reader: a
 	// claim that something is missing is a claim about the checkout, so it
 	// carries the evidence, and om's own lookup is what decides whether the
 	// claim survives. It offers no severity to fall back on — the cap the
-	// first head of om-uen put here let a real undefined symbol reach info
-	// with nothing checking it.
+	// earlier version of this check put here let a real undefined symbol
+	// reach info with nothing checking it.
 	b.WriteString("A claim that something is missing is a claim about the checkout, so put\n")
 	b.WriteString("what supports it in the finding's detail: the declaration as file and\n")
 	b.WriteString("line, or the search you ran and where you looked. om runs the same\n")
