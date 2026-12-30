@@ -65,7 +65,7 @@ func TestAssembleGolden(t *testing.T) {
 	}
 }
 
-// TestAssembleCheckoutParagraph pins the Checkout section (om-l6lf): every
+// TestAssembleCheckoutParagraph pins the Checkout section: every
 // depth, and the sections a real review carries, tell the reviewer that its
 // working directory is the checkout and that a symbol the diff does not
 // define must be searched for before it is called missing. A reviewer shown
@@ -150,11 +150,11 @@ func TestAssembleNoRubric(t *testing.T) {
 }
 
 // TestAssembleCheckoutSection pins the second paragraph of the Checkout
-// section (om-uen), the one the search owes its reader: a claim about the
+// section, the one the search owes its reader: a claim about the
 // checkout carries the evidence for it, om runs the same search and lowers a
 // finding only when it verifies a declaration, and a claim om cannot confirm
-// keeps the severity the reviewer gave it. It sits under the heading om-l6lf
-// added, so the two rules reach the reviewer as one section.
+// keeps the severity the reviewer gave it. It sits under the Checkout
+// heading, so the two rules reach the reviewer as one section.
 func TestAssembleCheckoutSection(t *testing.T) {
 	got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
 	if err != nil {
@@ -305,7 +305,7 @@ func TestAssembleNoPriorFindings(t *testing.T) {
 }
 
 // TestAssembleEndsWithJSONOnlyInstruction pins the prompt's final line
-// (om-was). The goldens carry it too, but they also churn whenever any
+// The goldens carry it too, but they also churn whenever any
 // other section changes — and this is the instruction that has to be the
 // last thing the backend reads, since the prose it wraps its verdict in
 // comes from everything the prompt said before it.
@@ -396,7 +396,7 @@ func TestAssembleBlankHistoryIsNoHistory(t *testing.T) {
 }
 
 // TestAssembleSpellsOutLineAsIntegerOrOmitted pins the schema's "line"
-// member (om-3mn): the prompt asks for an integer, or no key at all when the
+// member: the prompt asks for an integer, or no key at all when the
 // finding is not about one line, with the function or symbol named in the
 // detail instead. om reads a symbol there rather than failing the review —
 // which is exactly why the prompt has to say what the field is for: the
@@ -417,7 +417,7 @@ func TestAssembleSpellsOutLineAsIntegerOrOmitted(t *testing.T) {
 	}
 }
 
-// TestAssembleWithBeadGolden pins the "Bead" section (om-uq6): one short
+// TestAssembleWithBeadGolden pins the "Bead" section: one short
 // line naming the work item the change is for, so a reviewer can weigh the
 // change against what it claims to implement.
 func TestAssembleWithBeadGolden(t *testing.T) {
@@ -474,7 +474,7 @@ func TestAssembleWithoutBeadIsUnchanged(t *testing.T) {
 // a list, not a sentence, because that is the shape --criteria-file is fed.
 const fixtureCriteria = "- Greet returns a greeting for the given name.\n- Greet never returns an empty string.\n"
 
-// TestAssembleWithCriteriaGolden pins the criteria section (om-x9z): the
+// TestAssembleWithCriteriaGolden pins the criteria section: the
 // author's acceptance text, fenced like the history and sitting inside the
 // trust boundary that names it.
 func TestAssembleWithCriteriaGolden(t *testing.T) {
@@ -634,10 +634,10 @@ func TestAssembleCriteriaFenceEscaped(t *testing.T) {
 
 // fixtureDecisions is the record --context-file feeds: one decision the work's
 // owner made and one risk they accepted, the shape that kept coming back as a
-// fresh major finding on dv-honu.7.
+// fresh major finding.
 const fixtureDecisions = "- DECISION (2026-10-20, design section 5): the production cloud key is mounted into the app container.\n- ACCEPTED RISK: a compromised app process can read that key; accepted because the container runs only the pinned app.\n"
 
-// TestAssembleWithDecisionsGolden pins the accepted-risks section (om-pp3):
+// TestAssembleWithDecisionsGolden pins the accepted-risks section:
 // the record the work's owner wrote, fenced like the criteria and sitting
 // inside a trust boundary that names it.
 func TestAssembleWithDecisionsGolden(t *testing.T) {
@@ -776,7 +776,7 @@ func TestAssembleBeadSectionPlacement(t *testing.T) {
 }
 
 // TestAssembleReworkRoundInstruction pins the rework round's scoring rule
-// (om-b1h) in the prompt: with prior findings this is round 2 or later, and
+// in the prompt: with prior findings this is round 2 or later, and
 // the round is scored on what is still open — prior findings left unresolved
 // or regressed, plus new major or critical findings — while a new finding
 // that is not major or critical is recorded as info, and is still worth
@@ -982,7 +982,7 @@ func TestAssembleCommitsAreFencedAndUntrusted(t *testing.T) {
 	}
 }
 
-// TestPromptNamesTheClasses pins the finding classes (om-4d3k): the prompt
+// TestPromptNamesTheClasses pins the finding classes: the prompt
 // names all six class strings in quotes, so the reviewer can use them as
 // written.
 func TestPromptNamesTheClasses(t *testing.T) {
@@ -998,7 +998,7 @@ func TestPromptNamesTheClasses(t *testing.T) {
 }
 
 // TestPromptStatesProcessSeverityRule pins the class "process" severity rule
-// (om-wlc2): the prompt says only a minor process finding is reported at
+// as the prompt states: only a minor process finding is reported at
 // info, so a major or critical one keeps its severity, as the code does.
 func TestPromptStatesProcessSeverityRule(t *testing.T) {
 	t.Parallel()

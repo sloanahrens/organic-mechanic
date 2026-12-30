@@ -2,7 +2,7 @@ package verdict
 
 import "testing"
 
-// TestApplyClassRule is the table for the class rule (om-ao8d): a minor
+// TestApplyClassRule is the table for the class rule: a minor
 // finding of class process becomes info. The other rows are what the rule
 // must leave alone, and each keeps the score the reviewer gave.
 func TestApplyClassRule(t *testing.T) {

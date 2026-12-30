@@ -48,7 +48,7 @@ func TestParseValid(t *testing.T) {
 }
 
 // TestParseFillsAMissingMinorTitle covers a complete verdict whose only defect
-// is a minor or info finding with no title (gt-ppcl1g: score 0.85, approve,
+// is a minor or info finding with no title (score 0.85, approve,
 // two minors, the second untitled): it parses, takes the detail's first line
 // cut to 80 runes as the title, and derives the id from that title.
 func TestParseFillsAMissingMinorTitle(t *testing.T) {
@@ -85,7 +85,7 @@ func TestParseFillsAMissingMinorTitle(t *testing.T) {
 	}
 }
 
-// TestParseFillsAMissingPath covers om-izhk: a sixth finding with no, empty or
+// TestParseFillsAMissingPath covers a sixth finding with no, empty or
 // blank path gets noFilePath at any severity, and a written path is kept.
 func TestParseFillsAMissingPath(t *testing.T) {
 	t.Parallel()
@@ -106,7 +106,8 @@ func TestParseFillsAMissingPath(t *testing.T) {
 	}
 }
 
-// TestValidateRefusesAHandBuiltEmptyPath: Validate still refuses a hand-built empty path (om-izhk).
+// TestValidateRefusesAHandBuiltEmptyPath: Validate still refuses a hand-built
+// empty path.
 func TestValidateRefusesAHandBuiltEmptyPath(t *testing.T) {
 	t.Parallel()
 	r := Result{Score: 0.5, Verdict: Approve, Summary: "s", Findings: []Finding{{Severity: SeverityMinor, Title: "t", Detail: "d"}}}
@@ -115,7 +116,7 @@ func TestValidateRefusesAHandBuiltEmptyPath(t *testing.T) {
 	}
 }
 
-// TestParseFindingsOmitted covers om-ujoq: Parse must tell a reply that
+// TestParseFindingsOmitted: Parse must tell a reply that
 // omitted the "findings" member (or wrote it null) from one that wrote an
 // explicit empty array, because only the array is the reviewer stating there
 // is nothing to report.
@@ -350,8 +351,7 @@ func TestSeverityWeight(t *testing.T) {
 }
 
 // TestCredited pins what om gives back when it withdraws a finding, and the
-// ceiling that keeps the credit from carrying a real finding over the bar
-// (om-uen).
+// ceiling that keeps the credit from carrying a real finding over the bar.
 func TestCredited(t *testing.T) {
 	major := Finding{Severity: SeverityMajor, Path: "a.go", Title: "t", Detail: "d"}
 	minor := Finding{Severity: SeverityMinor, Path: "b.go", Title: "t", Detail: "d"}
@@ -549,7 +549,7 @@ func TestParseWithPriorFindings(t *testing.T) {
 	}
 }
 
-// TestParseWithPriorFindingsOmitted covers om-sv4: a rework round whose
+// TestParseWithPriorFindingsOmitted covers a rework round whose
 // verdict carries no prior_findings member keeps its verdict, with the
 // classification filled from the ids om gave — all unresolved, never
 // resolved — and the fill recorded so the caller can report it. Failing the
@@ -599,7 +599,7 @@ func TestParseWithPriorFindingsOmitted(t *testing.T) {
 	}
 }
 
-// TestParseWithPriorFindingsWritesDiagnostics covers om-sn1y: the document
+// TestParseWithPriorFindingsWritesDiagnostics: the document
 // records filled and unknown ids, overwriting any the reviewer wrote.
 func TestParseWithPriorFindingsWritesDiagnostics(t *testing.T) {
 	t.Parallel()
@@ -644,7 +644,7 @@ func TestParseWithPriorFindingsWritesDiagnostics(t *testing.T) {
 	}
 }
 
-// TestParseWithPriorFindingsReviewerWrongType covers om-sn1y: a reviewer's
+// TestParseWithPriorFindingsReviewerWrongType: a reviewer's
 // prior-finding member of any JSON type is ignored, so the parse matches the
 // one without it and the document carries only om's values.
 func TestParseWithPriorFindingsReviewerWrongType(t *testing.T) {
@@ -687,7 +687,7 @@ func TestParseWithPriorFindingsReviewerWrongType(t *testing.T) {
 }
 
 // TestParseWithPriorFindingsCompleteness covers the classification
-// completeness check (om-59p, om-1iqn): an id the classification leaves out
+// completeness check: an id the classification leaves out
 // is filled unresolved and reported, never resolved by omission, and an id
 // in two buckets fails the run. An id outside the given set is not a
 // completeness failure — see TestParseWithPriorFindingsUnknownRef.
@@ -761,7 +761,7 @@ func TestParseWithPriorFindingsCompleteness(t *testing.T) {
 	}
 }
 
-// TestParseWithPriorFindingsUnknownRef covers om-j82: a verdict that
+// TestParseWithPriorFindingsUnknownRef: a verdict that
 // classifies an id it was not given is a loose reference, not a broken
 // contract. The run still yields a verdict, the unknown id is recorded on
 // the result, and the emitted classification holds only the ids om was
@@ -877,11 +877,11 @@ func TestParseNormalizesNilPriorFindingsArrays(t *testing.T) {
 	}
 }
 
-// TestParseReadsLineNotAnInteger covers om-3mn from the schema's side: a
+// TestParseReadsLineNotAnInteger covers the schema's side: a
 // reviewer that writes a location in "line" that is not an integer must not
-// fail the whole review. The shapes below are the ones in the saved failure
-// (~/gt/docs/evidence/om-malformed-verdict-20261008.txt): a symbolic
-// location naming a function, a shell expression, a stage; a quoted number;
+// fail the whole review. The shapes below are the ones in a saved failure:
+// a symbolic location naming a function, a shell expression, a stage; a
+// quoted number;
 // a float; and the JSON null. Only a quoted number is read as a line —
 // everything else is read as no line, keeps the reviewer's text in the
 // detail as a location note, and is counted on Result.LineRepairs so the
@@ -955,7 +955,7 @@ func TestParseReadsLineNotAnInteger(t *testing.T) {
 }
 
 // TestParseLineToleranceLoosensNothingElse: reading a non-integer line is
-// the one loosening om-3mn asks for, and it is confined to that member. A
+// the one loosening the reader permits, and it is confined to that member. A
 // verdict that is malformed in any other way still fails — including when
 // the same document also carries a symbolic line, since the two readers do
 // not interact — and a negative line is still not a line.
@@ -997,7 +997,7 @@ func TestParseLineToleranceLoosensNothingElse(t *testing.T) {
 	}
 }
 
-// TestPriorFindingReadsLineNotAnInteger: om-3mn names both Line fields, and
+// TestPriorFindingReadsLineNotAnInteger: both Line fields are named, and
 // the second one is a --prior-findings entry. A file carried over from an
 // earlier review whose line is a symbol must still read, or the resubmit it
 // is for fails before the review starts. A prior finding has no detail to
@@ -1024,14 +1024,11 @@ func TestPriorFindingReadsLineNotAnInteger(t *testing.T) {
 	}
 }
 
-// TestParseMalformedLineFixture is the saved failure itself, trimmed.
-// ~/gt/docs/evidence/om-malformed-verdict-20261008.txt is the 4879-byte
-// verdict that ended that review with "cannot unmarshal string into Go
-// struct field Result.findings.1.line of type int"; the fixture keeps the
-// shape and every "line" value as the reviewer wrote it — one integer, one
-// quoted number, five symbolic locations — with the prose shortened.
-// Parsing it must yield the verdict the reviewer gave: an approving review
-// whose findings carry their locations in the detail.
+// TestParseMalformedLineFixture is a saved failure, trimmed: the fixture
+// keeps the shape and every "line" value as the reviewer wrote it — one
+// integer, one quoted number, five symbolic locations — with the prose
+// shortened. Parsing it must yield the verdict the reviewer gave: an
+// approving review whose findings carry their locations in the detail.
 func TestParseMalformedLineFixture(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "malformed-line-verdict.json"))
 	if err != nil {
@@ -1079,7 +1076,7 @@ func TestParseMalformedLineFixture(t *testing.T) {
 	}
 }
 
-// TestBeadRoundTrip covers the "bead" member's two states (om-uq6): present
+// TestBeadRoundTrip covers the "bead" member's two states: present
 // in the document when a caller named a bead, and absent — not `""` — when
 // none did, since an empty-string field would read as a bead named "" to
 // every consumer.
@@ -1110,7 +1107,7 @@ func TestBeadRoundTrip(t *testing.T) {
 	}
 }
 
-// TestBeadIsInertInValidation pins the metadata-only property (om-uq6): the
+// TestBeadIsInertInValidation pins the metadata-only property: the
 // "bead" member is not part of what makes a verdict document valid. A
 // backend writes whatever it likes there — Parse is not strict — and the
 // document is still a verdict, because nothing about the review depends on
@@ -1132,7 +1129,7 @@ func priorFor(id string, sev Severity, path, title string) PriorFinding {
 	return PriorFinding{ID: id, Severity: sev, Path: path, Title: title}
 }
 
-// TestApplyReworkRound is the table for the rework-round rule (om-b1h): a
+// TestApplyReworkRound is the table for the rework-round rule: a
 // finding the prior round did not raise is new to this round, and a new
 // finding that is not major or critical is recorded at severity info.
 //
@@ -1333,8 +1330,7 @@ func TestAdoptPriorIDs(t *testing.T) {
 // score is the reviewer's number and om never recomputes it, the finding's
 // own fields are the reviewer's, and the prior_findings classification is
 // carried through untouched — a prior finding that matches no current
-// finding is still classified in exactly one bucket rather than dropped
-// (om-b1h).
+// finding is still classified in exactly one bucket rather than dropped.
 func TestApplyReworkRoundTouchesNothingElse(t *testing.T) {
 	doc := `{"score":0.82,"verdict":"approve","summary":"rework","findings":[` +
 		`{"severity":"minor","path":"greet.go","line":3,"title":"wrong greeting","detail":"still not fixed"},` +

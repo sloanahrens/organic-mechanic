@@ -43,7 +43,7 @@ const (
 
 	// A reply with no "findings" member says nothing about what was found,
 	// while an explicit empty array says there is nothing to report; both
-	// score 0.5, under the 0.6 threshold every row passes (om-ujoq).
+	// score 0.5, under the 0.6 threshold every row passes.
 	followupNoFindingsVerdict    = `{"score":0.5,"verdict":"approve","summary":"s"}`
 	followupEmptyFindingsVerdict = `{"score":0.5,"verdict":"approve","summary":"s","findings":[]}`
 )
@@ -52,7 +52,7 @@ const (
 // review under the threshold carrying only minor findings approves with the
 // flag and requests changes without it, a major finding still requests
 // changes with the flag, a reply that omits the findings member is decided by
-// the score while an explicit empty array approves (om-ujoq), and the review
+// the score while an explicit empty array approves, and the review
 // help text lists the flag.
 func TestRunReviewFollowup(t *testing.T) {
 	cases := []struct {

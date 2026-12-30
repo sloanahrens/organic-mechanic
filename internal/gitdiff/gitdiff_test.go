@@ -69,7 +69,7 @@ func TestFromRefsBasic(t *testing.T) {
 }
 
 // TestFromRefsWideDiffCarriesTheWholeFunction pins the guard-line and 96 KiB
-// limits of Result.Wide (om-eyrk).
+// limits of Result.Wide.
 func TestFromRefsWideDiffCarriesTheWholeFunction(t *testing.T) {
 	t.Parallel()
 	t.Run("guard line", func(t *testing.T) {
@@ -553,7 +553,7 @@ func (f *fakeGit) run(dir string, args ...string) (string, string, int, error) {
 }
 
 // TestOccurrences pins the framing and the failure reading that check a
-// reviewer's "undeclared" claim against the review tree (om-uen). The bytes
+// reviewer's "undeclared" claim against the review tree. The bytes
 // are the ones git grep -n -z writes: path NUL line NUL text NEWLINE.
 func TestOccurrences(t *testing.T) {
 	t.Run("reads path, line and text of every match", func(t *testing.T) {

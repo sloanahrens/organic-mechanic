@@ -85,7 +85,7 @@ func writeCriteria(t *testing.T, content string) string {
 }
 
 // TestReadCriteriaFile covers what the --criteria-file reader accepts and
-// every way it fails closed (om-x9z). The caps are small enough in absolute
+// every way it fails closed. The caps are small enough in absolute
 // terms that the boundary cases are written out rather than described: a
 // reader that quietly returned half a rune, or that read one byte past the
 // limit, would pass a test that only exercised a comfortably-sized file.
