@@ -116,30 +116,14 @@ type lineRead struct {
 // was present and not a plain integer. A nil record means an integer — or an
 // absent member: nothing was read past, and nothing is owed to the reader.
 //
-// This is the one member om reads this way, and the failure om-3mn is filed
-// for is why. On 2026-10-08 a deep review of a 400-line shell script ended in
-//
-//	om: execution error: backend: malformed output (4879 bytes): verdict:
-//	parse: json: cannot unmarshal string into Go struct field
-//	Result.findings.1.line of type int
-//
-// because a reviewer with no single line to name writes a symbolic location
-// instead: "line": "granted()", "line": "make_key / cleanup", "line":
-// "Preflight: sudo -v && SUDO_OK=yes". The verdict was otherwise valid and
-// approved the change. Failing the whole review over that costs a landing —
-// the landing worker's retry is an independent re-roll, so the verdict it
-// replaces is not the one the reviewer gave — and buys nothing: which line a
-// finding sits on is not what the review was about.
-//
-// So the member is read, never enforced. An integer is the line. A numeric
-// string such as "1" is read as the integer it names: quoting a number is
+// The member is read, never enforced: a reviewer with no single line to name
+// writes a symbol there, and failing the review over that costs a landing.
+// An integer is the line. A numeric string such as "1" is read as the integer it names: quoting a number is
 // the same slip of the pen that writes a symbol in the field, and the value
 // is unambiguous. Anything else — a symbol, a float, the JSON null — is read
 // as no line (0, which the schema's omitempty already drops), and the
-// reviewer's text is kept in the finding's detail as a location note, so
-// what the reviewer located is not lost with the field that could not hold
-// it; a string with no text in it is the one value that owes the detail
-// nothing, and it is read as no line like an absent member. Only "line" is
+// reviewer's text is kept in the finding's detail as a location note; an empty
+// string is read as no line like an absent member. Only "line" is
 // read this way: a bad score, verdict or severity still fails the verdict as
 // it did before, and a negative integer is still rejected by Validate.
 func readLine(raw json.RawMessage) (int, *lineRead) {
@@ -336,8 +320,7 @@ type Result struct {
 	// the classification itself: every given id recorded unresolved. Written
 	// as prior_findings_omitted, omitted when false, overwriting any the
 	// reviewer wrote; backend.Run reports the fill on stderr. Filling every
-	// id unresolved is the reading that can never approve work by omission,
-	// and failing the run over it cost a cycle (gt-b9j3o.6, om-sv4).
+	// id unresolved is the reading that can never approve work by omission.
 	PriorFindingsOmitted bool `json:"prior_findings_omitted,omitempty"`
 
 	// PriorFindingsFilled lists the given ids a classification left out, each
@@ -357,8 +340,8 @@ type Result struct {
 	// the reviewer wrote says there is nothing to report; an absent member is
 	// a reply that never said so (a truncated or malformed answer that still
 	// parsed). A --followup review is decided by the score when it is set,
-	// since DeriveFollowup approves an empty list whatever the score
-	// (om-ujoq). It never reaches the JSON.
+	// since DeriveFollowup approves an empty list whatever the score. It never
+	// reaches the JSON.
 	FindingsOmitted bool `json:"-"`
 }
 
@@ -373,9 +356,8 @@ const derivedTitleRunes = 80
 // no first line — no detail, or only whitespace — because a title of spaces is
 // not a title.
 //
-// A complete approve verdict was discarded over an untitled minor on
-// 2026-11-26 (gt-ppcl1g): a minor never takes a landing down on its own, so
-// the verdict is worth more than the refusal.
+// A minor never takes a landing down on its own, so filling its title beats
+// refusing the verdict.
 func fillMissingTitles(findings []Finding) {
 	for i := range findings {
 		f := &findings[i]
@@ -394,7 +376,7 @@ func fillMissingTitles(findings []Finding) {
 	}
 }
 
-// noFilePath is the path of a finding the reviewer gave none (om-izhk).
+// noFilePath is the path of a finding the reviewer gave none.
 const noFilePath = "(no file)"
 
 // fillMissingPaths gives a finding with an empty or blank path noFilePath at
@@ -516,33 +498,19 @@ func readPriorFindings(raw json.RawMessage) (*PriorFindingsSummary, error) {
 }
 
 // ApplyReworkRound applies om's rework-round rule to r: a finding the prior
-// round did not raise is new to this round, and a new finding that is not
-// major or critical is reported at severity info — listed for the author,
-// never scored. Call it when the review was handed at least one prior
-// finding (round 2 of the same work, whether the previous round rejected the
-// head or approved it); an empty prior list is round 1, where every finding
-// is new by construction and the rule does not exist, so it is a no-op.
+// round did not raise is new, and a new finding that is not major or critical
+// is reported at severity info — listed for the author, never scored. An empty
+// prior list is round 1, where every finding is new and the rule does not exist.
 //
-// Why the rule exists. In om's own stored verdicts the majors decide the
-// verdict and each minor costs about 0.02, while a re-review of a diff that
-// is already free of majors raises a fresh batch of about five minors every
-// round (gt-hcbft 6, 6, 3; gt-icmdq 6, 6, 5; gt-t9w60 6, 6): a rework round
-// that scores them sits at 0.76-0.78 against a 0.8 bar round after round,
-// monotone but slow enough that the three-attempt cap escalates work that is
-// in fact converging (om-b1h). So a rework round is scored on what is still
-// open: the prior findings left unresolved or regressed, plus any new major
-// or critical finding. A prior finding stays scored whatever its severity —
+// A rework round is scored on what is still open: prior findings left
+// unresolved or regressed plus any new major or critical finding. Scoring a
+// fresh batch of minors each round holds a converging diff under the bar until
+// the attempt cap escalates it. A prior finding stays scored at any severity —
 // an unfixed minor is outstanding work, not a fresh observation.
 //
-// The score itself is never recomputed here: it is the reviewer's number,
-// and om only tells the reviewer (in the prompt) what a rework round weighs.
-// What om owns, and what this applies, is the severity the verdict reports:
-// a reviewer that scores by the rule but still writes the new minor as
-// "minor" would otherwise emit a document whose findings contradict its
-// score. Nothing else about the finding changes — the detail, the path and
-// the line are the reviewer's own — and the prior_findings classification is
-// untouched, so every id from the input is still reported in exactly one
-// bucket (ParseWithPriorFindings enforces that; nothing is dropped here).
+// The score is not recomputed here: om only tells the reviewer what a rework
+// round weighs, and this applies the severity the verdict reports. The
+// prior_findings classification is untouched.
 func (r *Result) ApplyReworkRound(prior []PriorFinding) {
 	if len(prior) == 0 {
 		return
@@ -581,7 +549,6 @@ func (r *Result) AdoptPriorIDs() (ignored []string) {
 // matchesPriorFinding reports whether f is one of the prior findings: either
 // the id om derives for a finding (findingID, the fingerprint a resubmit
 // names it by) or, failing that, the path and title that id is derived from.
-//
 // The fallback is what carries a finding across an id change. The id a
 // verdict emits is derived, not carried: a prior finding whose title was
 // reworded, or the second of two findings that shared a path and title in
@@ -614,19 +581,13 @@ func matchesPriorFinding(f Finding, prior []PriorFinding) bool {
 //
 // A response carrying no prior_findings member at all is filled instead:
 // every id in priorIDs is recorded unresolved and Result.PriorFindingsOmitted
-// is set, so the caller reports the fill rather than failing over work whose
-// review is otherwise complete. The reviewer omitted the classification on a
-// verdict that otherwise stands, and failing there cost the landing worker a
-// whole review cycle with no verdict at all (gt-b9j3o.6, om-sv4). Unresolved
-// is the fill because it is the only bucket a missing answer supports: an id
-// om was told nothing about can never read as fixed.
+// is set, so the caller reports the fill rather than failing over a review
+// that is otherwise complete. Unresolved is the only bucket a missing answer
+// supports: an id om was told nothing about can never read as fixed.
 //
-// An id outside priorIDs is a different mistake: the reviewer cited a
-// finding it was not shown, which is a loose reference rather than a broken
-// contract. It is dropped from its bucket and recorded on
-// Result.UnknownPriorRefs, and the verdict still stands — failing the run
-// there left the landing worker with no verdict at all on a green merged
-// tree (gt-b9j3o.10 round 3, om-j82).
+// An id outside priorIDs is a loose reference rather than a broken contract:
+// it is dropped from its bucket and recorded on Result.UnknownPriorRefs, and
+// the verdict stands.
 func ParseWithPriorFindings(data []byte, priorIDs []string) (*Result, error) {
 	r, err := Parse(data)
 	if err != nil {
@@ -846,7 +807,7 @@ func severityOpen(s Severity) bool {
 
 // SeverityWeight is the share of the score one finding of this severity takes
 // away — and so the credit the score gains back when om withdraws that
-// finding (om-uen). The three scored values are set by what the default bar
+// finding. The three scored values are set by what the default bar
 // makes of one such finding on an otherwise clean change: a critical takes the
 // whole score, a major takes half so a single major leaves 0.50, under the
 // 0.60 bar (a major blocks a landing), and a minor takes 0.15 so a single
