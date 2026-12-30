@@ -80,12 +80,12 @@ func main() {
 		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"prior findings classified","findings":[],"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":["bbbbbbbbbbbb"],"regressed":[]}}`)
 	case "unknown-prior":
 		// Classifies the one id it was given plus one it was not, the shape
-		// that used to fail the whole review with no verdict (om-j82). om
+		// that used to fail the whole review with no verdict. om
 		// must still return a verdict, warn about the extra id, and emit a
 		// classification holding only the id it was given.
 		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"unknown prior ref","findings":[],"prior_findings":{"resolved":["aaaaaaaaaaaa"],"unresolved":["cccccccccccc"],"regressed":[]}}`)
 	case "rework":
-		// A rework round's answer (om-b1h): one finding the earlier round
+		// A rework round's answer: one finding the earlier round
 		// also raised — same path and title, so om matches it to the prior
 		// finding regardless of the id the prior file carries — one new
 		// major, and one new minor, which om records as info rather than
@@ -99,8 +99,8 @@ func main() {
 			`{"severity":"minor","path":"c.go","title":"new nit","detail":"a fresh nit"}` +
 			`],"prior_findings":{"resolved":["bbbbbbbbbbbb"],"unresolved":["aaaaaaaaaaaa"],"regressed":[]}}`)
 	case "fenced":
-		// A chat-tuned backend wrapping the verdict in a ```json fence
-		// (deepseek-v4-pro did this live, om-5rh). Must parse.
+		// A chat-tuned backend wrapping the verdict in a ```json fence.
+		// Must parse.
 		fmt.Println("```json")
 		fmt.Println(`{"score":0.85,"verdict":"approve","summary":"fenced","findings":[{"severity":"minor","path":"greet.go","line":3,"title":"naming","detail":"consider a clearer name"}]}`)
 		fmt.Println("```")
@@ -130,7 +130,7 @@ func main() {
 		recordInvocation(prompt)
 		fmt.Println("I reviewed the change and it looks pretty good overall!")
 	case "preamble":
-		// The om-was shape: a chat-tuned backend introduces the document
+		// The shape: a chat-tuned backend introduces the document
 		// it was asked to emit alone. Must parse.
 		fmt.Println("Sure! Here is my review:")
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"preamble","findings":[]}`)
@@ -185,7 +185,7 @@ func main() {
 		fmt.Println()
 		fmt.Println(`[{"score":0.2,"verdict":"request_changes","summary":"second","findings":[]}]`)
 	case "bracketed-prose":
-		// An unmatched bracket in the prose — the shape om-was took for a
+		// An unmatched bracket in the prose — the shape misread as a
 		// malformed verdict. The document after it still has to be read.
 		fmt.Println("I checked lines [1-5 of the diff and here is my verdict:")
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"bracketed-prose","findings":[]}`)
@@ -209,24 +209,24 @@ func main() {
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[]}`)
 		fmt.Println("P.S. hope that helps")
 	case "trailing-comma":
-		// The shape that failed three times in the gastown landing worker
-		// on 2026-10-03: one JSON object, braces balanced, written one
+		// The shape that failed in the gastown landing worker: one JSON
+		// object, braces balanced, written one
 		// comma too long before the closing brace ("invalid character '}'
 		// looking for beginning of object key string"). Balanced braces
 		// mean om finds exactly one object, and the comma is the only
 		// thing wrong with it, so the repair removes it and the verdict
-		// survives (om-a5c).
+		// survives.
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"ok","findings":[],}`)
 	case "trailing-commas":
-		// The shape behind the 2026-10-03 gastown failures, in the form
+		// The shape behind the gastown failures, in the form
 		// the criterion names: a request_changes verdict with two findings
 		// and three trailing commas — one after the last property of each
 		// finding object, one after the last element of the findings
 		// array — pretty-printed, so the comma sits at the end of a line
 		// and the brace or bracket it precedes is on the next one. That
-		// layout is not decoration: the saved bytes from the 20:59 failure
-		// (gt-lkhim) have the comma at the end of the line three times
-		// over. A repair that removed only the first comma, or that
+		// layout is not decoration: the saved bytes have the comma at the
+		// end of the line three times over. A repair that removed only the
+		// first comma, or that
 		// stopped at the array, leaves this document broken, so the
 		// verdict coming back as the request_changes it was pins all
 		// three.
@@ -263,17 +263,17 @@ func main() {
 	case "stray-bracket":
 		// The findings array is closed, and then the object is closed with a
 		// bracket that has nothing open under it: "invalid character ']'
-		// after object key:value pair" (gt-qaa5m, 2026-10-30). Braces balance,
+		// after object key:value pair". Braces balance,
 		// so om finds exactly one object, and the bracket is the only thing
 		// wrong with it.
 		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]]}`)
 	case "missing-comma":
 		// A key written where the comma between two members belongs:
-		// "invalid character '\"' after object key:value pair" (gt-tpg0p.39,
-		// 2026-10-30). The document is otherwise the one the reviewer meant.
+		// "invalid character '\"' after object key:value pair". The
+		// document is otherwise the one the reviewer meant.
 		fmt.Println(`{"score":0.5,"verdict":"request_changes","summary":"one major" "findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}]}`)
 	case "invalid-escape":
-		// A summary quoting `a\`b`: JSON has no \` escape (om-bfrl). The
+		// A summary quoting `a\`b`: JSON has no \` escape. The
 		// invocation is recorded so the test can see there was no re-ask.
 		recordInvocation(prompt)
 		fmt.Println(`{"score":0.9,"verdict":"approve","summary":"the code is ` + "`a\\`b`" + ` here","findings":[]}`)
@@ -287,7 +287,7 @@ func main() {
 		// directory — which is the test's temp dir — for it to read back.
 		//
 		// The corrected answer repeats the first answer's words exactly; a
-		// re-ask that answers with words of its own is refused (om-y85), so a
+		// re-ask that answers with words of its own is refused, so a
 		// mode that succeeded with a differently-worded answer would no
 		// longer describe the run it is here to drive.
 		n := recordInvocation(prompt)
@@ -301,7 +301,7 @@ func main() {
 			// repair cannot fix (an unquoted value), so the re-ask is earned;
 			// the second is prose, which is neither the verdict nor the first
 			// answer's words. A prose-only first answer would earn no re-ask at
-			// all (om-y85).
+			// all.
 			if n == 1 {
 				fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
 				return
@@ -313,18 +313,18 @@ func main() {
 	case "truncated-object":
 		// A cut-off verdict with no prose around it: the answer stops after
 		// the finding object closes but before the verdict object does, so
-		// no document was ever finished (om-y85).
+		// no document was ever finished.
 		recordInvocation(prompt)
 		fmt.Print(`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}`)
 	case "truncated-array-in-findings":
 		// The verdict object closes, but the findings array inside it never
 		// does — the brace that should have been a bracket is the last byte.
 		// Braces balance, so extraction finds one object, and only the parse
-		// error's position says the document was cut off (om-y85 review).
+		// error's position says the document was cut off.
 		recordInvocation(prompt)
 		fmt.Print(`{"score":0.5,"verdict":"request_changes","summary":"two majors","findings":[{"severity":"major","path":"a.go","line":1,"title":"first","detail":"one"}}`)
 	case "reask-truncated":
-		// The shape om-y85 was filed for: a request_changes verdict cut off
+		// The shape: a request_changes verdict cut off
 		// before its object closes, here mid-string inside the only finding.
 		// The re-ask (call 2) would answer with a complete approve; om must
 		// never ask, because the request would carry no diff for the missing
@@ -343,7 +343,7 @@ func main() {
 		// reask-stray-bracket, and the same words plus a member the first
 		// answer never had in the two refusal modes: a score in
 		// reask-adds-score (its first answer carries none) and a second
-		// finding in reask-adds-finding. Those two are the om-y85 hazard in
+		// finding in reask-adds-finding. Those two are the hazard in
 		// miniature — a re-ask that writes a verdict of its own — and om must
 		// refuse them (see sameWords).
 		n := recordInvocation(prompt)
@@ -368,8 +368,8 @@ func main() {
 		// chat around it and one value the punctuation repair cannot quote.
 		// The re-ask prompt asks for the bare document, so that is what the
 		// second answer is — and om has to accept it, comparing it against
-		// the document inside the prose and not against the prose itself
-		// (om-y85 review). The two refusal modes answer with the same words
+		// the document inside the prose and not against the prose itself.
+		// The two refusal modes answer with the same words
 		// apart from one thing the reviewer never wrote: a finding and a
 		// severity.
 		n := recordInvocation(prompt)
@@ -399,7 +399,7 @@ func main() {
 	case "reask-stray-word", "reask-stray-word-changes-score":
 		// A first answer with one bare word after a value, where a separator
 		// belongs: "invalid character 'c' after object key:value pair"
-		// (om-lltp). No repair can say what the word was, so om asks again.
+		// No repair can say what the word was, so om asks again.
 		// The corrected answer drops the word and is otherwise the same
 		// document; the -changes-score mode also changes the score, which the
 		// re-ask may not do.
@@ -416,7 +416,7 @@ func main() {
 	case "file-answers":
 		// Prints the answer file named by the second argument on the first
 		// call and the one named by the third on the re-ask, byte for byte, so
-		// a test can drive an answer file through Run (om-lltp). Nothing is
+		// a test can drive an answer file through Run. Nothing is
 		// added to the bytes, so what om saves is exactly what the file holds.
 		if len(os.Args) < 4 {
 			fmt.Fprintln(os.Stderr, "stub: file-answers requires a first and a re-ask path")
@@ -436,8 +436,7 @@ func main() {
 		// The corrected answer carries the first answer's words exactly: the
 		// closing brace of the first finding is moved after the second one's
 		// members, merging two findings into one. Only the findings' shape
-		// can tell the two documents apart, which is what this mode is for
-		// (om-y85 review).
+		// can tell the two documents apart, which is what this mode is for.
 		n := recordInvocation(prompt)
 		if n == 1 {
 			fmt.Println("Here is my review:\n" +
@@ -451,8 +450,8 @@ func main() {
 		// is to make that second spawn impossible: this run answers with one
 		// complete-looking object the repair cannot fix (an unquoted value),
 		// which earns the re-ask, and then deletes the executable it was
-		// started from. A prose-only answer would earn no re-ask at all
-		// (om-y85). The test hands the stub a private copy for it, since
+		// started from. A prose-only answer would earn no re-ask at all.
+		// The test hands the stub a private copy for it, since
 		// TestMain builds one binary for the whole package.
 		recordInvocation(prompt)
 		fmt.Println(`{"score":0.9,"verdict":approve,"summary":"ok","findings":[]}`)
@@ -461,7 +460,7 @@ func main() {
 			os.Exit(4)
 		}
 	case "undeclared":
-		// The shape om-uen was filed for: a reviewer that read only the diff
+		// The shape: a reviewer that read only the diff
 		// reports a symbol the change uses as never declared, though a file
 		// the diff does not touch declares it. om must check the claim
 		// against the review tree and report it as info; the same claim about
@@ -470,10 +469,10 @@ func main() {
 	case "undeclared-pair":
 		// One false major and one real one: the false claim is declared
 		// outside the change and is lowered, and the credit that lowering
-		// earns must not carry the real one over the bar (om-uen).
+		// earns must not carry the real one over the bar.
 		fmt.Println(`{"score":0.25,"verdict":"request_changes","summary":"two undeclared symbols","findings":[{"severity":"major","path":"client_test.go","line":6,"title":"failingWriter is used but never declared","detail":"the test uses failingWriter, which the diff never declares"},{"severity":"major","path":"client_test.go","line":9,"title":"ghostSymbol is used but never declared","detail":"the test uses ghostSymbol, which nothing declares"}]}`)
 	case "symbolic-line":
-		// The shape om-3mn is filed for: a reviewer with no single line to
+		// The shape: a reviewer with no single line to
 		// name writes the location in "line" instead — a symbol, or a stage
 		// or a shell expression — and once a quoted number. The document is
 		// valid JSON and an otherwise approving verdict, so the failure is
@@ -550,7 +549,7 @@ func main() {
 	case "argv":
 		// Reports the argv it was actually executed with, so a test can pin
 		// what om handed the process — the confinement flags appended to an
-		// override that omitted them (om-4ne) reach the child here or not
+		// override that omitted them reach the child here or not
 		// at all.
 		out, err := json.Marshal(map[string]any{
 			"score":    0.9,
@@ -568,7 +567,7 @@ func main() {
 		// its own working directory and reports where it ran and what it
 		// found — the reviewer CLI's Read tool, reduced to its essentials.
 		// A backend rooted in the wrong tree reads the wrong file, or
-		// reports a path that exists as missing (om-bw2).
+		// reports a path that exists as missing.
 		if len(os.Args) < 3 {
 			fmt.Fprintln(os.Stderr, "stub: read requires a path")
 			os.Exit(2)

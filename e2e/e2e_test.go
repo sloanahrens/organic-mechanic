@@ -291,7 +291,7 @@ func TestExitPathsAcrossInputForms(t *testing.T) {
 	}
 }
 
-// TestBackendOverrideStillConfined pins om-4ne end to end: `backend`
+// TestBackendOverrideStillConfined pins the confinement end to end: `backend`
 // replaces the default argv wholesale, so an override that exists to pick a
 // different model or add a flag also dropped the reviewer's read-only
 // confinement — the state that had a gate consuming om reviewing with an
@@ -362,8 +362,8 @@ func TestConfigError(t *testing.T) {
 
 // TestConfigErrorFromOutOfRangeValue is TestConfigError's sibling for the
 // OTHER way a repo file fails: not an unknown field, but a value that
-// parses fine and is out of range. om-j23 widened the "config error" label
-// to cover it, and the distinction is load-bearing end-to-end — the label
+// parses fine and is out of range. The "config error" label was widened to
+// cover it, and the distinction is load-bearing end-to-end — the label
 // is what sends a gate consuming om down fail_config instead of fail_infra.
 // This pins it at the real CLI seam, so a refactor of the FileError
 // dispatch in runReview cannot silently revert the widening without failing
@@ -449,7 +449,7 @@ func TestOutFile(t *testing.T) {
 // `gt mq review`'s resubmit handling depends on. The stub's "prior-findings"
 // mode always classifies aaaaaaaaaaaa as resolved and bbbbbbbbbbbb as
 // unresolved, so both ids are given here — the classification must exactly
-// cover the input set (om-59p completeness check).
+// cover the input set.
 func TestPriorFindingsFlag(t *testing.T) {
 	dir := initRepo(t, "prior-findings", nil)
 	findingsPath := filepath.Join(t.TempDir(), "prior.json")
@@ -485,10 +485,10 @@ func TestPriorFindingsFlag(t *testing.T) {
 
 // TestPriorFindingsOmitted: once --prior-findings is given with at least
 // one entry, a backend response that omits prior_findings still yields a
-// verdict (om-sv4). The classification is filled from the input, every id
+// verdict. The classification is filled from the input, every id
 // unresolved, and the fill is reported on stderr — a reviewer's omission
 // cost the landing worker a whole review cycle and no verdict at all before
-// the fix (gt-b9j3o.6).
+// the fix.
 func TestPriorFindingsOmitted(t *testing.T) {
 	dir := initRepo(t, "good", nil)
 	findingsPath := filepath.Join(t.TempDir(), "prior.json")
@@ -523,7 +523,7 @@ func TestPriorFindingsOmitted(t *testing.T) {
 // bbbbbbbbbbbb as unresolved regardless of input. Giving it only
 // aaaaaaaaaaaa makes that id unknown, and an unknown id is a loose reference
 // — the review keeps its verdict, the id is warned about on stderr, and the
-// emitted classification holds only the id om was given (om-j82). Before the
+// emitted classification holds only the id om was given. Before the
 // fix the whole review failed with exit 2 and no verdict at all.
 func TestPriorFindingsUnknownRef(t *testing.T) {
 	dir := initRepo(t, "prior-findings", nil)
@@ -556,12 +556,11 @@ func TestPriorFindingsUnknownRef(t *testing.T) {
 }
 
 // TestPriorFindingsIncompleteClassification: a backend that leaves a given
-// id unclassified still yields a verdict (om-1iqn), and the omitted id is
+// id unclassified still yields a verdict, and the omitted id is
 // recorded unresolved and announced on stderr, never resolved, so it cannot
-// read as fixed-by-omission on the resubmit consumer's side (om-59p, major
-// finding #2). The stub's "prior-findings" mode classifies only
-// aaaaaaaaaaaa and bbbbbbbbbbbb, so the third id in the file stays
-// unclassified and is filled.
+// read as fixed-by-omission on the resubmit consumer's side. The stub's
+// "prior-findings" mode classifies only aaaaaaaaaaaa and bbbbbbbbbbbb, so
+// the third id in the file stays unclassified and is filled.
 func TestPriorFindingsIncompleteClassification(t *testing.T) {
 	dir := initRepo(t, "prior-findings", nil)
 	findingsPath := filepath.Join(t.TempDir(), "prior.json")
@@ -630,7 +629,7 @@ func TestPriorFindingsFileMalformed(t *testing.T) {
 
 // TestPriorFindingsFileEmptyArray: an empty (or null) --prior-findings
 // file — a resubmit with nothing carried over from the last rejection —
-// must review normally, not guarantee exit 2 (om-59p, major finding #1).
+// must review normally, not guarantee exit 2.
 // The prompt never asks for a classification when there is nothing to
 // classify, so the backend is never required to answer with one either.
 func TestPriorFindingsFileEmptyArray(t *testing.T) {
@@ -703,7 +702,7 @@ func findingByTitle(t *testing.T, v *verdict.Result) map[string]verdict.Finding 
 }
 
 // TestReworkRoundReportsNewMinorsAsInfo is the round-2 contract end to end
-// (om-b1h): with --prior-findings from a rejected head, a finding the earlier
+// with --prior-findings from a rejected head, a finding the earlier
 // round did not raise is new to this round, and a new minor is reported as
 // info rather than scored — while a new major keeps its severity, a prior
 // finding still raised keeps the severity it is charged at, and the
@@ -947,19 +946,18 @@ func TestEmptyDiff(t *testing.T) {
 	}
 }
 
-// TestContextWiring pins the --context/context_file wiring end-to-end
-// (om-8k7): a repo config setting either one must produce a prompt with a
+// TestContextWiring pins the --context/context_file wiring end-to-end:
+// a repo config setting either one must produce a prompt with a
 // Repository context section that actually reaches the backend, and a
 // context_file the repo doesn't have — or one that names a path outside
 // the repo — must fail before any backend runs. The missing-file and
-// traversal cases are both a *config.FileError (om-8ra): the referenced
+// traversal cases are both a *config.FileError: the referenced
 // path is committed alongside the config that names it, so it fails the
 // same way on every run against this commit until a human fixes it —
 // exactly the determinism that earns the config-error, fail-closed
-// classification (see failConfig, and om-cix for why that distinction
-// exists at all). The traversal case additionally pins om-7ae's
-// confinement (os.OpenInRoot) at the process boundary, not just in the
-// internal/config unit tests.
+// classification (see failConfig for why that distinction exists at all).
+// The traversal case additionally pins the confinement (os.OpenInRoot) at
+// the process boundary, not just in the internal/config unit tests.
 func TestContextWiring(t *testing.T) {
 	t.Run("inline context reaches the prompt", func(t *testing.T) {
 		want := "Payments team owns billing.go; changes there need a second reviewer."
@@ -1051,15 +1049,14 @@ func TestContextWiring(t *testing.T) {
 	})
 }
 
-// TestReviewRootsReviewerToolsInTargetRepo pins om-bw2: `-C <repo>` must
+// TestReviewRootsReviewerToolsInTargetRepo: `-C <repo>` must
 // root the reviewer's own file tools in that repo, never in the directory om
-// was invoked from. The incident: `cd ~/.claude && om review -C
-// ~/gt/beads/crew/operator-be-wgs --branch be-wgs` reported, twice and as a
-// verified fact, that a method was "absent from the entire repo" — while the
-// same review run from inside the repo approved. The diff was never wrong
-// (git -C fetched it, so the path and line were right); only the reviewer's
-// Read/Grep/Glob, rooted at the caller's cwd, were reading a different tree
-// and reporting what they could not find there as absent.
+// was invoked from. A review run from outside the repo reported, twice and
+// as a verified fact, that a method was "absent from the entire repo" —
+// while the same review run from inside the repo approved. The diff was
+// never wrong (git -C fetched it, so the path and line were right); only
+// the reviewer's Read/Grep/Glob, rooted at the caller's cwd, were reading a
+// different tree and reporting what they could not find there as absent.
 //
 // The stub stands in for those tools: it reads a repo-relative path out of
 // its own working directory and reports both where it ran and what it found.
@@ -1133,7 +1130,7 @@ func TestReviewRootsReviewerToolsInTargetRepo(t *testing.T) {
 	})
 }
 
-// TestReviewLowersAnUndeclaredSymbolClaim pins om-uen at the seam: a
+// TestReviewLowersAnUndeclaredSymbolClaim pins the lowering at the seam: a
 // reviewer reading only the diff reports a symbol the change uses as never
 // declared, though a file the diff does not touch declares it. om must check
 // that claim against the review tree, report the finding as info, and score
@@ -1143,8 +1140,8 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 	// stagedRepo builds the stacked-bead shape: a declaration that landed on
 	// main before the feature branch, so the diff never mentions it and the
 	// checkout om reviews in has it. The declaration sits in the finding's own
-	// directory, which is the only place the unqualified name could resolve
-	// (om-zz7k). stubMode picks the reviewer's verdict; extra replaces the
+	// directory, which is the only place the unqualified name could resolve.
+	// stubMode picks the reviewer's verdict; extra replaces the
 	// stub argv when a test drives an answer file.
 	answerFile := func(t *testing.T, doc string) string {
 		t.Helper()
@@ -1231,7 +1228,7 @@ func TestReviewLowersAnUndeclaredSymbolClaim(t *testing.T) {
 	})
 
 	t.Run("a declaration in another package does not lower the claim", func(t *testing.T) {
-		// The om-zz7k repro: the claim is about the root package, and the
+		// The repro: the claim is about the root package, and the
 		// only declaration of the name is in a/. An unqualified name can only
 		// be satisfied inside its own package, so a/a.go says nothing about
 		// client_test.go: the major stands and the reviewer's 0.55 with it.
@@ -1428,7 +1425,7 @@ func TestBackendFlagOverridesOperatorConfig(t *testing.T) {
 }
 
 // TestBackendFlagStillConfined: hardenBackend runs after flag overrides, so
-// the om-4ne guarantee — a claude CLI or wrapper always carries the
+// the guarantee — a claude CLI or wrapper always carries the
 // read-only confinement — must hold for an argv supplied by --backend, not
 // only for one read from a file.
 func TestBackendFlagStillConfined(t *testing.T) {
@@ -1580,7 +1577,7 @@ func TestHistoryManFailureNeverFailsTheReview(t *testing.T) {
 	}
 }
 
-// TestBeadFlag covers --bead (om-uq6) at the CLI seam. The flag is metadata:
+// TestBeadFlag covers --bead at the CLI seam. The flag is metadata:
 // it names the work item under review, om states it in the prompt and echoes
 // it in the verdict JSON so a gate can tie the two together. It must never
 // move the score, the verdict or the exit code, and the value in the verdict
@@ -1673,7 +1670,7 @@ func TestBeadFlag(t *testing.T) {
 	})
 }
 
-// TestCriteriaFileFlag covers --criteria-file (om-x9z) at the CLI seam: the
+// TestCriteriaFileFlag covers --criteria-file at the CLI seam: the
 // author's acceptance text reaches the reviewer's prompt as untrusted data
 // inside the fence, and nothing about the flag can move the score, the
 // verdict or the exit code. The stub's echo mode returns the prompt it was
@@ -1808,7 +1805,7 @@ func writeCriteriaFile(t *testing.T, dir, content string) string {
 	return "criteria.md"
 }
 
-// TestContextFileFlag covers --context-file (om-pp3) at the CLI seam: the
+// TestContextFileFlag covers --context-file at the CLI seam: the
 // recorded decisions and accepted risks reach the prompt as fenced untrusted
 // text carrying the demotion rule, and nothing about the flag moves the
 // score, the verdict or the exit code.
@@ -2073,7 +2070,7 @@ func TestBeadFlagAtLengthLimit(t *testing.T) {
 
 // A ref-range review hands the reviewer the range's commit messages, bodies
 // included, so a rubric item that asks for an explanation can be satisfied
-// from the commit (om-t2t); a diff on stdin has no commits and no section.
+// from the commit; a diff on stdin has no commits and no section.
 func TestCommitMessagesReachThePrompt(t *testing.T) {
 	dir := initRepo(t, "echo", nil)
 	git(t, dir, "checkout", "feature")
