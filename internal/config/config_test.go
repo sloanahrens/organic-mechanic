@@ -45,7 +45,7 @@ func TestDefaultRubricContainsFailOpenBranch(t *testing.T) {
 }
 
 // TestDefaultRubricContainsAlarmingBranch pins the alarming-branch criterion
-// (gt-07mfu) into DefaultRubric: a check, guard, probe or alarm is not accepted
+// into DefaultRubric: a check, guard, probe or alarm is not accepted
 // unless a test drives its failing branch, so the defect class fires on every
 // merge instead of having to be remembered by each reviewer. The guidance is
 // pinned byte for byte because it defines what the criterion covers.
@@ -83,7 +83,7 @@ func TestDefaultRubricContainsAlarmingBranch(t *testing.T) {
 	}
 }
 
-// TestDefaultBackendNeverBypassesPermissions pins the om-y5j fix: the
+// TestDefaultBackendNeverBypassesPermissions pins the fix: the
 // default backend argv must never contain bypassPermissions (which grants
 // an untrusted diff's injected instructions unrestricted tool access), and
 // must instead confine the reviewer to a read-only tool allowlist, with
@@ -187,7 +187,7 @@ func TestValidateNoWarningWhenRubricIncludesFailOpenBranch(t *testing.T) {
 }
 
 // TestValidateWarnsWhenRubricOmitsAlarmingBranch mirrors the fail-open-branch
-// warning (om-5x3): a repo's own rubric replaces DefaultRubric wholesale, so a
+// warning: a repo's own rubric replaces DefaultRubric wholesale, so a
 // rubric that never names alarming-branch silently drops the highest-weighted
 // criterion. The two omissions are independent, so a rubric naming neither
 // criterion warns about both.
@@ -233,7 +233,7 @@ func TestValidateNoWarningWhenRubricIncludesAlarmingBranch(t *testing.T) {
 	}
 }
 
-// TestLoadHardensClaudeBackendOverrides pins om-4ne: `backend` replaces the
+// TestLoadHardensClaudeBackendOverrides pins the fix: `backend` replaces the
 // default argv wholesale, so an override that exists to pick a different
 // model or add a flag — every rig routing the reviewer through a wrapper,
 // e.g. gastown's ["/path/claude-deepseek-pro", "-p"] — also discarded the
@@ -340,7 +340,7 @@ func TestHardenBackendLeavesNonClaudeBackendsAlone(t *testing.T) {
 	}
 }
 
-// TestHardenBackendClaudeLikeBackends guards the om-i0p fix: backends with
+// TestHardenBackendClaudeLikeBackends guards the fix: backends with
 // "claude" as part of their name (without a delimiter) must still be
 // recognized as claude backends and hardened, not left unconfined.
 func TestHardenBackendClaudeLikeBackends(t *testing.T) {
@@ -840,7 +840,7 @@ func TestLoadPrecedence(t *testing.T) {
 // TestContextFileConfinement verifies that context_file cannot read files
 // outside the repo root, whether via a traversal chain or an absolute path.
 // This guards against exfiltrating arbitrary process-readable files into
-// the review prompt (om-7ae).
+// the review prompt.
 func TestContextFileConfinement(t *testing.T) {
 	userDir := t.TempDir()
 	repoRoot := t.TempDir()
@@ -920,7 +920,7 @@ func assertConfig(t *testing.T, got, want *Config) {
 // errors.As(err, *FileError). A malformed/unknown-field file must satisfy
 // it; a flag-triggered validation failure (which never touches a file)
 // must not — that distinction is what lets a gate fail closed only on the
-// deterministic case (om-cix).
+// deterministic case.
 func TestFileErrorClassification(t *testing.T) {
 	t.Run("unknown field in repo file is a FileError", func(t *testing.T) {
 		repoRoot := t.TempDir()
@@ -952,7 +952,7 @@ func TestFileErrorClassification(t *testing.T) {
 			t.Fatalf("Load() error = %v, want it to mention \"timeout 0\"", err)
 		}
 	})
-	// om-j23: an out-of-range threshold, invalid depth, empty backend, or
+	// An out-of-range threshold, invalid depth, empty backend, or
 	// bad rubric entry set only in the repo file is exactly as deterministic
 	// as an unknown field — it fails identically on every run against this
 	// commit — so it must reach a gate as a FileError too, not just as an
@@ -1033,7 +1033,7 @@ func TestFileErrorClassification(t *testing.T) {
 	// and Load applies it, so an empty value supplied by a caller is
 	// caller-sourced, not file-sourced. Labeling it a FileError would hand
 	// a gate a CLOSED verdict on a value no config file edit can fix —
-	// exactly the mislabeling om-j23 set out to remove.
+	// exactly the mislabeling this test guards against.
 	t.Run("empty backend from an override is not a FileError", func(t *testing.T) {
 		repoRoot := t.TempDir()
 		_, err := Load(repoRoot, Overrides{Backend: []string{""}})

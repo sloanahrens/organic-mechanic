@@ -9,7 +9,7 @@ import (
 )
 
 // TestSymbols pins the reading of a finding's claim. The titles are the ones
-// the reviews of om-uen actually wrote, plus the prose that must not be read
+// the reviews actually wrote, plus the prose that must not be read
 // as a symbol list.
 func TestSymbols(t *testing.T) {
 	const diff = "--- a/client_test.go\n+++ b/client_test.go\n+\tfailingWriter := newFailingWriter()\n" +
@@ -226,7 +226,7 @@ func use() {
 
 // TestResolveRecordsTheCheck pins the line Resolve appends for each symbol of a
 // major it does not lower: where the check found the symbol's declaration, or
-// that the tree has none (om-12vl). A lowered finding keeps the existing note
+// that the tree has none. A lowered finding keeps the existing note
 // alone, and a finding that names no symbol keeps its detail.
 func TestResolveRecordsTheCheck(t *testing.T) {
 	const (
@@ -317,7 +317,7 @@ func (c countingTree) Occurrences(symbol string) ([]Occurrence, error) {
 }
 
 // TestResolveLooksUpEachSymbolOnce pins that a not-lowered finding searches the
-// tree once per symbol: the lowering check and the note share that search (om-12vl).
+// tree once per symbol: the lowering check and the note share that search.
 func TestResolveLooksUpEachSymbolOnce(t *testing.T) {
 	const diff = "+\thelperVar := helperCall()\n"
 	res := &verdict.Result{Findings: []verdict.Finding{{
@@ -408,7 +408,7 @@ func TestResolve(t *testing.T) {
 			wantDetail: "helperVar at decl.go:41 — declared outside this change",
 		},
 		{
-			// The om-zz7k repro: the claim is about b/, and an unqualified
+			// The claim is about b/, and an unqualified
 			// name in b/ can only be satisfied inside b/, so a declaration in
 			// a/ says nothing about it. Lowering on it withdraws a real
 			// defect.
@@ -514,7 +514,7 @@ func TestResolve(t *testing.T) {
 			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
-			// The om-z5x5 repro: the linux gate never compiles c_windows.go, so
+			// The linux gate never compiles c_windows.go, so
 			// its declaration is no evidence about b_linux.go, and the major
 			// stays.
 			name: "a declaration only a windows build compiles keeps the major for a linux finding",
@@ -672,7 +672,7 @@ func TestResolve(t *testing.T) {
 			wantSev: []verdict.Severity{verdict.SeverityMajor},
 		},
 		{
-			// Operator decision 2026-11-27: a critical on a Go file is
+			// Operator decision: a critical on a Go file is
 			// rechecked like a major, because a critical blocks a landing.
 			name:       "a critical on a Go file is lowered like a major",
 			findings:   []verdict.Finding{critical("a.go", "helperVar is used but never declared", "the build breaks")},
