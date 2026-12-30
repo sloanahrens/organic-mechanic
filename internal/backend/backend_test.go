@@ -88,7 +88,7 @@ func TestRunGood(t *testing.T) {
 	}
 }
 
-// TestRunFenced covers om-5rh: a backend that wraps the verdict document in
+// TestRunFenced: a backend that wraps the verdict document in
 // a markdown code fence is answering the question, just with a wrapper;
 // Run must unwrap exactly that shape and nothing looser (the loose shapes
 // are in TestRunMalformed's table).
@@ -201,7 +201,7 @@ func TestExtractSingleJSONObject(t *testing.T) {
 	}
 }
 
-// TestRunExtractsVerdictFromProse covers om-was end to end: a backend that
+// TestRunExtractsVerdictFromProse covers prose end to end: a backend that
 // answers the "JSON only" prompt with the document wrapped in prose is
 // read, not failed — but read loudly, with the offsets on stderr and the
 // backend's own bytes left on disk. trailing-junk, fenced-preamble,
@@ -280,7 +280,7 @@ func TestRunExtractsVerdictFromProse(t *testing.T) {
 // exactly one object and that object is what does not validate, the error
 // has to name the object's own problem. The parse error from the outer
 // output — "invalid character 'S' looking for beginning of value" — is the
-// message om-was cost the operator hours of retries, and it points at the
+// message that cost the operator hours of retries, and it points at the
 // wrapper instead of at the verdict.
 func TestRunReportsWhyTheExtractedObjectFailed(t *testing.T) {
 	dir := t.TempDir()
@@ -302,7 +302,7 @@ func TestRunReportsWhyTheExtractedObjectFailed(t *testing.T) {
 	}
 	// An object that failed is still the bytes the operator has to read, so
 	// this path now leaves them behind like the extraction path does
-	// (om-5qh) and names them — path and length — in both the error and the
+	// and names them — path and length — in both the error and the
 	// stderr line beside it.
 	const out = "Sure! Here is my review:\n" +
 		`{"score":99,"verdict":"approve","summary":"out of range","findings":[]}` + "\n"
@@ -638,7 +638,7 @@ func TestWithoutStrayWord(t *testing.T) {
 	}
 }
 
-// TestRunRepairsTrailingCommas covers om-a5c from the backend's side: the
+// TestRunRepairsTrailingCommas covers the repair from the backend's side: the
 // verdict the reviewer actually wrote comes back even though its JSON carried
 // trailing commas, the repair says on stderr how many commas it removed, and
 // the file saved is the bytes that failed — the operator reads the cause
@@ -778,12 +778,12 @@ func TestRunRepairedVerdictSurvivesFailedSave(t *testing.T) {
 	}
 }
 
-// TestRunRepairsPunctuationShapes covers om-90a's repair half from the
+// TestRunRepairsPunctuationShapes covers the repair half from the
 // backend's side: the two shapes the daemon log names as unrepaired — a
 // closing bracket where an object's closing brace belongs ("invalid character
-// ']' after object key:value pair", gt-qaa5m) and a key written where the
+// ']' after object key:value pair") and a key written where the
 // comma between two members belongs ("invalid character '\"' after object
-// key:value pair", gt-tpg0p.39) — parse after the repair, and the verdict is
+// key:value pair") — parse after the repair, and the verdict is
 // the one the corrected text carries. Announced on stderr, and the saved file
 // is the bytes that failed, not the repaired text om accepted.
 func TestRunRepairsPunctuationShapes(t *testing.T) {
@@ -851,8 +851,8 @@ func TestRunRepairsPunctuationShapes(t *testing.T) {
 	}
 }
 
-// TestRepairInnerQuotes covers om-lltp's shape: a quote written into prose
-// inside a string value, unescaped. A quote followed by a letter or a digit is
+// TestRepairInnerQuotes covers the inner-quote shape: a quote written into
+// a string value, unescaped. A quote followed by a letter or a digit is
 // escaped; a quote followed by a structural byte closes the string and is left
 // alone. The rows that stay as they are matter as much as the ones that change.
 func TestRepairInnerQuotes(t *testing.T) {
@@ -903,7 +903,7 @@ func TestRepairInnerQuotes(t *testing.T) {
 	}
 }
 
-// TestRepairInnerQuotesProseShapes is om-ejzr: the three verdicts that were lost.
+// TestRepairInnerQuotesProseShapes covers three lost prose shapes.
 func TestRepairInnerQuotesProseShapes(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -971,7 +971,7 @@ func TestRepairVerdictRefusesUnplaceableQuotes(t *testing.T) {
 	}
 }
 
-// TestRepairInvalidEscapes covers om-bfrl's shape: a backslash in a string
+// TestRepairInvalidEscapes covers the invalid-escape shape: a backslash in
 // value that begins no JSON escape. Each is doubled and counted; valid escapes,
 // a backslash outside a string, and an escaped backslash before a letter stay.
 func TestRepairInvalidEscapes(t *testing.T) {
@@ -1012,7 +1012,7 @@ func TestRepairVerdictRefusesUnparseableEscapes(t *testing.T) {
 	}
 }
 
-// TestRunRepairsInvalidEscapesWithoutARespawn is om-bfrl's acceptance: a summary
+// TestRunRepairsInvalidEscapesWithoutARespawn covers the acceptance case: a
 // quoting a backslash before a backtick yields the first answer's verdict with
 // no re-ask, the repair announced on stderr, and the bytes that failed saved.
 func TestRunRepairsInvalidEscapesWithoutARespawn(t *testing.T) {
@@ -1049,7 +1049,7 @@ func TestRunRepairsInvalidEscapesWithoutARespawn(t *testing.T) {
 	}
 }
 
-// TestRunRepairsInnerQuotesInASavedAnswer is om-lltp's acceptance on the answer
+// TestRunRepairsInnerQuotesInASavedAnswer covers acceptance on the answer
 // the landing worker rejected: testdata/saved-answer/raw.txt is the answer's
 // bytes as the overseer copied them into the bead from the daemon container's
 // saved output, and wellformed.txt
@@ -1153,7 +1153,7 @@ func TestRunRefusesAnAmbiguousInnerQuote(t *testing.T) {
 	}
 }
 
-// TestRunReasksOnceForAnUnreadableVerdict covers om-90a's second half: an
+// TestRunReasksOnceForAnUnreadableVerdict covers the re-ask's second half: an
 // answer that is the verdict document but not readable JSON earns one short
 // second request for the verdict alone, and a corrected answer that carries
 // the first answer's words is the run's verdict. The point is the cost — one
@@ -1162,7 +1162,7 @@ func TestRunRefusesAnAmbiguousInnerQuote(t *testing.T) {
 //
 // The first answer's text is complete and mispunctuated in one byte, which is
 // the shape the re-ask exists for: an answer that stopped early is never
-// asked again (om-y85, see TestRunDoesNotReaskATruncatedAnswer).
+// asked again (see TestRunDoesNotReaskATruncatedAnswer).
 //
 // The stub records each request in its working directory, which is what makes
 // "exactly one re-ask" and "the second request carried the text om could not
@@ -1211,7 +1211,7 @@ func TestRunReasksOnceForAnUnreadableVerdict(t *testing.T) {
 	}
 }
 
-// TestRunReasksForAStrayWord covers om-lltp: an answer whose only fault is a
+// TestRunReasksForAStrayWord: an answer whose only fault is a
 // bare word where a separator belongs ("invalid character 'c' after object
 // key:value pair") earns the one re-ask, and the corrected answer is the run's
 // verdict when it carries every other word and finding of the first. No repair
@@ -1328,7 +1328,7 @@ func TestRunReasksForAStrayWordFromAnAnswerFile(t *testing.T) {
 }
 
 // TestRunRefusesAStrayWordReaskThatChangesTheVerdict is the other half of
-// om-lltp: the word the re-ask may leave out is the only thing it may leave
+// this rule: the word the re-ask may leave out is the only thing it may leave
 // out. A corrected answer whose score moved is a verdict written from nothing,
 // so Run returns the first answer's error and no verdict.
 func TestRunRefusesAStrayWordReaskThatChangesTheVerdict(t *testing.T) {
@@ -1354,7 +1354,7 @@ func TestRunRefusesAStrayWordReaskThatChangesTheVerdict(t *testing.T) {
 	}
 }
 
-// TestRunDoesNotReaskATruncatedAnswer is om-y85's first acceptance, at every
+// TestRunDoesNotReaskATruncatedAnswer covers the truncated answer, at every
 // place a cut can fall: inside the whole answer, inside the object extracted
 // from prose, inside a findings array that closed with the object's brace
 // instead of its bracket, and inside a string literal. The stub would answer
@@ -1366,7 +1366,7 @@ func TestRunRefusesAStrayWordReaskThatChangesTheVerdict(t *testing.T) {
 //
 // The findings-array row is the one the whole-answer offset check missed: its
 // braces balance, so extraction finds an object, and the cut is visible only
-// at the object's own last byte (om-y85 review).
+// at the object's own last byte.
 func TestRunDoesNotReaskATruncatedAnswer(t *testing.T) {
 	cases := []struct {
 		mode string
@@ -1431,7 +1431,7 @@ func TestRunDoesNotReaskATruncatedAnswer(t *testing.T) {
 	}
 }
 
-// TestRunDoesNotReaskAnAnswerWithNoDocument covers om-y85's second hole: an
+// TestRunDoesNotReaskAnAnswerWithNoDocument covers the second hole: an
 // answer that holds no single document — prose only, or two documents — is
 // not re-asked. The request carries no diff, so an answer to it could only be
 // invented, and the same-words guard refuses any answer that came back;
@@ -1482,7 +1482,7 @@ func TestRunDoesNotReaskAnAnswerWithNoDocument(t *testing.T) {
 	}
 }
 
-// TestRunReaskKeepsOnlyTheFirstAnswersWords is om-y85's second acceptance and
+// TestRunReaskKeepsOnlyTheFirstAnswersWords is the second acceptance and
 // its second guard. A first answer whose text is complete and mispunctuated in
 // a way the repair cannot place is re-asked; the corrected answer is taken
 // only when it carries the same words with the punctuation fixed. An answer
@@ -1559,7 +1559,7 @@ func TestRunReaskKeepsOnlyTheFirstAnswersWords(t *testing.T) {
 // re-ask. The re-ask prompt asks for the bare document, so the corrected
 // answer is the document alone — and om compares it against the document it
 // extracted from the prose, not against the prose as well, which would refuse
-// every such answer and spend the spawn for nothing (om-y85 review).
+// every such answer and spend the spawn for nothing.
 //
 // The refusal modes are the same shape as the words guard's: the corrected
 // answer carries one thing the reviewer never wrote — a finding, a severity,
@@ -1636,8 +1636,8 @@ func TestRunReasksAProseWrappedAnswer(t *testing.T) {
 // TestRunRefusesARegroupedCorrectedAnswer pins the structural half of the
 // guard. The corrected answer carries the first answer's words exactly — the
 // closing brace of the first finding moved after the second one's members, so
-// two findings become one — and is a different review for all that (om-y85
-// review). The corrected answer must carry the same number of findings with
+// two findings become one — and is a different review for all that. The
+// corrected answer must carry the same number of findings with
 // the same severities, or the run keeps no verdict.
 func TestRunRefusesARegroupedCorrectedAnswer(t *testing.T) {
 	dir := t.TempDir() // the backend's cwd, where the stub records its runs
@@ -1678,7 +1678,7 @@ func TestRunRefusesARegroupedCorrectedAnswer(t *testing.T) {
 // bracket early in the answer leaves its tail open however complete the
 // document is. Only a cut — json saying the input ended, or a syntax error on
 // the last byte of text that still has a brace or bracket open, or a string
-// that never closed — is truncation (om-y85 review).
+// that never closed — is truncation.
 //
 // Each row is read the way Run reads it: encoding/json is handed the text and
 // whatever error it reports is the one the guard classifies.
@@ -1714,7 +1714,7 @@ func TestEndedBeforeClosing(t *testing.T) {
 // TestSameWords pins the guard that decides a corrected answer is the first
 // answer's document. Only punctuation and whitespace may differ: any word of
 // its own — an added finding, a changed score, a severity swapped — is a
-// different verdict, and the re-ask is refused (om-y85). The comparison is
+// different verdict, and the re-ask is refused. The comparison is
 // the text with punctuation removed, in order, so a reordered answer is
 // refused too: the guard errs toward reporting the reviewer's own error.
 func TestSameWords(t *testing.T) {
@@ -1753,7 +1753,7 @@ func TestSameWords(t *testing.T) {
 // TestStripWords pins what "the words" are: whitespace, quotes, braces,
 // brackets, commas and colons go, and everything else — digits, other
 // punctuation, and every letter — stays. A score that changes or a severity
-// that is swapped therefore reads as a different answer (om-y85).
+// that is swapped therefore reads as a different answer.
 func TestStripWords(t *testing.T) {
 	cases := []struct{ name, in, want string }{
 		{"bare document", `{"a": [1,2]}`, "a12"},
@@ -1820,7 +1820,7 @@ func TestRunReaskThatAlsoFailsReturnsTheFirstError(t *testing.T) {
 // TestRunReaskSpawnFailureReturnsTheFirstError covers the re-ask's third
 // outcome, and the one nothing else can reach: the second spawn never
 // happens. The stub answers with one complete-looking object the repair
-// cannot fix — the shape that earns a re-ask (om-y85) — and then deletes
+// cannot fix — the shape that earns a re-ask — and then deletes
 // itself, so om's re-ask fails at exec. That is not a second answer that was
 // read and rejected — nothing was asked — and it earns no retry either: the
 // run ends with the first answer's error after exactly one attempt at the
@@ -1951,7 +1951,7 @@ func TestRunRepairLeavesOtherSyntaxErrors(t *testing.T) {
 	}
 }
 
-// TestRunBareVerdictIsNotWarned pins the other half of om-was: a backend
+// TestRunBareVerdictIsNotWarned pins the other half: a backend
 // that answers with bare JSON keeps its silent, unremarkable path. The
 // warning and the saved file exist to make a loosening visible, so neither
 // may appear when nothing was loosened.
@@ -1973,18 +1973,18 @@ func TestRunBareVerdictIsNotWarned(t *testing.T) {
 	}
 }
 
-// TestRunUnparseableOutputIsPersisted covers om-5qh: a run whose verdict
+// TestRunUnparseableOutputIsPersisted covers a run whose verdict
 // does not parse, after unfencing and extraction have had their say, leaves
 // the backend's output on disk and names it — path and byte length — in the
 // error and on stderr. The file exists to make an unreadable answer
 // inspectable; discarding it on exactly the run where the operator needs
-// the bytes was the gap the 2026-10-03 gastown failures fell into.
+// the bytes was the gap.
 //
 // All three output shapes are here because "parse failure" has two paths in
 // Run: no single object at all (malformed, two-objects) and exactly one
 // object that fails to parse (unquoted-value). Both must write. The
-// trailing-comma shape the 2026-10-03 failures actually had no longer
-// reaches this path at all: om repairs it and the run succeeds (om-a5c).
+// trailing-comma shape the failures actually had no longer
+// reaches this path at all: om repairs it and the run succeeds.
 func TestRunUnparseableOutputIsPersisted(t *testing.T) {
 	// want is the backend's output exactly as Run received it.
 	cases := []struct {
@@ -2098,7 +2098,7 @@ func TestRunPersistedRawStdoutDoesNotFollowSymlinks(t *testing.T) {
 	}
 }
 
-// TestReadVerdictFillsAnUnclassifiedPriorFinding covers om-1iqn at the call
+// TestReadVerdictFillsAnUnclassifiedPriorFinding covers the fill at the call
 // site: a classification that leaves a given id out yields a verdict with
 // that id unresolved, and readVerdict names it on stderr.
 func TestReadVerdictFillsAnUnclassifiedPriorFinding(t *testing.T) {
@@ -2120,7 +2120,7 @@ func TestReadVerdictFillsAnUnclassifiedPriorFinding(t *testing.T) {
 	}
 }
 
-// TestPriorFindingReviewerMembersWarned covers om-sn1y: warnAcceptedVerdict
+// TestPriorFindingReviewerMembersWarned: warnAcceptedVerdict
 // names the prior-finding members the reviewer wrote, in one stderr line, and
 // stays silent when it wrote none. Not parallel: captureStderr swaps the
 // process-wide os.Stderr.
@@ -2177,12 +2177,12 @@ func parseExtractionWarning(t *testing.T, stderr string) (first, last int, ok bo
 	return first, last, true
 }
 
-// TestRunFillsOmittedPriorFindings covers om-sv4 at the call site: a rework
+// TestRunFillsOmittedPriorFindings covers the fill at the call site: a rework
 // round whose response carries no prior_findings yields a verdict, the
 // classification is filled with every given id unresolved, and Run announces
 // the fill on stderr so the tolerance is never silent. Without the
 // announcement the reviewer's omission would be invisible; without the fill
-// the run would fail on a green tree exactly as gt-b9j3o.6 did.
+// the run would fail on a green tree.
 func TestRunFillsOmittedPriorFindings(t *testing.T) {
 	priorIDs := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
 	var res *verdict.Result
@@ -2241,11 +2241,11 @@ func TestRunPriorFindingsClassification(t *testing.T) {
 	}
 }
 
-// TestRunPriorReask covers om-alfx at the call site: with the stub backend, a
-// first answer omitting prior_findings is re-asked once for the classification
-// alone, keeping its score and findings; a failed request or refused answer
-// leaves today's result; a classified answer and a round with no prior ids
-// spend one spawn. Not parallel: captureStderr swaps os.Stderr.
+// TestRunPriorReask covers the prior re-ask at the call site: with the stub
+// backend, a first answer omitting prior_findings is re-asked once for the
+// classification alone, keeping its score and findings; a failed request or
+// refused answer leaves today's result; a classified answer and a round with
+// no prior ids spend one spawn. Not parallel: captureStderr swaps os.Stderr.
 func TestRunPriorReask(t *testing.T) {
 	priorIDs := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb"}
 	const omitted = `{"score":0.92,"verdict":"approve","summary":"first answer","findings":[{"severity":"info","path":"a.go","line":1,"title":"kept","detail":"d"}]}`
@@ -2313,7 +2313,7 @@ func TestRunPriorReask(t *testing.T) {
 	}
 }
 
-// TestRunUnknownPriorRef covers om-j82 at the call site: a response that
+// TestRunUnknownPriorRef covers an unknown ref: a response that
 // classifies an id outside the --prior-findings it was given yields a
 // verdict instead of an execution error, the id is recorded on the result,
 // and Run announces it on stderr. Without the announcement the dropped
@@ -2341,11 +2341,11 @@ func TestRunUnknownPriorRef(t *testing.T) {
 // TestRunBadOutput covers the malformed-output contract: whatever the
 // backend writes, if it is not a single valid verdict document the run is
 // an execution error and no verdict is returned. These are the shapes that
-// survive om-was's prose tolerance — no document at all, more than one,
+// survive the prose tolerance — no document at all, more than one,
 // or a document om cannot finish reading — so a looser extraction would
 // have to be inventing a verdict to change any of them.
 //
-// reask says whether the one re-ask (om-90a) is spent on that shape. It is
+// reask says whether the one re-ask is spent on that shape. It is
 // spent only on an answer that holds exactly one complete document written
 // with the punctuation wrong — unquoted-value here; a document that parsed
 // and broke the schema is a content failure, and a second request telling the
@@ -2353,7 +2353,7 @@ func TestRunUnknownPriorRef(t *testing.T) {
 // always did. An answer with no single document for om to correct (prose
 // only, more than one, a stray brace) and an answer that stopped before its
 // document closed are not re-asked either: the text is all there is, and
-// nothing in it is a document the re-ask could hand back (om-y85).
+// nothing in it is a document the re-ask could hand back.
 func TestRunBadOutput(t *testing.T) {
 	cases := []struct {
 		mode  string
@@ -2412,7 +2412,7 @@ func TestRunExecErrors(t *testing.T) {
 	}
 }
 
-// TestRunRefusesUnconfinedClaudeBackend pins the om-4ne runtime assertion:
+// TestRunRefusesUnconfinedClaudeBackend pins the runtime assertion:
 // a claude CLI or wrapper with no --tools allowlist reviews the untrusted
 // checkout with its CLI's default tool set, which is how a hand-run review
 // came to make Bash calls and write to /tmp. config.Load hardens that away,
@@ -2435,13 +2435,13 @@ func TestRunRefusesUnconfinedClaudeBackend(t *testing.T) {
 	}
 }
 
-// TestRunRootsBackendInDir pins om-bw2 at the spawn: the reviewer runs in
-// the directory the caller named, not in om's own cwd. The stub reads a
-// relative path out of its own working directory — the reviewer CLI's Read
-// tool in miniature — and two directories hold the same filename with
-// different contents, so a run rooted anywhere but dir reads the wrong one.
-// The reported cwd is asserted too, since that is what a reviewer tool would
-// resolve every path in the diff against.
+// TestRunRootsBackendInDir pins the working directory at the spawn: the
+// reviewer runs in the directory the caller named, not in om's own cwd.
+// The stub reads a relative path out of its own working directory — the
+// reviewer CLI's Read tool in miniature — and two directories hold the same
+// filename with different contents, so a run rooted anywhere but dir reads
+// the wrong one. The reported cwd is asserted too, since that is what a
+// reviewer tool would resolve every path in the diff against.
 func TestRunRootsBackendInDir(t *testing.T) {
 	dir := t.TempDir()
 	other := t.TempDir()
@@ -2470,7 +2470,7 @@ func TestRunRootsBackendInDir(t *testing.T) {
 }
 
 // TestRunRefusesEmptyDir: an empty working directory means "inherit om's
-// cwd" to exec, which is the defect om-bw2 was filed for rather than a
+// cwd" to exec, which is a defect rather than a
 // default to fall back to. A caller that omits the argument is refused, the
 // same fail-closed posture as the unconfined-claude refusal below.
 func TestRunRefusesEmptyDir(t *testing.T) {
@@ -2548,7 +2548,7 @@ func TestRunTimeout(t *testing.T) {
 // TestRunTimeoutNoAPITraffic: a backend that hangs with zero output on
 // either stream is reported distinctly from an ordinary timeout, so a
 // human reading gate logs can tell "infra never even started" apart from
-// "the model is taking a while" (om-xij).
+// "the model is taking a while".
 func TestRunTimeoutNoAPITraffic(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -2567,7 +2567,7 @@ func TestRunTimeoutNoAPITraffic(t *testing.T) {
 
 // TestRunGuardsAgainstCmuxShim: the backend spawn must always disable cmux
 // hooks and strip the shim directory from PATH, regardless of what the
-// parent process's environment contains — see guardedEnv (om-xij).
+// parent process's environment contains — see guardedEnv.
 func TestRunGuardsAgainstCmuxShim(t *testing.T) {
 	oldPath := os.Getenv("PATH")
 	oldGuard, hadGuard := os.LookupEnv("CMUX_CLAUDE_HOOKS_DISABLED")
@@ -2610,7 +2610,7 @@ func TestRunCanceledContext(t *testing.T) {
 // This is enforced as a RULE, not a list. Every ANTHROPIC_* variable selects
 // where the reviewer connects or which model answers, so the whole prefix is
 // withheld — including names nobody has enumerated yet. Enumerating cost two
-// outages on 2026-09-22: the first withheld CLAUDE_CONFIG_DIR and left the
+// outages: the first withheld CLAUDE_CONFIG_DIR and left the
 // ANTHROPIC_* credentials, the second withheld those and left
 // ANTHROPIC_DEFAULT_OPUS_MODEL, so a deepseek-flash agent's model alias
 // rewrote "opus" to "deepseek-flash[1m]" and the reviewer asked Anthropic
@@ -2690,7 +2690,7 @@ func TestIsWithheldMatchesGuardedEnv(t *testing.T) {
 	}
 }
 
-// TestRunReadsNonIntegerLines covers om-3mn from the backend's side: the
+// TestRunReadsNonIntegerLines covers non-integer lines: the
 // verdict comes back even though a finding's "line" is a symbol rather than
 // an integer, om says on stderr what it read, the reviewer's text is kept in
 // the finding's detail rather than dropped, and the output it read is saved
