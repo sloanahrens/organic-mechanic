@@ -10,7 +10,7 @@ import (
 )
 
 // priorReask asks the backend once more with prompt.PriorFindingsOnly when an
-// accepted first answer carries no prior_findings member (om-alfx): only the
+// accepted first answer carries no prior_findings member: only the
 // prior-finding fields change, so om resolves no id itself and score and
 // findings stay the first answer's. It runs only after the first answer was
 // read, so a run spawns at most twice; failure or refusal keeps the first result.

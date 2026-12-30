@@ -8,50 +8,19 @@ import (
 	"path/filepath"
 )
 
-// extractSingleJSONObject returns the one top-level JSON object in b,
-// together with its byte offsets, when b is that object surrounded by
-// prose.
+// extractSingleJSONObject returns the one top-level JSON object in b, with its
+// byte offsets, when b is that object surrounded by prose. The prose is a
+// wrapper, not a different document, so it is unwrapped. Output with no
+// document, or with more than one, is not: choosing one would invent the answer.
 //
-// It exists because of om-was: deepseek-v4-pro answers a "JSON only"
-// prompt with the requested document wearing a conversational wrapper —
-// "Sure, here is my review:\n{...}", or the object followed by "Let me
-// know if that helps" — and om reported the whole thing as a malformed
-// verdict. The wrapper is prose around the document, not a different
-// document, so it can be unwrapped. What cannot be unwrapped is output
-// with no document in it, or with more than one: in both cases om has no
-// basis for choosing a verdict, and picking one would be inventing the
-// answer the backend failed to give.
+// Quotes are read only inside a {...} region; outside one, every byte is prose,
+// so an unbalanced quote in the prose cannot change the document's reading. A
+// region that never closes is a cut document, and a closing brace with nothing
+// open rejects the output.
 //
-// The scan reads braces only, and quotes only where they belong to a
-// region. Outside a {...} region every byte is prose, quotes included: a
-// sentence with an unbalanced double quote before or after the document
-// must not change how the document is read. Inside a region, string
-// literals — including their escapes, so braces inside a JSON string are
-// content rather than structure — are tracked, every brace must balance, and
-// a region that never closes is a cut document. A closing brace with nothing
-// open rejects the output outright.
-//
-// Each top-level region is a candidate. One region is the document. Several
-// regions are a document only when exactly one of them is valid JSON and no
-// other could be a verdict: prose quoting code such as `if err != nil {
-// return }` leaves a region that is not an object and names no verdict, and
-// the verdict is the one that parses. A region that does not parse can still
-// be the verdict, since a trailing comma or a stray quote is the slip the
-// backends make and repairVerdict undoes it, so a region that names the
-// verdict key or parses once repaired is a possible verdict. Two valid
-// objects are two documents, and om has no basis for preferring one; a valid
-// object beside a possible verdict is the same kind of choice, because the
-// real answer may be the one that does not parse. Both return ok=false, as
-// does an output with no region at all, leaving the caller to report the
-// output as malformed.
-//
-// Brackets carry no structure here. They are characters around the object
-// like any other, which is the point: prose reading "checked lines [1-5"
-// must not stop the verdict that follows it from being read, and a backend
-// that wraps its one document in [...] is answered the same way. What a
-// bracket cannot do is hide a second document — a region inside brackets is
-// a region like any other — so an output holding two verdicts stays
-// malformed even when one of them is array-wrapped.
+// Several regions are a document only when exactly one is valid JSON and none
+// could be a verdict (see mayBeVerdict). Brackets carry no structure, so a
+// bracket wrapper is read through, but a region inside brackets still counts.
 func extractSingleJSONObject(b []byte) ([]byte, [2]int, bool) {
 	var regions [][2]int
 	for i := 0; i < len(b); {
@@ -155,7 +124,7 @@ func objectEnd(b []byte, start int) (int, bool) {
 const rawStdoutFile = "raw-stdout.txt"
 
 // rawReaskFile holds the answer to the one re-ask Run makes when the first
-// answer yielded no verdict (om-90a). It is a name of its own rather than a
+// answer yielded no verdict. It is a name of its own rather than a
 // second write under rawStdoutFile: the error the run returns describes the
 // first answer and names its bytes and length, and a re-ask that also failed
 // would overwrite exactly the file that message points at. Two names keep
@@ -183,7 +152,7 @@ func rawStdoutPath(dir, file string) string {
 // that same buffer, so the invariant worth keeping is that slicing the
 // saved file at the printed offsets gives the operator the object om
 // accepted. Unfencing differs from stdout only when the backend fenced a
-// document that also had prose around it; the shapes om-was saw were prose
+// document that also had prose around it; the shapes seen were prose
 // around a bare object, where the file is the backend's stdout untouched.
 // The file is named raw-stdout.txt because that is the artifact the
 // operator looks for, not because every byte is guaranteed to be the
@@ -226,34 +195,14 @@ func saveRawStdout(dir, file string, raw []byte) error {
 }
 
 // saveUnparseableOutput leaves the backend's output behind on a run whose
-// verdict was rejected — it did not parse, or it was the re-ask's answer and
-// not the reviewer's (see sameWords) — and returns a phrase naming where it
-// went and how many bytes it is for the caller to carry in the error it was
-// already returning.
+// verdict was rejected, and returns a phrase naming where it went and how many
+// bytes it is, for the caller's error. It also holds a re-ask's answer that was
+// refused (see sameWords).
 //
-// A parse failure is where the output matters most, and it used to be the
-// one place it was thrown away: warnExtractedVerdict saves the bytes only
-// when om reads a verdict out of prose. On 2026-10-03 om failed twice in
-// the gastown landing worker with "verdict: parse: invalid character }
-// looking for beginning of object key string", both times with the whole
-// output a single JSON object that broke syntax partway. All the operator
-// had was that sentence, and the cause — a trailing comma is a guess read
-// off the error text — could not be confirmed against the bytes, which is
-// exactly what the file exists to settle. The cost is one write on a path
-// that has already failed.
-//
-// raw is the output as Run parsed it — after unfencing — so the file holds
-// the same buffer warnExtractedVerdict saves, not a second convention for
-// the same name on disk. file names the artifact: the answer, or the re-ask
-// for one when the answer yielded no verdict (om-90a).
-//
-// The phrase does not depend on whether the write succeeded. The caller's
-// error describes what om received and what it made of it, and that is the
-// same either way: a verdict that does not parse is an execution error
-// whether or not the copy could be left on disk, and folding an I/O
-// failure into it would report the wrong problem. The failed write is
-// instead one stderr line beside the error, the same shape
-// warnExtractedVerdict uses.
+// A parse failure is where the bytes matter most: warnExtractedVerdict saves them
+// only for a verdict read out of prose, so a single object broken partway would
+// otherwise leave nothing to check a cause against. The phrase does not depend on
+// the write succeeding; a failed write is one stderr line beside the error.
 func saveUnparseableOutput(dir, file string, raw []byte) string {
 	path := rawStdoutPath(dir, file)
 	if err := saveRawStdout(dir, file, raw); err != nil {
