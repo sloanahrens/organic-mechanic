@@ -10,10 +10,10 @@ import (
 	"github.com/sloanahrens/organic-mechanic/internal/symclaim"
 )
 
-// reviewTree is the checkout a reviewer was rooted in, as symclaim sees it
-// (om-uen): git grep for where a symbol is mentioned, the file itself for
-// what the mention means. It is the same directory the reviewer backend ran
-// in, so what om checks is what the reviewer's own Read and Grep could see.
+// reviewTree is the checkout a reviewer was rooted in, as symclaim sees it:
+// git grep for where a symbol is mentioned, the file itself for what the
+// mention means. It is the same directory the reviewer backend ran in, so
+// what om checks is what the reviewer's own Read and Grep could see.
 type reviewTree struct {
 	root string
 }

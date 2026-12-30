@@ -45,7 +45,7 @@ func Git(dir string, args ...string) (string, string, int, error) {
 // Occurrences returns every line of dir's working tree in which word appears
 // as a whole word, with the line's text. It is how om checks a reviewer's
 // claim that a symbol is undeclared against the tree the reviewer was rooted
-// in (om-uen): the working tree is what a reviewer's Read, Grep and Glob see,
+// in: the working tree is what a reviewer's Read, Grep and Glob see,
 // untracked files included, and the line's text is what tells a declaration
 // from a mention.
 //

@@ -369,8 +369,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The checkout under review, resolved once and used for both config
 	// lookup and the reviewer's own working directory. It is never om's
 	// cwd: a reviewer CLI rootless in the caller's tree reports the files it
-	// failed to find there as facts about the repo (om-bw2) — see
-	// backend.Run.
+	// failed to find there as facts about the repo — see backend.Run.
 	root := repoRoot(*dir)
 	cfg, err := config.Load(root, ov)
 	if err != nil {
@@ -468,12 +467,12 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return fail(stderr, err)
 	}
-	// A reworded prior finding keeps its id before anything below keys on it (om-zm5n).
+	// A reworded prior finding keeps its id before anything below keys on it.
 	if len(priorFindings) > 0 {
 		for _, line := range res.AdoptPriorIDs() {
 			fmt.Fprintf(stderr, "om: %s\n", line)
 		}
-		// An accepted prior finding holds only if its quote is in the work item (om-tx4t).
+		// An accepted prior finding holds only if its quote is in the work item.
 		for _, line := range res.CheckAccepted(work) {
 			fmt.Fprintf(stderr, "om: %s\n", line)
 		}
@@ -481,13 +480,13 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	// A reviewer that read only the diff can call a symbol undeclared that
 	// lives in a file the diff does not touch: the claim is true of the diff
-	// and false of the checkout, and a major blocks a landing at any score
-	// (om-uen). om checks the claim against the tree the reviewer was rooted
+	// and false of the checkout, and a major blocks a landing at any score.
+	// om checks the claim against the tree the reviewer was rooted
 	// in — the same tree its Read/Grep/Glob saw — and lowers to info only a
 	// finding whose every named symbol is DECLARED, in a file outside the
 	// changed set. A symbol the tree does not declare, or a tree om cannot
 	// read, leaves the finding at the severity the reviewer gave it. A
-	// critical finding on a Go file is rechecked the same way (om-wirf); a
+	// critical finding on a Go file is rechecked the same way; a
 	// critical on any other file is not.
 	lowered, lerr := symclaim.Resolve(res, diff.Files, diff.Text, reviewTree{root: root})
 	for _, o := range lowered {
@@ -513,7 +512,7 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// With prior findings this is a rework round, and a finding new to it
 	// that is not major or critical is reported as info rather than scored —
 	// the difference between a review that converges and one that reopens on
-	// each round's fresh minors (om-b1h). The score is left exactly as the
+	// each round's fresh minors. The score is left exactly as the
 	// reviewer gave it: what om can enforce here is the severity its verdict
 	// reports, and the round's scoring rule reaches the reviewer as prompt
 	// text. A file naming no prior findings is round 1, and this does
@@ -522,13 +521,13 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		res.ApplyReworkRound(priorFindings)
 	}
 
-	// Minor process findings are reported at info in every round (om-ao8d).
+	// Minor process findings are reported at info in every round.
 	res.ApplyClassRule()
 
 	// The decision reads the findings after symclaim and the rework and class
 	// rules: a rework round approves when no major or critical finding is
 	// open, whatever the score; --followup follows DeriveFollowup, and an
-	// omitted findings member is decided by the score (om-ujoq).
+	// omitted findings member is decided by the score.
 	switch {
 	case len(priorFindings) > 0:
 		res.Verdict = res.DeriveReworkRound(cfg.Threshold, priorFindings)
@@ -761,14 +760,14 @@ func fail(stderr io.Writer, err error) int {
 // source — the same deterministic, human-must-fix-it failure on every run —
 // not the one-off typo that keeps --timeout 0 on fail's generic wording.
 //
-// Both labels still exit 2 and both still fail closed (om-yed: there is no
+// Both labels still exit 2 and both still fail closed (there is no
 // fail-open mode), so this is not a new verdict, only a louder and more
 // durable label on an existing one. The distinction matters to a gate
 // consumer because a config error is deterministic — the same repo, at the
 // same commit, fails the same way on every run until a human fixes it — and
 // so is worth routing as its own comment on the MR bead rather than left to
-// read like a transient backend flake. Getting this wrong is how two merges
-// once landed with editorial review silently disabled (om-cix).
+// read like a transient backend flake. Getting this wrong is how a merge can
+// land with editorial review silently disabled.
 //
 // config.Load's own error already names the offending file and field
 // (e.g. `config: parse .om.json: json: unknown field "description"`);
