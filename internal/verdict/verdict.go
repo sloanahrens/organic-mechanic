@@ -119,13 +119,13 @@ type lineRead struct {
 // The member is read, never enforced: a reviewer with no single line to name
 // writes a symbol there, and failing the review over that costs a landing.
 // An integer is the line; a numeric string such as "1" is read as the integer
-// it names, the same slip of the pen as writing a symbol in the field, and is
-// unambiguous. Anything else — a symbol, a float, the JSON null — is no line
-// (0, which the schema's omitempty drops), and the reviewer's text is kept in
-// the finding's detail as a location note; an empty string is no line like an
-// absent member. Only "line" is read this way: a bad score, verdict or
-// severity still fails the verdict, and a negative integer is still rejected
-// by Validate.
+// it names, the same slip of the pen as writing a symbol in the field, and
+// is unambiguous. Anything else — a symbol, a float, the JSON null — is no
+// line (0, which the schema's omitempty drops), and the reviewer's text is
+// kept in the finding's detail as a location note; an empty string is no
+// line like an absent member. Only "line" is read this way: a bad score,
+// verdict or severity still fails the verdict, and a negative integer is
+// still rejected by Validate.
 func readLine(raw json.RawMessage) (int, *lineRead) {
 	if len(raw) == 0 {
 		return 0, nil
@@ -497,21 +497,19 @@ func readPriorFindings(raw json.RawMessage) (*PriorFindingsSummary, error) {
 	return &p, nil
 }
 
-// ApplyReworkRound applies om's rework-round rule: a finding the prior round
-// did not raise is new, and a new finding that is not major or critical is
-// reported at severity info — listed for the author, never scored. An empty
-// prior list is round 1, where every finding is new and the rule is a no-op.
+// ApplyReworkRound applies om's rework-round rule to r: a finding the prior
+// round did not raise is new, and a new finding that is not major or critical
+// is reported at severity info, listed for the author and never scored. With
+// an empty prior list (round 1) it is a no-op.
 //
 // A rework round is scored on what is still open: prior findings left
-// unresolved or regressed plus any new major or critical finding. Scoring a
-// fresh batch of minors each round holds a converging diff under the bar until
-// the attempt cap escalates it. A prior finding stays scored at any severity —
-// an unfixed minor is outstanding work, not a fresh observation.
+// unresolved or regressed, plus new major or critical ones. Scoring a fresh
+// batch of minors each round holds a converging diff under the bar until the
+// attempt cap escalates it. A prior finding stays scored at any severity.
 //
-// The score is not recomputed here: om only tells the reviewer what a rework
-// round weighs. om owns the severity, so a reviewer that scores by the rule
-// but still writes the new minor as "minor" cannot contradict its own score.
-// The prior_findings classification is untouched.
+// om does not recompute the score, which is the reviewer's. It rewrites the
+// severity because a reviewer that scores by the rule but still writes a new
+// minor as "minor" would emit a verdict whose findings contradict its score.
 func (r *Result) ApplyReworkRound(prior []PriorFinding) {
 	if len(prior) == 0 {
 		return
@@ -551,12 +549,12 @@ func (r *Result) AdoptPriorIDs() (ignored []string) {
 // the id om derives for a finding (findingID, the fingerprint a resubmit
 // names it by) or, failing that, the path and title that id is derived from.
 //
-// The fallback carries a finding across an id change: the id a verdict emits
-// is derived, not carried, so a prior finding with a reworded title, or the
-// second of two findings that shared a path and title (whose id took a "-2"
-// suffix), would match no id at all, and reading that as "new" would let a
-// rework round re-score a finding already charged to the author. Matching on
-// the id first keeps identity when the path or title moved under it.
+// The fallback is what carries a finding across an id change: the id a verdict
+// emits is derived, not carried, so a prior finding with a reworded title, or
+// the second of two findings that shared a path and title (whose id took a
+// "-2" suffix), would match no id at all, and reading that as "new" would let
+// a rework round re-score a finding already charged to the author. Matching
+// on the id first keeps identity when the path or title moved under it.
 //
 // Only a finding that matches nothing here is new; a prior finding that
 // matches no current finding is not this function's business — it is

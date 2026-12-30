@@ -181,17 +181,16 @@ type Overrides struct {
 // the verdict package's default threshold, the claude CLI backend run with
 // a read-only tool allowlist, standard depth.
 //
-// The reviewed checkout is untrusted end to end, not just the diff text (see
-// the trust-boundary note the prompt package places ahead of it): an injected
-// instruction or the checkout's .claude/settings.json can steer the reviewer
-// or grant tools. bypassPermissions avoids a headless run blocking on a
-// prompt no UI can answer but grants Bash, Write and Edit too. These flags
-// keep the no-hang property without that blast radius: --tools
-// Read,Grep,Glob as an allowlist, not a denylist that must enumerate every
-// writing tool; --restricted so project settings never load and
-// bypassPermissions is refused; --strict-mcp-config with no --mcp-config so
-// no MCP server loads; --permission-prompts none so uncovered calls are denied
-// rather than waiting. Load re-applies them after an override replaces argv.
+// The reviewed checkout is untrusted end to end: an instruction injected into
+// the diff can steer the reviewer, and the checkout's .claude/settings.json can
+// grant permissions or declare hooks. bypassPermissions would keep a headless
+// run from hanging on a prompt no UI can answer, but it grants Bash, Write and
+// Edit too. These flags keep the run from hanging without that grant: --tools
+// is an allowlist, not a denylist that must name every writing tool;
+// --restricted keeps the checkout's settings from loading; --strict-mcp-config
+// with no --mcp-config loads no MCP tool; --permission-prompts none denies an
+// uncovered call instead of waiting. An override replaces this argv, so Load
+// applies HardenBackend to it.
 func Default() *Config {
 	return &Config{
 		Rubric:    append([]Criterion(nil), DefaultRubric...),
@@ -228,19 +227,17 @@ var confinementFlags = []struct{ name, value string }{
 
 // HardenBackend returns argv with the reviewer's read-only confinement
 // applied: when argv names the claude CLI or a wrapper around it, every
-// confinementFlag it does not already carry is appended. A flag argv does
-// carry keeps its own value — a repo that spells out a wider allowlist
-// (--tools Read,Grep,Glob,Bash, say) has made a deliberate choice, and the
-// escape hatch from the default is to state the flags, which is exactly
-// what an override is for. A non-claude backend is returned unchanged, as
-// is an empty argv.
+// confinementFlag it does not already carry is appended. A flag argv carries
+// keeps its own value: stating the flags is the escape hatch from the default.
+// A non-claude backend and an empty argv are returned unchanged.
 //
-// Default()'s confinement is part of the default argv overrides replace
-// wholesale: an override adding a model or flag would drop the allowlist and
-// run over the untrusted checkout with the CLI's default tools. Load
-// reapplies it after every merge, flag overrides included. Only claude CLI
-// flags are known here; appending them elsewhere breaks the any-model CLI
-// contract, and a wrapper is recognized only via claude-exec (see isClaudeBackend).
+// An override replaces Default()'s argv wholesale, so one that only picks a
+// model would drop the allowlist; Load applies this after every source has
+// merged, flags included. Only the claude CLI is recognized, because appending
+// its flags to another CLI would break the "any model behind any CLI is one
+// config entry" contract (docs/spec.md). A wrapper whose name does not say
+// claude is not recognized unless it runs a claude-exec subcommand (see
+// isClaudeBackend).
 func HardenBackend(argv []string) []string {
 	if !isClaudeBackend(argv) {
 		return argv
