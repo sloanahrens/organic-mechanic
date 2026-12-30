@@ -19,8 +19,13 @@ import (
 // open rejects the output.
 //
 // Several regions are a document only when exactly one is valid JSON and none
-// could be a verdict (see mayBeVerdict). Brackets carry no structure, so a
-// bracket wrapper is read through, but a region inside brackets still counts.
+// could be a verdict (see mayBeVerdict). Two valid objects are two documents
+// and om has no basis for preferring one; a valid object beside a possible
+// verdict is refused too, because the real answer may be the one that does
+// not parse. Brackets carry no structure so that an unbalanced one in prose,
+// such as "checked lines [1-5", cannot stop the verdict after it from being
+// read. A bracket wrapper is read through, but a region inside brackets
+// still counts.
 func extractSingleJSONObject(b []byte) ([]byte, [2]int, bool) {
 	var regions [][2]int
 	for i := 0; i < len(b); {
@@ -203,6 +208,8 @@ func saveRawStdout(dir, file string, raw []byte) error {
 // only for a verdict read out of prose, so a single object broken partway would
 // otherwise leave nothing to check a cause against. The phrase does not depend on
 // the write succeeding; a failed write is one stderr line beside the error.
+// Folding a failed write into the caller's error would report the wrong
+// problem.
 func saveUnparseableOutput(dir, file string, raw []byte) string {
 	path := rawStdoutPath(dir, file)
 	if err := saveRawStdout(dir, file, raw); err != nil {
