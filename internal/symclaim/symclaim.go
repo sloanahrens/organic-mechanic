@@ -1,31 +1,17 @@
 // Package symclaim reads a reviewer finding that calls a symbol undeclared
-// and checks the claim against the tree the reviewer was rooted in (om-uen).
+// and checks the claim against the tree the reviewer was rooted in.
 //
-// A reviewer that reads only the diff sees the change and not the checkout
-// around it, so "is used but never declared" is a claim it can make from the
-// material it was given and one that is routinely false of the merged tree: a
-// symbol the diff uses but never redeclares usually lives in a file the diff
-// does not touch, which is exactly what a stacked bead looks like. A major
-// blocks a landing at any score, so each of those false claims costs a round.
-// A critical on a Go file is rechecked on the same terms (operator decision
-// 2026-11-27); a critical on any other file, and every minor and info finding,
-// is untouched.
+// A reviewer that reads only the diff can report a symbol as "used but never
+// declared" when the declaration lives in a file the diff does not touch.
+// Every major is rechecked, and so is a critical on a Go file.
 //
-// The claim is checked mechanically rather than argued with the reviewer: the
-// symbols it names are searched for in the review tree, and a finding is
-// lowered to info only when the tree DECLARES every symbol it calls
-// undeclared, in a file the change does not touch and in which the name the
-// claim writes could resolve. That second part is what keeps a real defect
-// from being withdrawn: an unqualified name can only be satisfied inside its
-// own package or script, so a declaration in another directory, or written in
-// another language, says nothing about the file the finding names (om-zz7k).
-// A mention is not a
-// declaration — a call site, a comment or a string that names the symbol is
-// what a reviewer can see without the declaration being anywhere — so the
-// line is matched against a per-language declaration pattern before it
-// counts. A symbol the tree does not declare keeps the severity the reviewer
-// gave it: a genuinely undefined symbol is a defect and stays one, and so
-// does a claim om cannot read with confidence.
+// The symbols named are searched for in the review tree; a finding is lowered
+// to info only when the tree DECLARES every symbol it calls undeclared,
+// outside the changed files and where the name could resolve — same language
+// and directory (for Go, same package and build). A mention (call site,
+// comment or string) is not a declaration, so the line must match a
+// per-language declaration pattern. A symbol the tree does not declare keeps
+// the reviewer's severity, as do minors and infos.
 package symclaim
 
 import (
@@ -65,8 +51,7 @@ type Outcome struct {
 }
 
 // listBefore matches the clause that turns the identifiers in front of it
-// into a claim that they are undeclared. The three forms are the ones the
-// false findings of om-uen were written in: "used but never declared",
+// into a claim that they are undeclared: "used but never declared",
 // "not defined", and "undefined".
 var listBefore = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:is|are|was|were)\s+(?:used|referenced|called|invoked)\s+but\s+(?:is\s+|are\s+)?(?:not|never)\s+(?:been\s+)?(?:declared|defined)\b`),
@@ -313,9 +298,7 @@ func containsSymbol(syms []string, tok string) bool {
 }
 
 // rechecked reports whether a finding's undeclared-symbol claim is checked:
-// every major, and a critical whose path is a Go file (operator decision
-// 2026-11-27, after a critical "undefined symbols" finding rejected a landing
-// whose symbols were all declared in the review tree). A critical on any other
+// every major, and a critical whose path is a Go file. A critical on any other
 // file, and every minor and info finding, is left untouched.
 func rechecked(f *verdict.Finding) bool {
 	if f.Severity == verdict.SeverityMajor {
@@ -328,25 +311,17 @@ func rechecked(f *verdict.Finding) bool {
 // file, whose undeclared-symbol claim the review tree contradicts, and returns
 // what it lowered. Every other finding is left as the reviewer wrote it.
 // changed is the diff's changed-file list: only a file outside it counts as a
-// place the change does not touch, which is what keeps a claim about a symbol
-// the change itself declares from being lowered. diffText is the change's
-// unified diff, used to read a plain lowercase name as a symbol.
+// place the change does not touch, so a symbol the change declares is not
+// lowered. diffText is the diff, for reading a lowercase name as a symbol.
 //
 // A finding is lowered only when every symbol it names is DECLARED outside
-// the changed files and in a place the name it writes could resolve — the
-// finding's own language and directory, with a Go declaration in a _test.go
-// file counted only when the finding is in one (om-zz7k), and only from a
-// package and a build the finding's file is compiled in (om-z5x5). A symbol the tree does not
-// declare keeps the finding at the severity the reviewer gave it, because that
-// claim is the defect the finding says it is, and so does a finding that names
-// no file: with no place the name could resolve there is nothing to check. A
-// lookup that fails lowers nothing and is returned as an error for the caller
-// to report — an unread tree is not an absent symbol, and it is not a
-// declaration either.
+// the changed files and where the name could resolve: same language and
+// directory, a _test.go declaration only for a finding in a test file, and
+// only in a package and build the finding's file is compiled in.
 //
-// A finding that is not lowered gets one line per symbol appended to its detail,
-// saying where the check found the symbol (om-12vl). Its severity does not
-// change with them, and a lookup that fails appends none.
+// Otherwise it is not lowered and gets a detail line per symbol with where
+// the check found it; a failing lookup lowers nothing and returns an error,
+// since an unread tree is neither an absent symbol nor a declaration.
 func Resolve(res *verdict.Result, changed []string, diffText string, tree Tree) ([]Outcome, error) {
 	changedFiles := make(map[string]bool, len(changed))
 	for _, f := range changed {
@@ -488,11 +463,10 @@ func declaredOutside(symbols []string, findingPath string, changed map[string]bo
 // findingPath could be about, rather than a mention of it. The finding names
 // an unqualified symbol, so only a declaration where that name could resolve
 // counts: in the same language, in the same directory, and for Go not in a
-// _test.go file unless the finding is in one (om-zz7k). A Go declaration
-// also has to be in the finding's package and in a build the finding's file
-// is compiled in (om-z5x5). A finding that names no file, or one written in a
-// language om has no declaration pattern for, gives the name no place to
-// resolve, so nothing is a declaration for it.
+// _test.go file unless the finding is in one, in the finding's package and in
+// a build the finding's file is compiled in. A finding naming no file, or a
+// file in a language om has no declaration pattern for, gives the name no
+// place to resolve, so nothing is a declaration for it.
 //
 // read supplies the file's text, which a name in a const or var group needs:
 // the line alone cannot tell a definition from an assignment.
@@ -619,7 +593,7 @@ var packageClause = regexp.MustCompile(`(?m)^package\s+([A-Za-z_][A-Za-z0-9_]*)`
 // file can be compiled together: in one package, and in one build that holds
 // both files' constraints. An unqualified name resolves only inside one package
 // and one build, so a declaration in a file the finding's build never compiles
-// says nothing about the finding (om-z5x5). A file whose package or constraint
+// says nothing about the finding. A file whose package or constraint
 // cannot be read is an error, not a compatible file, so the finding keeps its
 // severity.
 func goSameBuild(declPath, findingPath string, read func(string) (string, error)) (bool, error) {

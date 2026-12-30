@@ -38,7 +38,7 @@ const RepoFileName = ".om.json"
 const DefaultTimeoutSeconds = 300
 
 // DefaultCommitLogMaxBytes bounds the "Commit messages" section of the
-// review prompt when no config says otherwise (om-t2t).
+// review prompt when no config says otherwise.
 const DefaultCommitLogMaxBytes = 8 * 1024
 
 // Depth selects how much effort a review spends.
@@ -61,7 +61,7 @@ type Criterion struct {
 
 // DefaultRubric is the built-in rubric skeleton every repo inherits when it
 // sets no rubric of its own. It exists to generalize the fail-open lesson
-// (om-cx0): a defect class stated only in prose has to be remembered by
+// as a rule: a defect class stated only in prose has to be remembered
 // every future reviewer, but as a rubric criterion it fires on every merge
 // automatically. A repo's own "rubric" key in .om.json replaces this slice
 // entirely rather than merging into it (see mergeFile) — validate warns,
@@ -181,29 +181,16 @@ type Overrides struct {
 // the verdict package's default threshold, the claude CLI backend run with
 // a read-only tool allowlist, standard depth.
 //
-// The reviewed checkout is untrusted end to end, not just the diff text
-// (see the trust-boundary note the prompt package places ahead of it): an
-// instruction injected into the diff can steer the reviewer, and the
-// checkout's own .claude/settings.json can grant permissions or declare
-// hooks that run before the reviewer ever sees a prompt. bypassPermissions
-// used to be granted wholesale to keep a headless run from blocking
-// indefinitely on a PermissionRequest no UI can answer, but that grant
-// covered Bash, Write, Edit, and everything else too — exactly what an
-// injected instruction or a malicious settings file would want. This keeps
-// the no-hang property without the blast radius: --tools Read,Grep,Glob so
-// those are the only tools that exist for the session (an allowlist, not a
-// denylist that must enumerate every writing/executing tool), --restricted
-// so project- and local-level settings from the untrusted checkout never
-// load and bypassPermissions is refused even if something tries to request
-// it, --strict-mcp-config with no --mcp-config so no MCP server (and
-// therefore no MCP tool) ever loads, and --permission-prompts none so any
-// tool call the allowlist doesn't cover is denied outright rather than
-// left waiting on a prompt — see internal/backend's cmux-shim guard for
-// the companion fix at the process-spawn level (om-xij).
-//
-// These flags are not a floor: Backend is replaced wholesale by a file or
-// flag override, so Load re-applies them to any claude-CLI backend through
-// HardenBackend (om-4ne).
+// The reviewed checkout is untrusted end to end: an instruction injected into
+// the diff can steer the reviewer, and the checkout's .claude/settings.json can
+// grant permissions or declare hooks. bypassPermissions would keep a headless
+// run from hanging on a prompt no UI can answer, but it grants Bash, Write and
+// Edit too. These flags keep the run from hanging without that grant: --tools
+// is an allowlist, not a denylist that must name every writing tool;
+// --restricted keeps the checkout's settings from loading; --strict-mcp-config
+// with no --mcp-config loads no MCP tool; --permission-prompts none denies an
+// uncovered call instead of waiting. An override replaces this argv, so Load
+// applies HardenBackend to it.
 func Default() *Config {
 	return &Config{
 		Rubric:    append([]Criterion(nil), DefaultRubric...),
@@ -240,29 +227,17 @@ var confinementFlags = []struct{ name, value string }{
 
 // HardenBackend returns argv with the reviewer's read-only confinement
 // applied: when argv names the claude CLI or a wrapper around it, every
-// confinementFlag it does not already carry is appended. A flag argv does
-// carry keeps its own value — a repo that spells out a wider allowlist
-// (--tools Read,Grep,Glob,Bash, say) has made a deliberate choice, and the
-// escape hatch from the default is to state the flags, which is exactly
-// what an override is for. A non-claude backend is returned unchanged, as
-// is an empty argv.
+// confinementFlag it does not already carry is appended. A flag argv carries
+// keeps its own value: stating the flags is the escape hatch from the default.
+// A non-claude backend and an empty argv are returned unchanged.
 //
-// This exists because Default()'s hardening is not a floor, it is part of
-// the default argv that mergeFile and Load replace wholesale: an override
-// that exists only to pick a different model or add a flag — every rig
-// routing the reviewer through a wrapper, e.g. gastown's
-// ["/path/claude-deepseek-pro", "-p"] — silently discarded the allowlist
-// and ran the reviewer over the untrusted checkout with its CLI's default
-// tool set (om-4ne; observed as Bash calls and a /tmp write in a hand-run
-// review). Load applies this after every source has merged, including flag
-// overrides, so no path through config can drop the confinement.
-//
-// Only the claude CLI's flags are known here, so only a claude CLI is
-// recognized; appending them to a backend that does not speak them would
-// break the "any model behind any CLI is one config entry" contract
-// (docs/spec.md). A wrapper whose own name does not say claude — a shell
-// script named "reviewer", say — is not recognized either, unless it runs
-// the claude CLI through a claude-exec subcommand (see isClaudeBackend).
+// An override replaces Default()'s argv wholesale, so one that only picks a
+// model would drop the allowlist; Load applies this after every source has
+// merged, flags included. Only the claude CLI is recognized, because appending
+// its flags to another CLI would break the "any model behind any CLI is one
+// config entry" contract (docs/spec.md). A wrapper whose name does not say
+// claude is not recognized unless it runs a claude-exec subcommand (see
+// isClaudeBackend).
 func HardenBackend(argv []string) []string {
 	if !isClaudeBackend(argv) {
 		return argv
@@ -281,12 +256,11 @@ func HardenBackend(argv []string) []string {
 }
 
 // ClaudeBackendUnconfined reports whether argv names the claude CLI or a
-// wrapper around it while carrying no --tools allowlist — the unhardened
-// state om-4ne found in the wild, in which the reviewer gets its CLI's
-// default tool set over an untrusted checkout. HardenBackend repairs
-// exactly this predicate, and backend.Run refuses to spawn when it still
-// holds, so a caller that reaches the executor without going through Load
-// cannot silently review with an unrestricted agent.
+// wrapper around it while carrying no --tools allowlist, so the reviewer
+// would get its CLI's default tool set over an untrusted checkout.
+// HardenBackend repairs exactly this predicate, and backend.Run refuses to
+// spawn when it still holds, so a caller that reaches the executor without
+// going through Load cannot review with an unrestricted agent.
 func ClaudeBackendUnconfined(argv []string) bool {
 	return isClaudeBackend(argv) && !hasArg(argv, "--tools")
 }
