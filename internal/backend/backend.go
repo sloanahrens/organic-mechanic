@@ -1,40 +1,13 @@
-// Package backend runs the configured reviewer command: the assembled
-// prompt goes to its stdin, and its stdout must be a single JSON verdict
-// document. Any deviation — failed exec, nonzero exit, output that does not
-// parse or validate — is an execution error; a verdict is never invented on
-// the backend's behalf. Five deviations from the letter of that contract are
-// read past, and each is announced rather than accommodated silently. Prose
-// around the document is unwrapped — om-5rh (a fence) and om-was (chat around
-// the object) both showed the backends producing it; see
-// extractSingleJSONObject for exactly how far that tolerance reaches, and
-// warnExtractedVerdict for why it is announced. A document that is the right
-// one but not JSON as written is repaired once, on the same terms; see
-// repairInnerQuotes, repairTrailingCommas, repairSeparators and
-// warnRepairedVerdict. A finding's
-// "line" is read rather than enforced when the reviewer writes a location
-// there that is not an integer; see verdict.readLine and warnRepairedLines.
-// And a rework round whose verdict carries no prior_findings member, or
-// leaves an id out, is filled from the ids the caller gave; see
-// verdict.ParseWithPriorFindings and warnAcceptedVerdict. When an answer
-// yields no verdict at all, the backend is asked once more for the verdict
-// alone — a short second request carrying the text om could not read — so a
-// bad shape costs one short exchange instead of a whole second review; see
-// reaskPrompt and warnReaskedVerdict. That second request is only for an
-// answer that holds exactly one document, all there, written with the
-// punctuation wrong: an answer that stopped before its document closed, and
-// one holding no single document for om to correct, are not re-asked, and a
-// corrected answer is taken only when it carries the first document's words
-// and findings; see reaskCandidate, sameWords and sameFindingsShape. An
-// accepted answer omitting prior_findings is re-asked once; see priorReask.
-// saveUnparseableOutput documents the bytes a rejection leaves behind.
+// Package backend runs the configured reviewer command: the assembled prompt
+// goes to its stdin, and its stdout must be one JSON verdict document. Any
+// deviation (a failed exec, a nonzero exit, output that does not parse or
+// validate) is an execution error; a verdict is never invented. Tolerated
+// deviations are announced on stderr; see Run and readVerdict.
 //
-// The command is executed directly (argv, no shell), so backend identity
-// is pure configuration, with the two exceptions Run enforces against the
-// argv's own silence: a claude-CLI argv carrying no tool allowlist is
-// refused rather than spawned (om-4ne), and a run naming no working
-// directory is refused rather than inheriting om's own cwd (om-bw2) —
-// neither property is expressible in the argv, and both are unsafe to
-// leave to whatever the caller's environment happens to hold.
+// The command runs directly (argv, no shell). Two properties the argv cannot
+// express are enforced by Run: a claude argv with no tool allowlist is refused,
+// since the CLI's default tools would run over the untrusted checkout, and a run
+// with no working directory is refused, since it would inherit om's own cwd.
 package backend
 
 import (
@@ -58,7 +31,7 @@ import (
 // settings into every child claude process and injects a synchronous
 // PermissionRequest hook — a round trip to a cmux UI a headless child can
 // never reach — that blocks any invocation outside bypassPermissions for
-// up to the hook's own timeout (om-xij). Setting the env var makes the
+// up to the hook's own timeout. Setting the env var makes the
 // wrapper exec the real binary with no hooks; stripping any PATH entry
 // naming the shim directory removes it from resolution entirely. Both
 // apply unconditionally, regardless of which backend command is
@@ -87,55 +60,20 @@ func (o Options) rawDir() string {
 	return o.RawDir
 }
 
-// Run executes the backend argv in dir, writes prompt to its stdin, and
-// parses its stdout as a verdict document. When priorFindingIDs is
-// non-empty (the caller supplied --prior-findings with at least one
-// entry), a classification the response does carry is read against those
-// ids; one that puts an id in two buckets is malformed output. An id it
-// leaves out is filled unresolved and reported on stderr (om-1iqn), and a
-// response that carries no prior_findings at all is re-asked once for the
-// classification (see priorReask), else filled the same way (om-sv4), so a
-// reviewer's omission costs a warning, not the verdict; see
-// verdict.ParseWithPriorFindings. An empty priorFindingIDs behaves like
-// Parse: nothing was asked, so nothing is required.
+// Run executes the backend argv in dir, writes prompt to its stdin, and parses
+// its stdout as a verdict. Non-empty priorFindingIDs must be classified by the
+// response; a missing classification is re-asked once (see priorReask), and an
+// id left out is recorded as unresolved rather than failing the verdict.
 //
-// An answer that holds exactly one document and could not be read as JSON
-// because its punctuation is wrong earns one short second request for the
-// verdict alone; see reaskPrompt. A classification re-ask (priorReask) runs
-// only after the first answer was read, so neither follows the other and a run
-// spawns the backend at most twice.
-// Callers that bill or count invocations see that second spawn only on a run
-// that would otherwise have failed, and never see the review prompt sent
-// again (the classification re-ask does carry it). Two shapes are not re-asked: the request carries no
-// diff and could only be answered from nothing: an answer that stopped
-// before its document closed, and an answer with no single document in it
-// (prose only, or two documents); see reaskCandidate.
+// An answer holding exactly one document that is not JSON as written earns one
+// re-ask for that document alone (see reaskPrompt), and only when the run would
+// otherwise fail. The re-ask is kept only if it carries the first document's
+// words and findings; otherwise the run fails with the first answer's error.
+// A run spawns the backend at most twice, counting priorReask.
 //
-// The re-ask has four outcomes and only one of them is a verdict. A
-// corrected answer that reads and carries the first document's words and
-// findings is the run's result (see correctedAnswerDiverges: an answer with
-// words or findings of its own is a different verdict, whatever score it puts
-// on them). An answer that reads no better, an answer that reads but
-// diverges, and a re-ask the OS refuses to spawn are not retried either: each
-// ends the run with the first answer's error, which names the bytes om could
-// not read, and which of the three happened is one stderr line beside that
-// error.
-//
-// opts pins where this run's backend-output artifacts go; see Options.RawDir.
-//
-// dir is the checkout under review, and the backend process is rooted
-// there. That argument is load-bearing for any reviewer that reads files:
-// the claude CLI's Read/Grep/Glob resolve a repo-relative path against the
-// process's cwd, so a reviewer left in om's own cwd reads a different tree
-// and reports what it cannot find there as absent — the confident false
-// "not a method of this type, absent from the entire repo" findings om-bw2
-// was filed for, produced by a review whose diff (fetched with git -C) was
-// correct down to the line number. Nothing about the argv can express this:
-// the spawn's cwd is inherited from om unless it is set here. An empty dir
-// is refused rather than treated as "inherit" for the same reason
-// ClaudeBackendUnconfined is refused below — inheriting om's cwd is the
-// defect, not a default, and a caller that forgets the argument should
-// learn it from an error rather than from a review of the wrong repo.
+// dir is the checkout under review, and the backend is rooted there: a
+// reviewer's Read and Grep resolve repo-relative paths against the process cwd,
+// so an empty dir (which would inherit om's cwd) is refused.
 func Run(ctx context.Context, argv []string, dir string, prompt string, priorFindingIDs []string, opts Options) (*verdict.Result, error) {
 	rawDir := opts.rawDir()
 	if len(argv) == 0 || argv[0] == "" {
@@ -144,14 +82,10 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 	if dir == "" {
 		return nil, errors.New("backend: working directory must name the checkout under review: a reviewer rooted in om's own cwd reads the wrong tree and reports its own blind spots as findings (om-bw2)")
 	}
-	// A claude-CLI backend with no tool allowlist reviews the untrusted
-	// checkout with whatever tools its CLI grants by default — the state
-	// om-4ne found in the wild, where a wrapper backend ran Bash and wrote
-	// to /tmp during a review. config.Load hardens that away, so reaching
-	// this line with it still true means the argv came from somewhere
-	// other than the configured path; refuse rather than review with an
-	// unrestricted agent, the same fail-closed posture as the cmux guard
-	// below.
+	// config.Load hardens the configured claude backend, so an argv with no
+	// tool allowlist here came from somewhere other than that path. Refuse
+	// rather than review with the CLI's default tools, the same fail-closed
+	// posture as the cmux guard below.
 	if config.ClaudeBackendUnconfined(argv) {
 		return nil, fmt.Errorf(
 			"backend: %s: refusing to run without --tools: a claude backend carrying no tool allowlist gets its CLI's default tool set over the untrusted checkout (om-4ne)",
@@ -166,15 +100,9 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 	if err == nil {
 		return priorReask(ctx, argv, dir, prompt, out, res, priorFindingIDs), nil
 	}
-	// The answer yielded no verdict. One shape of that is worth a second
-	// request rather than a second review: an answer om could not read as
-	// JSON at all, whose text is nonetheless complete. The verdict's content
-	// is already in those bytes — what is wrong with them is punctuation —
-	// so asking the backend to write the same document again, correctly,
-	// costs one short exchange instead of the landing worker's full re-roll,
-	// whose independent re-reading can replace the verdict the reviewer gave
-	// (om-90a). Anything else — a document that parsed and broke the schema,
-	// or an answer that stopped before its object closed — is reported as it
+	// The answer yielded no verdict. A punctuation-only failure earns one short
+	// re-ask rather than a full re-review, since a fresh review can replace the
+	// reviewer's verdict with a different one. Anything else is reported as it
 	// always was; see reaskCandidate.
 	candidate, reask := reaskCandidate(err, out)
 	if !reask {
@@ -194,7 +122,7 @@ func Run(ctx context.Context, argv []string, dir string, prompt string, priorFin
 	if cerr != nil {
 		// One re-ask is the whole budget: a second answer that is no better
 		// ends the run with the error the first one earned, and the corrected
-		// answer's bytes are already saved and named beside it (om-90a).
+		// answer's bytes are already saved and named beside it.
 		fmt.Fprintf(os.Stderr, "om: re-ask for the verdict: the corrected answer yielded no verdict either; the run reports the first answer's failure\n")
 		return nil, err
 	}
@@ -250,7 +178,7 @@ func runBackend(ctx context.Context, argv []string, dir, prompt string) (string,
 			// a slow model still typically leaves some stderr trail.
 			// Distinguishing the two in the error message is what lets a
 			// human reading gate logs tell "infra is stuck" apart from
-			// "the model is taking a while" (om-xij).
+			// "the model is taking a while".
 			if stdout.Len() == 0 && stderr.Len() == 0 {
 				return "", fmt.Errorf("backend: %s: produced no API traffic for %.0fs: %w", argv[0], time.Since(start).Seconds(), ctx.Err())
 			}
@@ -261,34 +189,23 @@ func runBackend(ctx context.Context, argv []string, dir, prompt string) (string,
 	return stdout.String(), nil
 }
 
-// readVerdict reads one backend answer as a verdict, or reports why it could
-// not.
+// readVerdict reads one backend answer as a verdict, or reports why it could not.
 //
-// The ladder is the same for the request and for the re-ask, on purpose: a
-// corrected answer is still a backend answer, and every tolerance om has for
-// the first one it has for the second. Parse is tried first, so a backend
-// that answers with bare JSON keeps its silent path. Prose is unwrapped next
-// — om-was shows the backends wrapping the document, and the wrapper is not a
-// different document. Then the punctuation repair, on the extracted object,
-// because that is the text om could not read: extraction finds the one object
-// whenever its braces balance, and neither a trailing comma nor a stray
-// bracket unbalances braces. Each tolerance is announced as it is applied.
-//
-// name is the program, for the error a caller reads; file is the raw-stdout
-// artifact this answer's bytes are saved under when it yields no verdict, so
-// the request's bytes and the re-ask's never overwrite each other.
+// The ladder is the same for the request and the re-ask, so every tolerance
+// applies to both: bare JSON, then the object extracted from prose, then the
+// punctuation repair on that object. Extraction runs only on the way to a
+// failure, so bare JSON keeps its silent path. file is the artifact this
+// answer's bytes are saved under, so the request's and the re-ask's never
+// overwrite each other.
 func readVerdict(name, out, rawDir, file string, priorFindingIDs []string) (*verdict.Result, error) {
 	res, err := parseVerdict(out, priorFindingIDs)
 	if err == nil {
 		warnAcceptedVerdict(rawDir, res, []byte(out), false, file)
 		return res, nil
 	}
-	// Parse rejected the output as written. Before reporting that, offer it
-	// the one reading om-was shows the backends actually mean: the requested
-	// document wrapped in prose. Extraction is attempted only here, on the
-	// way to a failure, so a backend that answers with bare JSON keeps its
-	// current path — and the one that does not is reported rather than
-	// quietly accommodated.
+	// Parse rejected the output as written. Offer it the one reading the
+	// backends actually mean: the document wrapped in prose. The wrapper is
+	// not a different document, so it is read through rather than reported.
 	obj, offsets, ok := extractSingleJSONObject([]byte(out))
 	if !ok {
 		// No document in there, or more than one: the output as written is
@@ -303,23 +220,18 @@ func readVerdict(name, out, rawDir, file string, priorFindingIDs []string) (*ver
 		warnAcceptedVerdict(rawDir, extracted, []byte(out), true, file)
 		return extracted, nil
 	}
-	// The document is the right one but is not JSON as written. The slips om
-	// has seen here are punctuation — a trailing comma, the 2026-10-03
-	// gastown failures, then a stray bracket and a missing comma on
-	// 2026-10-30 (om-90a) — so the object gets a single repair attempt before
-	// the failure is final; see repairVerdict.
+	// The document is the right one but is not JSON as written. The slips seen
+	// here are punctuation, so the object gets one repair attempt before the
+	// failure is final; see repairVerdict.
 	if repaired, rep, ok := repairVerdict(string(obj), priorFindingIDs, xerr); ok {
 		warnRepairedVerdict(rawDir, []byte(out), rep, file)
 		warnAcceptedVerdict(rawDir, repaired, []byte(out), true, file)
 		return repaired, nil
 	}
-	// There is exactly one object, and the object is what failed — a
-	// narrower thing to report than the parse error from the outer output,
-	// which for a prose wrapper is only ever "invalid character … looking for
-	// beginning of value". That message was most of what om-was cost the
-	// operator; say where om looked and what it found there instead. The
-	// output is left on disk here too: an object that broke syntax partway is
-	// precisely the shape the operator needs the bytes for.
+	// There is exactly one object, and it is what failed. Report that, not the
+	// outer parse error, which for a prose wrapper says only where the wrapper
+	// stopped parsing. The output is saved too: an object that broke syntax
+	// partway is the shape the operator needs the bytes for.
 	where := saveUnparseableOutput(rawDir, file, []byte(out))
 	return nil, fmt.Errorf("backend: %s: malformed output (%s): object at bytes [%d,%d): %w", name, where, offsets[0], offsets[1], xerr)
 }
@@ -345,31 +257,15 @@ func reaskPrompt(malformed string) string {
 const unexpectedEOFMessage = "unexpected end of JSON input"
 
 // reaskCandidate reports whether err is a failure the one re-ask can repair,
-// and on what document: the text om parsed and could not read, which is what
-// a corrected answer is compared against.
+// and returns the extracted object om could not read: the document a corrected
+// answer is compared against, since a prose-wrapped answer would never match.
+// withoutStrayWord may drop one bare word from that document.
 //
-// Those are two separate guards, and either one alone is a hole. A document
-// that stops before it closes is a *json.SyntaxError too, and re-asking for
-// it is worse than failing: the request carries the cut-off text and nothing
-// of the diff, so the backend would be asked to finish a verdict it never
-// gave — and, before om-y85, its answer was accepted as long as it validated,
-// so a truncated request_changes could come back an approve at any score. An
-// answer holding no single document — prose only, or two documents — has
-// nothing for om to correct, and the answer guard refuses whatever comes
-// back, so spending a spawn to ask is a cost with no outcome.
-//
-// The returned document is the extracted object, not the answer around it:
-// that is the text readVerdict reported the error for, and the text the
-// re-ask is asked to write again. Comparing a corrected answer against the
-// whole answer instead would refuse every prose-wrapped answer that came
-// back as the bare document it was asked for. The one exception is a bare
-// word that is the object's only fault, which is left out of the document
-// the comparison reads; see withoutStrayWord.
-//
-// The truncation guard reads the text om parsed — the extracted object once
-// extraction has succeeded — because that is the document the error
-// describes; reading it against the whole answer, as one attempt did, lets an
-// object cut off inside a longer answer look like a complete one.
+// Two guards, and either alone is a hole. A document that stops before it closes
+// is also a *json.SyntaxError, and re-asking would ask the backend to finish a
+// verdict it never gave, from a request with no diff. An answer with no single
+// document has nothing to correct. The cut test reads the object, not the whole
+// answer, so a cut object inside a longer answer is not taken as complete.
 func reaskCandidate(err error, answer string) (string, bool) {
 	if !isJSONSyntaxError(err) {
 		return "", false
@@ -396,7 +292,7 @@ func reaskCandidate(err error, answer string) (string, bool) {
 // withoutStrayWord returns text with one bare word taken out, when removing
 // that word is all it takes for text to parse as JSON. A backend can write a
 // bare word where a separator belongs — "invalid character 'c' after object
-// key:value pair" (om-lltp) — and no repair can say what the word was: it may
+// key:value pair" — and no repair can say what the word was: it may
 // be the verdict itself, so the repair never drops it from the document om
 // reads. It is left out only of the comparison a corrected answer has to pass,
 // so the corrected answer must still carry every other word, the score and the
@@ -544,7 +440,7 @@ func openAtEnd(s string) bool {
 // correctedDocument returns the document om read out of a corrected answer:
 // the one JSON object inside a wrapper when the backend kept talking around
 // it, and the answer as written otherwise. A wrapper is not part of the
-// verdict — om's extraction tolerance reads past prose on every path (om-was)
+// verdict — om's extraction tolerance reads past prose on every path
 // — so it has no place in the comparison that decides whether the corrected
 // answer is the reviewer's document.
 func correctedDocument(correctedText string) string {
@@ -814,7 +710,7 @@ func endOfJSONString(s string, i int) int {
 // from the re-ask rather than from the backend's first answer. The run
 // succeeds, so without this the extra exchange would be invisible — and it is
 // something the operator has to be able to see, because it is the only record
-// that this backend failed to write readable JSON once (om-90a). By the time
+// that this backend failed to write readable JSON once. By the time
 // this runs the first answer's bytes have been saved and named under
 // rawStdoutFile by the error path that led here, and the corrected answer's
 // are under rawReaskFile whenever its own path had to save them — the same
@@ -857,36 +753,21 @@ func parseVerdict(out string, priorFindingIDs []string) (*verdict.Result, error)
 	return verdict.Parse([]byte(out))
 }
 
-// anthropicEnvPrefix names the family guardedEnv refuses to forward wholesale.
-// Every ANTHROPIC_* variable selects where the reviewer connects or which
-// model answers — the endpoint, the credential, the model, and the per-tier
-// aliases that rewrite one model name into another.
+// anthropicEnvPrefix names the family guardedEnv refuses to forward wholesale:
+// each ANTHROPIC_* variable picks the endpoint, credential, model or a per-tier
+// alias. A prefix, not a list, since a list cannot cover names not yet written.
 //
-// This is a prefix rule rather than a list on purpose. Enumerating the names
-// cost two outages on 2026-09-22: the first pass withheld CLAUDE_CONFIG_DIR
-// and still forwarded the credentials; the second withheld those and still
-// forwarded ANTHROPIC_DEFAULT_OPUS_MODEL, so a deepseek-flash agent's alias
-// rewrote "opus" to "deepseek-flash[1m]" and the reviewer asked Anthropic for
-// a DeepSeek model. Both failed only for the agents carrying those variables,
-// never for an operator testing the change by hand. A list cannot cover a
-// name that does not exist yet; the prefix can.
+// CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN and CLAUDE_CODE_SUBAGENT_MODEL are
+// withheld by name, since CLAUDE_* is not all API connection: they choose the
+// CLI's identity and its subagents' model.
 //
-// Withheld alongside it, by name because CLAUDE_* is not uniformly about the
-// API connection: CLAUDE_CONFIG_DIR and CLAUDE_CODE_OAUTH_TOKEN (which
-// identity the CLI authenticates as) and CLAUDE_CODE_SUBAGENT_MODEL (which
-// model its subagents use). Session plumbing such as CLAUDE_CODE_ENTRYPOINT
-// is left alone.
-//
-// The reviewer therefore runs as the machine's default identity for every
-// caller. A deployment that credentials the reviewer through the environment
-// — a container or CI runner with no keychain login — declares it in the
-// backend argv instead, where it belongs to the reviewer rather than to
-// whoever invoked om:
+// So the reviewer runs as the machine's default identity. A deployment that
+// credentials it through the environment declares that in the backend argv,
+// which belongs to the reviewer rather than to whoever invoked om:
 //
 //	"backend": ["env", "ANTHROPIC_API_KEY=...", "claude", "-p", ...]
 //
-// runReview warns when a withheld variable was actually set, so the discard
-// is never silent.
+// runReview warns when a withheld variable was set, so the discard is never silent.
 const anthropicEnvPrefix = "ANTHROPIC_"
 
 // WithheldByName are the non-ANTHROPIC_ variables guardedEnv drops. Exported
@@ -905,11 +786,11 @@ func IsWithheld(name string) bool {
 	return slices.Contains(WithheldByName, name)
 }
 
-// guardedEnv returns env with cmuxHooksDisabledEnv forced to "1" and any
-// PATH entry naming the cmux shim directory removed — see the guard
-// comment above. Any existing value for the env var is overridden rather
-// than left alone: the guard must hold even if a caller's environment
-// explicitly (if mistakenly) turned it off.
+// guardedEnv returns env with cmuxHooksDisabledEnv forced to "1" and any PATH
+// entry naming the cmux shim directory removed (see cmuxHooksDisabledEnv). A
+// caller's value for the variable is overridden, not kept: the guard must hold
+// even if the caller's environment turned it off. Withheld variables are
+// dropped here as well; see anthropicEnvPrefix.
 func guardedEnv(env []string) []string {
 	out := make([]string, 0, len(env)+1)
 	sawGuard := false
@@ -926,10 +807,10 @@ func guardedEnv(env []string) []string {
 		case "PATH":
 			out = append(out, "PATH="+stripShimFromPath(val))
 		case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBAGENT_MODEL":
-			// Dropped, never forwarded — see withheld.
+			// Dropped, never forwarded — see anthropicEnvPrefix.
 		default:
 			if strings.HasPrefix(name, anthropicEnvPrefix) {
-				// Dropped, never forwarded — see withheld.
+				// Dropped, never forwarded — see anthropicEnvPrefix.
 				continue
 			}
 			out = append(out, kv)
@@ -973,24 +854,12 @@ func stderrTail(s string) string {
 	return "; stderr: " + strings.Join(lines, "\n")
 }
 
-// unfence strips a single markdown code fence that encloses the whole
-// backend output. Chat-tuned backends (seen with deepseek-v4-pro, om-5rh)
-// sometimes answer a "reply with JSON only" prompt as
-//
-//	```json
-//	{ ... }
-//	```
-//
-// which is the requested document wearing a wrapper, not a different
-// document. Only that exact shape is unwrapped: the first line must be a
-// fence with at most a language tag, and the last non-blank line must be a
-// bare closing fence. Anything else — prose before the fence, text after
-// it, an unterminated fence — leaves the output untouched, so what the
-// caller sees is still the backend's own bytes. Those cases are no longer
-// automatically malformed: Run's extraction step (om-was) reads a fenced
-// document back out of prose it is sitting inside, warning as it does so.
-// unfence still unwraps the fence alone, because that is the shape where
-// nothing has to be guessed.
+// unfence strips a single markdown code fence that encloses the whole backend
+// output: a document wrapped in a fence is the requested document in a wrapper,
+// not a different one. Only that shape is unwrapped, a fence whose opening line
+// is at most a language tag and whose last non-blank line is a bare closing
+// fence. Anything else is left as written; a fence inside prose is read out by
+// extraction (see readVerdict).
 func unfence(out string) string {
 	trimmed := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
 	if !strings.HasPrefix(trimmed, "```") {

@@ -11,24 +11,15 @@ import (
 )
 
 // repairInnerQuotes returns s with every double quote written inside a string
-// value escaped, together with the number of quotes escaped. It exists because
-// of the 2026-11-05 be-xu2.6.3 review (om-lltp): the backend wrote the
-// verdict's summary as `did not confirm the other "comment" references`. The
-// first inner quote closed the string early, so the bare word after it was
-// where encoding/json stopped: "invalid character 'c' after object key:value
-// pair". Escaping adds only backslashes, so the words and the findings are
-// unchanged.
+// value escaped, and the number escaped. A backend can write a quote that closes
+// a string early, as in `"comment" references`; the bare word after it is where
+// encoding/json stops. Escaping adds only backslashes, so the words and findings
+// are unchanged.
 //
-// A quote closes a string when what follows it, past whitespace, is a comma, a
-// closing brace or bracket, a colon, or the end of the text; in an object, a
-// quote starting the next key closes it too (the missing-comma shape
-// repairSeparators repairs). Any other quote is written into prose and escaped
-// (om-ejzr: `"."`, `""` and `"ls-" +` are prose). A quote that closed a value
-// and was followed by a bare word reads the same as an inner quote; the escape
-// is only kept if the repaired text parses (see repairVerdict).
-//
-// A document that already parses has no inner quote, so it comes back
-// byte-identical with a count of zero.
+// A quote closes a string when what follows it, past whitespace, is a comma,
+// colon, closing brace or bracket, or the end of the text. In an object, a quote
+// starting the next key closes it too (see repairSeparators). Any other quote is
+// prose and is escaped.
 func repairInnerQuotes(s string) (string, int) {
 	var (
 		b             = make([]byte, 0, len(s))
@@ -105,14 +96,12 @@ func skipWhite(s string, i int) int {
 	return i
 }
 
-// repairInvalidEscapes returns s with every backslash inside a string value
-// that begins no valid JSON escape doubled, and the number doubled. It exists
-// because of gt-7za3ng (om-bfrl, 2026-11-29): a summary quoting a backslash
-// before a backtick is not JSON, so an approve at 0.9 failed to parse. The
-// doubled backslash keeps the characters the reviewer wrote. Valid escapes and
-// bytes outside a string are left as written. A doubled backslash is never
-// followed by a quote or a backslash, so the string boundaries the other scans
-// read do not move.
+// repairInvalidEscapes returns s with every backslash inside a string value that
+// begins no valid JSON escape doubled, and the number doubled. A summary quoting
+// a backslash before a backtick is not JSON, and the doubled backslash keeps the
+// characters the reviewer wrote. Valid escapes and bytes outside a string are
+// left as written. A doubled backslash is never followed by a quote or a
+// backslash, so the string boundaries the other scans read do not move.
 func repairInvalidEscapes(s string) (string, int) {
 	var (
 		b        = make([]byte, 0, len(s))
@@ -155,49 +144,14 @@ func validEscapeAt(s string, i int) bool {
 	return false
 }
 
-// repairTrailingCommas returns s with every comma removed whose next
-// non-space byte is a closing brace or bracket, together with the number of
-// commas that were removed. When the count is zero the text is returned
-// unchanged.
+// repairTrailingCommas returns s with every comma removed whose next non-space
+// byte is a closing brace or bracket, and the number removed.
 //
-// It exists because of three parse failures om had in the gastown landing
-// worker on 2026-10-03 — 17:42 gt-6ezxq, 20:14 gt-mjaxp, 20:59 gt-lkhim —
-// each reported as "invalid character } looking for beginning of object key
-// string". The bytes om-5qh saved for the last one show what the backend
-// meant: the verdict the prompt asked for, written with a trailing comma
-// after the last property of a finding object and after the last element of
-// the findings array, three commas in total. That review was a
-// request_changes with two major findings, and the landing worker's retry is
-// an independent re-roll — so failing the parse can turn the verdict the
-// reviewer actually gave into an approve. Removing the three excess commas
-// keeps the verdict, and the JSON it is written as still means exactly what
-// the backend said.
-//
-// The scan tracks string state, escapes included, because a comma, brace or
-// bracket inside a string value is content, not structure. The document
-// behind the 2026-10-03 failures was almost entirely string — a long summary
-// and four finding details — so nearly every comma in it sits inside quotes,
-// and those fields carry escaped quotes (\" runs through the summary). A
-// scan that ended a string at one of those, or that looked for a comma
-// followed by a brace anywhere in the text, would read field content as
-// structure: it would remove a comma the backend wrote on purpose, or miss
-// the three it did not. Only a comma sitting in structure is a candidate,
-// and only when the next non-space byte after it closes a brace or bracket.
-// A comma followed by a value, by a key, or by another comma is left alone.
-// A regular expression cannot tell those cases apart, which is why this is a
-// scanner and not one.
-//
-// The repair is narrow on purpose: it removes bytes and never inserts,
-// reorders or rewrites any. What it removes is a comma standing immediately
-// before a collection's closing brace or bracket, which JSON never allows
-// there — so a comma in an empty slot, `[,]`, loses it too, and the name
-// "trailing comma" is the defect that motivated the repair rather than the
-// whole of its reach. A document that already parses is returned
-// byte-identical, so a repair can only mean what the writer meant minus
-// commas that could not have stood where they were. Anything else wrong with
-// the document (an unquoted value, an unterminated string, two commas in a
-// row) leaves the text broken, and the caller reports the parse error it
-// already had.
+// A trailing comma fails the parse, and a failed parse costs a full re-review
+// that can replace the reviewer's verdict; removing the comma keeps it. The scan
+// tracks strings, escapes included, so a comma inside a string value is content.
+// The repair only removes bytes: a comma in an empty slot, `[,]`, loses its
+// comma too, since JSON never allows one before a closer.
 func repairTrailingCommas(s string) (string, int) {
 	var (
 		b             = make([]byte, 0, len(s))
@@ -278,44 +232,16 @@ type separatorRepairs struct {
 	removed int
 }
 
-// repairSeparators returns s with two malformed-separator shapes repaired,
-// together with a count of each, or s untouched when the text is not the
-// shape this understands.
+// repairSeparators returns s with two malformed-separator shapes repaired, with a
+// count of each, or s untouched when the text is not a shape it understands. Both
+// are one byte wrong with braces still balanced, so the verdict inside is the
+// reviewer's own: a ']' where an object's closer belongs is removed, and a '"'
+// where a separator belongs gets a comma in front of it. Failing the parse
+// instead would cost a second review.
 //
-// It exists because of the two shapes the daemon log names as unrepaired
-// after om-a5c: gt-qaa5m failed at 05:30 on 2026-10-30 with "invalid
-// character ']' after object key:value pair", gt-tpg0p.39 at 06:53 with
-// "invalid character '\"' after object key:value pair". Both are one byte
-// wrong in structure, and both leave a document whose braces balance, so
-// extraction has already found it by the time this runs, and the verdict
-// inside is the reviewer's own. Reading past the byte keeps that verdict;
-// failing the parse costs a whole second review whose re-roll can turn the
-// verdict the reviewer gave into a different one.
-//
-// What separates the two shapes is a position, not a character. In an object,
-// once a value has completed, exactly two bytes may follow: a comma, or the
-// closing brace. A ']' there is a closer that does not belong to this
-// container — the object was written as if it were an array — and removing
-// it leaves the object with the pair it already had. A '"' there is the next
-// key, written without the comma in front of it, and inserting the comma
-// leaves two members where the writer put two members. Every other comma,
-// bracket and quote in the document is left alone: the scan knows whether it
-// is inside a string (escapes included, so a `\"` run does not end one), and
-// it knows which container it is in, so a bracket closing an array, or a
-// quote opening a value after a colon, is structure it does not touch.
-//
-// The scan fails closed. Anything it cannot place — a closer that matches no
-// open container, a value position holding a closer, a document that does not
-// begin with a value — returns s unchanged with both counts zero, so a text
-// this does not understand gets no edit at all rather than a partial one. The
-// caller parses the result under the full verdict contract anyway, so a
-// repair that changed nothing meaningful cannot reach a verdict; but an
-// untouched text is what its error message describes, and that is worth
-// keeping true for a document this was never written to fix.
-//
-// Trailing commas are the sibling repair and run first: repairTrailingCommas
-// removes a comma sitting before a closer, and a shape carrying both slips —
-// `{"a":1,]}` — only becomes one this scan can read after that comma is gone.
+// Position decides which is which: in an object, once a value is complete, only a
+// comma or the closing brace may follow. The scan tracks strings and the container
+// it is in, and fails closed: anything it cannot place returns s unchanged.
 func repairSeparators(s string) (string, separatorRepairs) {
 	var (
 		out   = make([]byte, 0, len(s))
@@ -547,28 +473,14 @@ func (r repairs) any() bool {
 	return r.quotes > 0 || r.escapes > 0 || r.commas > 0 || r.inserted > 0 || r.brackets > 0
 }
 
-// repairVerdict is the one repair attempt Run makes on a document whose
-// strict parse failed: it is offered only for a JSON syntax error, it edits
-// only the punctuation shapes below, and it returns ok=false unless the
-// repaired text parses under the same contract and schema validation as any
-// other verdict.
+// repairVerdict is the one repair attempt on a document whose strict parse failed
+// with a JSON syntax error. It returns ok=false unless the repaired text parses
+// under the same contract and schema as any verdict. A document that parsed but
+// broke the schema has no syntax error to repair, so it is not offered here.
 //
-// cause is the parse error the strict attempt returned, and it is what gates
-// the repair. A document that parsed as JSON but broke the verdict schema — a
-// missing score, an unknown verdict, an unclassified prior finding — has no
-// punctuation for this to find: encoding/json stops at the first syntax
-// error, so a comma or bracket this repair would change would already have
-// ended the parse. The gate is therefore about saying what is repaired, not
-// about protecting valid documents: neither scanner changes a document that
-// parses.
-//
-// The four scans run in sequence. Inner quotes go first, because an
-// unescaped quote in prose moves every string boundary after it, and the
-// scans below read string boundaries. Invalid escapes come next, so a quote
-// the first scan escaped is a valid escape the second leaves alone. Trailing
-// commas follow, before the separator scan reads the pair they sit between
-// (see repairSeparators). A scan that cannot place the text returns it
-// unchanged.
+// The scans run in order: inner quotes first, since an unescaped quote moves every
+// string boundary the later scans read; then invalid escapes; then trailing commas,
+// which precede the separator scan.
 func repairVerdict(text string, priorFindingIDs []string, cause error) (*verdict.Result, repairs, bool) {
 	if !isJSONSyntaxError(cause) {
 		return nil, repairs{}, false
@@ -601,24 +513,11 @@ func isJSONSyntaxError(err error) bool {
 	return errors.As(err, &syntax)
 }
 
-// warnRepairedVerdict reports a repair on stderr and leaves the backend's
-// output behind for the operator, the same way warnExtractedVerdict does for
-// a document read out of prose. The run succeeds, so without both the
-// tolerance would be invisible: a backend that cannot write valid JSON is
-// something the operator has to be able to see, and the repair is the only
-// record that it happened.
-//
-// Each shape rep counts is announced separately, because each names something
-// different to look for in the saved bytes: a comma the backend wrote after a
-// collection's last member, a comma it left out between two members, or a
-// bracket it closed an object with.
-//
-// raw is the output as Run parsed it — after unfencing — and so is the
-// unparseable text, not the repaired text om accepted: the operator reading
-// the file needs the bytes that failed, which are what makes the cause
-// verifiable. See warnExtractedVerdict on why "raw" means the post-unfence
-// buffer rather than stdout's bytes verbatim. file names the artifact, which
-// Run varies between an answer and the re-ask for one.
+// warnRepairedVerdict reports a repair on stderr and saves the backend's output
+// for the operator, as warnExtractedVerdict does. The run succeeds, so without
+// both the tolerance would be invisible, and the saved bytes are the only record
+// that the backend wrote invalid JSON. raw is the unparseable text, not the
+// repaired text om accepted, since the bytes that failed are what can be checked.
 func warnRepairedVerdict(dir string, raw []byte, rep repairs, file string) {
 	if rep.quotes > 0 {
 		fmt.Fprintf(os.Stderr, "om: repaired verdict: escaped %d unescaped %s written inside a string value\n",
