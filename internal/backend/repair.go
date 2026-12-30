@@ -19,7 +19,10 @@ import (
 // A quote closes a string when what follows it, past whitespace, is a comma,
 // colon, closing brace or bracket, or the end of the text. In an object, a quote
 // starting the next key closes it too (see repairSeparators). Any other quote is
-// prose and is escaped.
+// prose and is escaped. A quote that closed a value and was followed by a bare
+// word reads the same as an inner quote, so the escape is kept only if the
+// repaired text parses (see repairVerdict). A document that already parses
+// comes back byte-identical.
 func repairInnerQuotes(s string) (string, int) {
 	var (
 		b             = make([]byte, 0, len(s))
@@ -150,8 +153,11 @@ func validEscapeAt(s string, i int) bool {
 // A trailing comma fails the parse, and a failed parse costs a full re-review
 // that can replace the reviewer's verdict; removing the comma keeps it. The scan
 // tracks strings, escapes included, so a comma inside a string value is content.
-// The repair only removes bytes: a comma in an empty slot, `[,]`, loses its
-// comma too, since JSON never allows one before a closer.
+// A regular expression cannot tell a comma in structure from one inside a
+// string, which is why this is a scanner. The repair only removes bytes: a
+// comma in an empty slot, `[,]`, loses its comma too, since JSON never allows
+// one before a closer. A document that already parses is returned
+// byte-identical.
 func repairTrailingCommas(s string) (string, int) {
 	var (
 		b             = make([]byte, 0, len(s))
@@ -241,7 +247,10 @@ type separatorRepairs struct {
 //
 // Position decides which is which: in an object, once a value is complete, only a
 // comma or the closing brace may follow. The scan tracks strings and the container
-// it is in, and fails closed: anything it cannot place returns s unchanged.
+// it is in; anything it cannot place returns s unchanged. It fails closed so
+// that the text the caller's error describes is the text the backend wrote.
+// Trailing commas run first: a shape carrying both slips, such as {"a":1,]},
+// can be read by this scan only after that comma is gone.
 func repairSeparators(s string) (string, separatorRepairs) {
 	var (
 		out   = make([]byte, 0, len(s))
@@ -480,7 +489,9 @@ func (r repairs) any() bool {
 //
 // The scans run in order: inner quotes first, since an unescaped quote moves every
 // string boundary the later scans read; then invalid escapes; then trailing commas,
-// which precede the separator scan.
+// which precede the separator scan. Invalid escapes follow inner quotes so
+// that a quote the first scan escaped is a valid escape the second leaves
+// alone.
 func repairVerdict(text string, priorFindingIDs []string, cause error) (*verdict.Result, repairs, bool) {
 	if !isJSONSyntaxError(cause) {
 		return nil, repairs{}, false
@@ -516,8 +527,10 @@ func isJSONSyntaxError(err error) bool {
 // warnRepairedVerdict reports a repair on stderr and saves the backend's output
 // for the operator, as warnExtractedVerdict does. The run succeeds, so without
 // both the tolerance would be invisible, and the saved bytes are the only record
-// that the backend wrote invalid JSON. raw is the unparseable text, not the
-// repaired text om accepted, since the bytes that failed are what can be checked.
+// that the backend wrote invalid JSON. Each shape is announced separately
+// because each names something different to look for in the saved bytes. raw
+// is the unparseable text, not the repaired text om accepted, since the bytes
+// that failed are what can be checked.
 func warnRepairedVerdict(dir string, raw []byte, rep repairs, file string) {
 	if rep.quotes > 0 {
 		fmt.Fprintf(os.Stderr, "om: repaired verdict: escaped %d unescaped %s written inside a string value\n",

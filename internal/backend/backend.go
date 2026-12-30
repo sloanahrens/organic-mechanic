@@ -193,10 +193,13 @@ func runBackend(ctx context.Context, argv []string, dir, prompt string) (string,
 //
 // The ladder is the same for the request and the re-ask, so every tolerance
 // applies to both: bare JSON, then the object extracted from prose, then the
-// punctuation repair on that object. Extraction runs only on the way to a
-// failure, so bare JSON keeps its silent path. file is the artifact this
-// answer's bytes are saved under, so the request's and the re-ask's never
-// overwrite each other.
+// punctuation repair on that object. The repair works on the extracted object
+// because that is the text om could not read: extraction finds the one object
+// whenever its braces balance, and neither a trailing comma nor a stray
+// bracket unbalances braces. Extraction runs only on the way to a failure, so
+// bare JSON keeps its silent path. file is the artifact this answer's bytes
+// are saved under, so the request's and the re-ask's never overwrite each
+// other.
 func readVerdict(name, out, rawDir, file string, priorFindingIDs []string) (*verdict.Result, error) {
 	res, err := parseVerdict(out, priorFindingIDs)
 	if err == nil {
@@ -205,7 +208,9 @@ func readVerdict(name, out, rawDir, file string, priorFindingIDs []string) (*ver
 	}
 	// Parse rejected the output as written. Offer it the one reading the
 	// backends actually mean: the document wrapped in prose. The wrapper is
-	// not a different document, so it is read through rather than reported.
+	// not a different document. Extraction is attempted only on the way to a
+	// failure, so bare JSON keeps its silent path, and a wrapped answer is
+	// announced rather than quietly accommodated.
 	obj, offsets, ok := extractSingleJSONObject([]byte(out))
 	if !ok {
 		// No document in there, or more than one: the output as written is
@@ -858,8 +863,10 @@ func stderrTail(s string) string {
 // output: a document wrapped in a fence is the requested document in a wrapper,
 // not a different one. Only that shape is unwrapped, a fence whose opening line
 // is at most a language tag and whose last non-blank line is a bare closing
-// fence. Anything else is left as written; a fence inside prose is read out by
-// extraction (see readVerdict).
+// fence. Anything else is left as written, so what the caller sees is still
+// the backend's own bytes. Only the fence alone is unwrapped here because
+// that is the shape where nothing has to be guessed. A fence inside prose is
+// read out by extraction (see readVerdict).
 func unfence(out string) string {
 	trimmed := strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n")
 	if !strings.HasPrefix(trimmed, "```") {
