@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "mktemp:", err)
 		os.Exit(1)
 	}
+	// Open the stub's sources before building it. The test cache keys on
+	// files this process opens, not on what the go build subprocess reads, so
+	// without this a change to the stub alone would leave an earlier cached
+	// result green.
+	if err := openGoFiles("testdata/stub"); err != nil {
+		fmt.Fprintf(os.Stderr, "declare inputs under testdata/stub: %v\n", err)
+		os.RemoveAll(dir)
+		os.Exit(1)
+	}
 	stubPath = filepath.Join(dir, "stub")
 	build := exec.Command("go", "build", "-o", stubPath, "./testdata/stub")
 	out, err := build.CombinedOutput()
@@ -43,6 +53,25 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
+}
+
+// openGoFiles opens every Go source under root so the test cache sees a
+// change to code this package builds and execs but does not import. Only the
+// open matters: the bytes are not read for their content.
+func openGoFiles(root string) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	})
 }
 
 // artifacts pins a run's backend-output artifacts to a temp dir of the test's
