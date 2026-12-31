@@ -74,6 +74,37 @@ func openGoFiles(root string) error {
 	})
 }
 
+func TestOpenGoFiles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		link string // a dangling symlink made in the case's directory
+		root string // joined to the case's directory
+		ok   bool
+	}{
+		{name: "a root that does not exist", root: "absent"},
+		{name: "a Go source that cannot be opened", link: "bad.go"},
+		{name: "a file that is not Go source is left alone", link: "bad.txt", ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if tc.link != "" {
+				if err := os.Symlink("gone", filepath.Join(dir, tc.link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := openGoFiles(filepath.Join(dir, tc.root))
+			if tc.ok && err != nil {
+				t.Fatalf("openGoFiles = %v, want nil", err)
+			}
+			if !tc.ok && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("openGoFiles = %v, want a not-exist error", err)
+			}
+		})
+	}
+}
+
 // artifacts pins a run's backend-output artifacts to a temp dir of the test's
 // own. Run takes the directory as an argument (Options.RawDir), so a test that
 // cares where the bytes went passes that dir itself; this is the choice for
