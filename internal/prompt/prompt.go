@@ -95,6 +95,13 @@ const (
 	priorFindingsAcceptedSchema = `, "accepted": [{"id": <id>, "quote": <text>}]`
 )
 
+// alarmingBranchClause is appended to the rubric line of the criterion named
+// "alarming-branch". A passing run never reaches a test's own t.Error or
+// t.Fatal line, so calling one an undriven failing branch asks for a test no
+// seat can write; the clause lives in the prompt, not DefaultRubric, because
+// each rig's .om.json replaces the default list with its own.
+const alarmingBranchClause = "Not a finding under this criterion: an undriven t.Error or t.Fatal line in a _test.go file, a helper that only calls them, or a test's own setup failure; no passing run reaches it. A comparison with a fixed value or an empty-list check inside the assertion's condition is part of the assertion. Still a finding: a scan, parse or classify step written in a _test.go file (a function or inline in the test) that no case feeds an input it should report."
+
 // depthInstructions maps each review depth to its effort framing.
 var depthInstructions = map[config.Depth]string{
 	config.DepthQuick: "Scan for serious problems only: correctness bugs, security issues, and " +
@@ -143,6 +150,14 @@ func Assemble(in Input) (string, error) {
 			if c.Guidance != "" {
 				b.WriteString(": ")
 				b.WriteString(c.Guidance)
+			}
+			if c.Name == "alarming-branch" {
+				if c.Guidance == "" {
+					b.WriteString(": ")
+				} else {
+					b.WriteString(" ")
+				}
+				b.WriteString(alarmingBranchClause)
 			}
 			b.WriteString("\n")
 		}

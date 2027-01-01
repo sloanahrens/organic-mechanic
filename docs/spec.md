@@ -128,7 +128,7 @@ Sources, highest first: flags, `.om.json` at the reviewed repository's root, the
 | `depth` | `quick`, `standard` or `deep` | `standard` |
 | `backend` | Reviewer argv. Operator config only | the confined `claude` argv above |
 | `timeout` | Positive whole seconds per backend run | `300` |
-| `rubric` | List of `{name, weight, guidance?}`; `name` required, `weight` positive. A `rubric` in either file replaces the default list entirely | two built-in criteria, `fail-open-branch` and `alarming-branch` (`DefaultRubric`) |
+| `rubric` | List of `{name, weight, guidance?}`; `name` required, `weight` positive. A `rubric` in either file replaces the default list entirely. A criterion named `alarming-branch` gets the prompt's "Not a finding under this criterion" clause appended after its guidance (after `: ` when guidance is empty), so an undriven `t.Error` or `t.Fatal` line in a `_test.go` file is not a finding while a scan, parse or classify step written in a test file that no case feeds still is | two built-in criteria, `fail-open-branch` and `alarming-branch` (`DefaultRubric`) |
 | `context`, `context_file` | Repository context, inline or as a path inside the repo root (a path that escapes it by traversal or symlink is rejected); set at most one. A missing `context_file` is an execution error | empty |
 | `commit_log_max_bytes` | Byte budget of the commit-messages section | `8192` |
 | `history_man` | `{"binary": "hm", "timeout": 30, "max_chars": 12000}`, any field optional. Operator config only (ignored with a warning in `.om.json`: it names a program om runs) | absent (off) |

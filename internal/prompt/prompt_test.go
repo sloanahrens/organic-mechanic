@@ -997,6 +997,85 @@ func TestPromptNamesTheClasses(t *testing.T) {
 	}
 }
 
+// omNPI4Diff is the shape of the reviewed test file: a table test whose
+// t.Errorf compares got against tc.want, and a t.Fatalf after a failed
+// exec.Command("go", "list", ...). No passing run reaches either line.
+const omNPI4Diff = `diff --git a/internal/foo/foo_test.go b/internal/foo/foo_test.go
+index 1111111..2222222 100644
+--- a/internal/foo/foo_test.go
++++ b/internal/foo/foo_test.go
+@@ -1,5 +1,27 @@
+ package foo
+
++func TestListsModuleRoot(t *testing.T) {
++	for _, tc := range cases {
++		if got := listsModuleRoot(tc.deps); got != tc.want {
++			t.Errorf("listsModuleRoot(%v) = %v, want %v", tc.deps, got, tc.want)
++		}
++	}
++}
++
++func TestModuleRoot(t *testing.T) {
++	out, err := exec.Command("go", "list", "-m").Output()
++	if err != nil {
++		t.Fatalf("go list: %v", err)
++	}
++	if !listsModuleRoot([]byte(out)) {
++		t.Error("module root not reported")
++	}
++}
++
+ func Greet(name string) string {
+ 	return "hello, " + name
+ }
+`
+
+// TestAssembleAlarmingBranchClause pins the clause Assemble appends to the
+// alarming-branch rubric line: an undriven t.Error or t.Fatal is not a finding
+// under that criterion, while a scan step written in a test file still is. A
+// rubric without the criterion is unchanged and carries no clause.
+func TestAssembleAlarmingBranchClause(t *testing.T) {
+	t.Parallel()
+	const clause = "Not a finding under this criterion: an undriven t.Error or t.Fatal line in a _test.go file, a helper that only calls them, or a test's own setup failure; no passing run reaches it. A comparison with a fixed value or an empty-list check inside the assertion's condition is part of the assertion. Still a finding: a scan, parse or classify step written in a _test.go file (a function or inline in the test) that no case feeds an input it should report."
+	const guidance = "Any check, guard, probe or alarm needs a test that drives its failing branch."
+	diff := &gitdiff.Result{Text: omNPI4Diff, Files: []string{"internal/foo/foo_test.go"}}
+	cases := []struct {
+		name     string
+		rubric   []config.Criterion
+		wantLine string
+		want     bool
+	}{
+		{"with_guidance", []config.Criterion{
+			{Name: "correctness", Weight: 2, Guidance: "Logic errors outrank all else."},
+			{Name: "alarming-branch", Weight: 3, Guidance: guidance},
+		}, "- alarming-branch (weight 3): " + guidance + " " + clause, true},
+		{"without_criterion", []config.Criterion{
+			{Name: "correctness", Weight: 2, Guidance: "Logic errors outrank all else."},
+		}, "", false},
+		{"empty_guidance", []config.Criterion{
+			{Name: "alarming-branch", Weight: 3},
+		}, "- alarming-branch (weight 3): " + clause, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: tc.rubric, Diff: diff})
+			if err != nil {
+				t.Fatalf("Assemble: %v", err)
+			}
+			if !tc.want {
+				if strings.Contains(got, clause) {
+					t.Errorf("prompt carries the clause with no alarming-branch criterion:\n%s", got)
+				}
+				return
+			}
+			if !strings.Contains(got, "\n"+tc.wantLine+"\n") {
+				t.Errorf("prompt lacks the alarming-branch rubric line %q:\n%s", tc.wantLine, got)
+			}
+		})
+	}
+}
+
 // TestPromptStatesProcessSeverityRule pins the class "process" severity rule
 // as the prompt states: only a minor process finding is reported at
 // info, so a major or critical one keeps its severity, as the code does.
