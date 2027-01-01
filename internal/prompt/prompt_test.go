@@ -396,20 +396,21 @@ func TestAssembleBlankHistoryIsNoHistory(t *testing.T) {
 }
 
 // TestAssembleSpellsOutLineAsIntegerOrOmitted pins the schema's "line"
-// member: the prompt asks for an integer, or no key at all when the
-// finding is not about one line, with the function or symbol named in the
-// detail instead. om reads a symbol there rather than failing the review —
-// which is exactly why the prompt has to say what the field is for: the
-// reviews that needed that read were reviewers naming a location in a field
-// that cannot hold one.
+// member: the prompt asks for an integer line on every finding — the line of
+// the file at fault, or for removed code the line where it was removed — and
+// names the fallback when no single line is at fault: the first line of the
+// changed hunk the finding is about, with the function or symbol also named
+// in the detail. The key is omitted only when the finding is about no changed
+// file. A finding that comes back without a line is still accepted, kept and
+// counted as it is today; this pins what the prompt asks for.
 func TestAssembleSpellsOutLineAsIntegerOrOmitted(t *testing.T) {
 	got, err := Assemble(Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
 	for _, want := range []string{
-		`"line": <integer: line in that file, or omit the key when the finding is not about one line>`,
-		"when the finding is not about one line, name the function or symbol there instead",
+		`"line": <integer: always give it: the line of that file at fault, or for removed code the line where it was removed; when no single line is at fault (a missing check, test or file), the first line of the changed hunk the finding is about; omit the key only when the finding is about no changed file>,`,
+		`"detail": <string: what is wrong and why it matters; when no single line is at fault, name the function or symbol too>`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt does not contain %q; tail:\n%s", want, tail(got, 400))
