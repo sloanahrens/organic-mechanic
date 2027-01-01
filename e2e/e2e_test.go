@@ -5,6 +5,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	omsource "github.com/sloanahrens/organic-mechanic"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
@@ -59,6 +61,7 @@ func TestMain(m *testing.M) {
 func TestBuildSourcesAreEmbedded(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
+		"go.mod",
 		"cmd/om/main.go",
 		"internal/backend/testdata/stub/main.go",
 	} {
@@ -69,6 +72,71 @@ func TestBuildSourcesAreEmbedded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestShippedBinaryDoesNotCarrySources keeps a non-test package from importing
+// omsource, which would embed om's whole source tree into the shipped binary.
+// It lists the packages cmd/om depends on and fails if the module root package
+// is among them.
+func TestShippedBinaryDoesNotCarrySources(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "../cmd/om")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("go list -deps ../cmd/om: %v: %s", err, exit.Stderr)
+		}
+		t.Fatalf("go list -deps ../cmd/om: %v", err)
+	}
+	cases := []struct {
+		name string
+		deps string
+		want bool
+	}{
+		{
+			name: "module root among other packages",
+			deps: "fmt\ngithub.com/sloanahrens/organic-mechanic\ngithub.com/sloanahrens/organic-mechanic/internal/verdict\n",
+			want: true,
+		},
+		{
+			name: "only subpackages",
+			deps: "github.com/sloanahrens/organic-mechanic/cmd/om\ngithub.com/sloanahrens/organic-mechanic/internal/verdict\n",
+			want: false,
+		},
+		{
+			name: "empty",
+			deps: "",
+			want: false,
+		},
+		{
+			name: "cmd/om dependencies",
+			deps: string(out),
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := listsModuleRoot(tc.deps); got != tc.want {
+				t.Errorf("listsModuleRoot(%q) = %v, want %v", tc.deps, got, tc.want)
+			}
+		})
+	}
+}
+
+// listsModuleRoot reports whether deps, the line-per-package output of
+// go list -deps, contains the module root package itself.
+func listsModuleRoot(deps string) bool {
+	for _, line := range strings.Split(deps, "\n") {
+		if line == "github.com/sloanahrens/organic-mechanic" {
+			return true
+		}
+	}
+	return false
 }
 
 // git runs a git command in dir with a fixed identity so fixtures never
