@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	omsource "github.com/sloanahrens/organic-mechanic"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
@@ -51,43 +52,20 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// declareInputs opens every Go source under root, so the test cache sees a
-// change to code this package builds and execs but does not import. Only the
-// open matters: the bytes are not read for their content.
-func declareInputs(root string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		return f.Close()
-	})
-}
-
-// TestBuildInputsAreDeclared opens om's build inputs so Go's test cache keys
-// this package's result on them. It must be a test, not TestMain: the cache
-// records the files a test process opens only once the run has started, inside
-// m.Run, so opens made before it go unrecorded and a change to om's own source
-// would leave an earlier end-to-end pass cached and green. This package
-// imports only internal/verdict, while the om binary built from ../cmd/om and
-// the stub backend built from ../internal are exec'd, so these reads are what
-// tie the cached result to the source they run.
-func TestBuildInputsAreDeclared(t *testing.T) {
+// TestBuildSourcesAreEmbedded reads om's sources from the copy embedded in
+// this test binary. Reading omsource.Files here is what keeps those sources in
+// the binary, so Go's cache keys every e2e result, filtered runs included, on
+// the code the subprocess binaries are built from.
+func TestBuildSourcesAreEmbedded(t *testing.T) {
 	t.Parallel()
-	for _, input := range []struct{ name, root string }{
-		{"cmd/om", "../cmd/om"},
-		{"internal", "../internal"},
+	for _, name := range []string{
+		"cmd/om/main.go",
+		"internal/backend/testdata/stub/main.go",
 	} {
-		t.Run(input.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if err := declareInputs(input.root); err != nil {
-				t.Errorf("declare inputs under %s: %v", input.root, err)
+			if _, err := omsource.Files.ReadFile(name); err != nil {
+				t.Errorf("embedded source %s: %v", name, err)
 			}
 		})
 	}
