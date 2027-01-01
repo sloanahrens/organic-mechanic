@@ -3,11 +3,11 @@ package backend
 import (
 	"bytes"
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,19 +27,25 @@ import (
 // TestMain from testdata/stub.
 var stubPath string
 
+// stubSources holds the stub's sources in the test binary, so a change to the
+// stub reruns this package: the go test cache keys on the binary's content.
+// The stub imports only the standard library, so this directory is all of its
+// source. TestStubSourcesAreEmbedded reads the variable, which keeps it in.
+//
+//go:embed testdata/stub
+var stubSources embed.FS
+
+func TestStubSourcesAreEmbedded(t *testing.T) {
+	t.Parallel()
+	if _, err := stubSources.ReadFile("testdata/stub/main.go"); err != nil {
+		t.Fatalf("stubSources.ReadFile(testdata/stub/main.go) = %v, want the stub source", err)
+	}
+}
+
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "om-backend-test")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mktemp:", err)
-		os.Exit(1)
-	}
-	// Open the stub's sources before building it. The test cache keys on
-	// files this process opens, not on what the go build subprocess reads, so
-	// without this a change to the stub alone would leave an earlier cached
-	// result green.
-	if err := openGoFiles("testdata/stub"); err != nil {
-		fmt.Fprintf(os.Stderr, "declare inputs under testdata/stub: %v\n", err)
-		os.RemoveAll(dir)
 		os.Exit(1)
 	}
 	stubPath = filepath.Join(dir, "stub")
@@ -53,56 +59,6 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
-}
-
-// openGoFiles opens every Go source under root so the test cache sees a
-// change to code this package builds and execs but does not import. Only the
-// open matters: the bytes are not read for their content.
-func openGoFiles(root string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		return f.Close()
-	})
-}
-
-func TestOpenGoFiles(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		link string // a dangling symlink made in the case's directory
-		root string // joined to the case's directory
-		ok   bool
-	}{
-		{name: "a root that does not exist", root: "absent"},
-		{name: "a Go source that cannot be opened", link: "bad.go"},
-		{name: "a file that is not Go source is left alone", link: "bad.txt", ok: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			if tc.link != "" {
-				if err := os.Symlink("gone", filepath.Join(dir, tc.link)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err := openGoFiles(filepath.Join(dir, tc.root))
-			if tc.ok && err != nil {
-				t.Fatalf("openGoFiles = %v, want nil", err)
-			}
-			if !tc.ok && !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("openGoFiles = %v, want a not-exist error", err)
-			}
-		})
-	}
 }
 
 // artifacts pins a run's backend-output artifacts to a temp dir of the test's
