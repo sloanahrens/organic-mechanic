@@ -3,6 +3,7 @@ package backend
 import (
 	"bytes"
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,21 @@ import (
 // stubPath is the stub backend binary, built once for the package by
 // TestMain from testdata/stub.
 var stubPath string
+
+// stubSources holds the stub's sources in the test binary, so a change to the
+// stub reruns this package: the go test cache keys on the binary's content.
+// The stub imports only the standard library, so this directory is all of its
+// source. TestStubSourcesAreEmbedded reads the variable, which keeps it in.
+//
+//go:embed testdata/stub
+var stubSources embed.FS
+
+func TestStubSourcesAreEmbedded(t *testing.T) {
+	t.Parallel()
+	if _, err := stubSources.ReadFile("testdata/stub/main.go"); err != nil {
+		t.Fatalf("stubSources.ReadFile(testdata/stub/main.go) = %v, want the stub source", err)
+	}
+}
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "om-backend-test")
