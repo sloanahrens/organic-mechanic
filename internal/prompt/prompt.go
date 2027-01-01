@@ -560,12 +560,15 @@ func fencedTrustBoundary(s sources) string {
 // optional), but a backend that *was* asked and follows only this terminal,
 // most-explicit schema would omit it if it were never shown here.
 //
-// The "line" member is spelled out as an integer or omitted, with the
-// function or symbol named in the detail instead. om reads a symbolic
-// location there rather than failing the review (see verdict.readLine), but
-// asking for the integer is what keeps the field from being used for
-// something it cannot hold: the reviews that motivated the tolerance were
-// reviewers with no line to name, writing one anyway.
+// The "line" member asks for an integer on every finding: the line of the
+// file at fault, or for removed code the line where it was removed. When no
+// single line is at fault (a missing check, test or file) it asks for the
+// first line of the changed hunk the finding is about, and the detail names
+// the function or symbol too; the key is omitted only when the finding is
+// about no changed file. om still reads a finding with no line, or with a
+// symbolic location there, rather than failing the review (see
+// verdict.readLine) and keeps it as it is today: this changes what the prompt
+// asks for, not what om accepts.
 func responseFormat(withPriorFindings, withAccepted bool) string {
 	var b strings.Builder
 	b.WriteString(`
@@ -583,9 +586,9 @@ no code fences. Schema:
       "severity": <"critical", "major", "minor", or "info">,
       "class": <"behaviour", "design", "missing_test", "test_style", "comment", or "process">,
       "path": <string: file the finding is in>,
-      "line": <integer: line in that file, or omit the key when the finding is not about one line>,
+      "line": <integer: always give it: the line of that file at fault, or for removed code the line where it was removed; when no single line is at fault (a missing check, test or file), the first line of the changed hunk the finding is about; omit the key only when the finding is about no changed file>,
       "title": <string: short name of the issue>,
-      "detail": <string: what is wrong and why it matters; when the finding is not about one line, name the function or symbol there instead>
+      "detail": <string: what is wrong and why it matters; when no single line is at fault, name the function or symbol too>
     }
   ]`)
 	if withPriorFindings {

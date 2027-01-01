@@ -93,9 +93,9 @@ no code fences. Schema:
       "severity": <"critical", "major", "minor", or "info">,
       "class": <"behaviour", "design", "missing_test", "test_style", "comment", or "process">,
       "path": <string: file the finding is in>,
-      "line": <integer: line in that file, or omit the key when the finding is not about one line>,
+      "line": <integer: always give it: the line of that file at fault, or for removed code the line where it was removed; when no single line is at fault (a missing check, test or file), the first line of the changed hunk the finding is about; omit the key only when the finding is about no changed file>,
       "title": <string: short name of the issue>,
-      "detail": <string: what is wrong and why it matters; when the finding is not about one line, name the function or symbol there instead>
+      "detail": <string: what is wrong and why it matters; when no single line is at fault, name the function or symbol too>
     }
   ]
 }
