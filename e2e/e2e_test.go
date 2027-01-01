@@ -5,6 +5,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	omsource "github.com/sloanahrens/organic-mechanic"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
@@ -78,15 +80,60 @@ func TestBuildSourcesAreEmbedded(t *testing.T) {
 // is among them.
 func TestShippedBinaryDoesNotCarrySources(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command("go", "list", "-deps", "../cmd/om")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "../cmd/om")
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go list -deps ../cmd/om: %v", err)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	if listsModuleRoot(string(out)) {
+		t.Errorf("cmd/om depends on the module root package, which embeds om's sources into the shipped binary")
+	}
+}
+
+// listsModuleRoot reports whether deps, the line-per-package output of
+// go list -deps, contains the module root package itself.
+func listsModuleRoot(deps string) bool {
+	for _, line := range strings.Split(deps, "\n") {
 		if line == "github.com/sloanahrens/organic-mechanic" {
-			t.Errorf("cmd/om depends on the module root package %s, which embeds om's sources into the shipped binary", line)
+			return true
 		}
+	}
+	return false
+}
+
+func TestListsModuleRoot(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		deps string
+		want bool
+	}{
+		{
+			name: "module root among other packages",
+			deps: "fmt\ngithub.com/sloanahrens/organic-mechanic\ngithub.com/sloanahrens/organic-mechanic/internal/verdict\n",
+			want: true,
+		},
+		{
+			name: "only subpackages",
+			deps: "github.com/sloanahrens/organic-mechanic/cmd/om\ngithub.com/sloanahrens/organic-mechanic/internal/verdict\n",
+			want: false,
+		},
+		{
+			name: "empty",
+			deps: "",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := listsModuleRoot(tc.deps); got != tc.want {
+				t.Errorf("listsModuleRoot(%q) = %v, want %v", tc.deps, got, tc.want)
+			}
+		})
 	}
 }
 
