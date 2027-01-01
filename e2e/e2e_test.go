@@ -59,6 +59,7 @@ func TestMain(m *testing.M) {
 func TestBuildSourcesAreEmbedded(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
+		"go.mod",
 		"cmd/om/main.go",
 		"internal/backend/testdata/stub/main.go",
 	} {
@@ -68,6 +69,24 @@ func TestBuildSourcesAreEmbedded(t *testing.T) {
 				t.Errorf("embedded source %s: %v", name, err)
 			}
 		})
+	}
+}
+
+// TestShippedBinaryDoesNotCarrySources keeps a non-test package from importing
+// omsource, which would embed om's whole source tree into the shipped binary.
+// It lists the packages cmd/om depends on and fails if the module root package
+// is among them.
+func TestShippedBinaryDoesNotCarrySources(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("go", "list", "-deps", "../cmd/om")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list -deps ../cmd/om: %v", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if line == "github.com/sloanahrens/organic-mechanic" {
+			t.Errorf("cmd/om depends on the module root package %s, which embeds om's sources into the shipped binary", line)
+		}
 	}
 }
 
