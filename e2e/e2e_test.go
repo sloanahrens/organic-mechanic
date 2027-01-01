@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	omsource "github.com/sloanahrens/organic-mechanic"
 	"github.com/sloanahrens/organic-mechanic/internal/verdict"
 )
 
@@ -32,19 +33,6 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mktemp:", err)
 		os.Exit(1)
-	}
-	// Declare the build inputs to Go's test cache. The binaries below are
-	// built here from ../cmd/om and ../internal, which this package execs but
-	// does not import, so without reading them a change to om's own source
-	// would leave this package's earlier result cached and green. Reading a
-	// source file is what the cache keys on, so this is a cheap pass over the
-	// tree, not a rebuild (test-engineering rule 6).
-	for _, root := range []string{"../cmd/om", "../internal"} {
-		if err := declareInputs(root); err != nil {
-			fmt.Fprintf(os.Stderr, "declare inputs under %s: %v\n", root, err)
-			os.RemoveAll(dir)
-			os.Exit(1)
-		}
 	}
 	omPath = filepath.Join(dir, "om")
 	stubPath = filepath.Join(dir, "stub")
@@ -64,23 +52,23 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// declareInputs opens every Go source under root, so the test cache sees a
-// change to code this package builds and execs but does not import. Only the
-// open matters: the bytes are not read for their content.
-func declareInputs(root string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		return f.Close()
-	})
+// TestBuildSourcesAreEmbedded reads om's sources from the copy embedded in
+// this test binary. Reading omsource.Files here is what keeps those sources in
+// the binary, so Go's cache keys every e2e result, filtered runs included, on
+// the code the subprocess binaries are built from.
+func TestBuildSourcesAreEmbedded(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"cmd/om/main.go",
+		"internal/backend/testdata/stub/main.go",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := omsource.Files.ReadFile(name); err != nil {
+				t.Errorf("embedded source %s: %v", name, err)
+			}
+		})
+	}
 }
 
 // git runs a git command in dir with a fixed identity so fixtures never
