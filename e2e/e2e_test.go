@@ -33,19 +33,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "mktemp:", err)
 		os.Exit(1)
 	}
-	// Declare the build inputs to Go's test cache. The binaries below are
-	// built here from ../cmd/om and ../internal, which this package execs but
-	// does not import, so without reading them a change to om's own source
-	// would leave this package's earlier result cached and green. Reading a
-	// source file is what the cache keys on, so this is a cheap pass over the
-	// tree, not a rebuild (test-engineering rule 6).
-	for _, root := range []string{"../cmd/om", "../internal"} {
-		if err := declareInputs(root); err != nil {
-			fmt.Fprintf(os.Stderr, "declare inputs under %s: %v\n", root, err)
-			os.RemoveAll(dir)
-			os.Exit(1)
-		}
-	}
 	omPath = filepath.Join(dir, "om")
 	stubPath = filepath.Join(dir, "stub")
 	for target, pkg := range map[string]string{
@@ -81,6 +68,29 @@ func declareInputs(root string) error {
 		}
 		return f.Close()
 	})
+}
+
+// TestBuildInputsAreDeclared opens om's build inputs so Go's test cache keys
+// this package's result on them. It must be a test, not TestMain: the cache
+// records the files a test process opens only once the run has started, inside
+// m.Run, so opens made before it go unrecorded and a change to om's own source
+// would leave an earlier end-to-end pass cached and green. This package
+// imports only internal/verdict, while the om binary built from ../cmd/om and
+// the stub backend built from ../internal are exec'd, so these reads are what
+// tie the cached result to the source they run.
+func TestBuildInputsAreDeclared(t *testing.T) {
+	t.Parallel()
+	for _, input := range []struct{ name, root string }{
+		{"cmd/om", "../cmd/om"},
+		{"internal", "../internal"},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			t.Parallel()
+			if err := declareInputs(input.root); err != nil {
+				t.Errorf("declare inputs under %s: %v", input.root, err)
+			}
+		})
+	}
 }
 
 // git runs a git command in dir with a fixed identity so fixtures never
