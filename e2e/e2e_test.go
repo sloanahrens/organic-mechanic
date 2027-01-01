@@ -86,26 +86,12 @@ func TestShippedBinaryDoesNotCarrySources(t *testing.T) {
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("go list -deps ../cmd/om: %v: %s", err, exit.Stderr)
+		}
 		t.Fatalf("go list -deps ../cmd/om: %v", err)
 	}
-	if listsModuleRoot(string(out)) {
-		t.Errorf("cmd/om depends on the module root package, which embeds om's sources into the shipped binary")
-	}
-}
-
-// listsModuleRoot reports whether deps, the line-per-package output of
-// go list -deps, contains the module root package itself.
-func listsModuleRoot(deps string) bool {
-	for _, line := range strings.Split(deps, "\n") {
-		if line == "github.com/sloanahrens/organic-mechanic" {
-			return true
-		}
-	}
-	return false
-}
-
-func TestListsModuleRoot(t *testing.T) {
-	t.Parallel()
 	cases := []struct {
 		name string
 		deps string
@@ -126,6 +112,11 @@ func TestListsModuleRoot(t *testing.T) {
 			deps: "",
 			want: false,
 		},
+		{
+			name: "cmd/om dependencies",
+			deps: string(out),
+			want: false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,6 +126,17 @@ func TestListsModuleRoot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// listsModuleRoot reports whether deps, the line-per-package output of
+// go list -deps, contains the module root package itself.
+func listsModuleRoot(deps string) bool {
+	for _, line := range strings.Split(deps, "\n") {
+		if line == "github.com/sloanahrens/organic-mechanic" {
+			return true
+		}
+	}
+	return false
 }
 
 // git runs a git command in dir with a fixed identity so fixtures never
