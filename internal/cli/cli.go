@@ -472,8 +472,8 @@ func runReview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		for _, line := range res.AdoptPriorIDs() {
 			fmt.Fprintf(stderr, "om: %s\n", line)
 		}
-		// An accepted prior finding holds only if its quote is in the work item.
-		for _, line := range res.CheckAccepted(work) {
+		// Accepted holds only when the quote is in the work item or names the finding in the record.
+		for _, line := range res.CheckAccepted(work, decisions) {
 			fmt.Fprintf(stderr, "om: %s\n", line)
 		}
 	}

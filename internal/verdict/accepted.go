@@ -22,17 +22,20 @@ func workItemDescription(workItem string) string {
 	return workItem
 }
 
-// CheckAccepted keeps an accepted entry only when its trimmed quote is at least
-// 30 characters and appears verbatim in the work item description, above
-// decisionCommentsHeading. Every other entry moves to Unresolved, and every
-// entry does when workItem is blank. It returns one line per entry moved,
-// naming its id and why.
-func (r *Result) CheckAccepted(workItem string) []string {
+// CheckAccepted keeps an accepted entry when its trimmed quote is at least 30
+// characters and appears verbatim in the work item description, above
+// decisionCommentsHeading, or verbatim in decisions (the --context-file text)
+// while containing the entry's own finding id. The id binds a waiver to the
+// finding it names; work item comments never count. Every other entry moves to
+// Unresolved, and every entry does when workItem is blank; a blank decisions
+// text adds no source. It returns one line per entry moved, naming its id and why.
+func (r *Result) CheckAccepted(workItem, decisions string) []string {
 	p := r.PriorFindings
 	if p == nil {
 		return nil
 	}
 	description := workItemDescription(workItem)
+	record := strings.TrimSpace(decisions)
 	var lines []string
 	var kept []AcceptedFinding
 	for _, a := range p.Accepted {
@@ -43,15 +46,21 @@ func (r *Result) CheckAccepted(workItem string) []string {
 			why = "no work item text to check the quote against"
 		case utf8.RuneCountInString(quote) < 30:
 			why = "quote is under 30 characters"
-		case !strings.Contains(description, quote):
-			if strings.Contains(workItem, quote) {
-				why = "quote is only in the comments"
-			} else {
-				why = "quote is not verbatim in the work item"
-			}
-		default:
+		case strings.Contains(description, quote):
 			kept = append(kept, a)
 			continue
+		case record != "" && strings.Contains(record, quote):
+			if a.ID != "" && strings.Contains(quote, a.ID) {
+				kept = append(kept, a)
+				continue
+			}
+			why = "quote from the context file does not name the finding"
+		case strings.Contains(workItem, quote):
+			why = "quote is only in the comments"
+		case record != "":
+			why = "quote is not verbatim in the work item or the context file"
+		default:
+			why = "quote is not verbatim in the work item"
 		}
 		p.Unresolved = append(p.Unresolved, a.ID)
 		lines = append(lines, fmt.Sprintf("accepted prior finding %s moved to unresolved: %s", a.ID, why))

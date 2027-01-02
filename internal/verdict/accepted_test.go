@@ -39,7 +39,7 @@ func TestAcceptedQuoteCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := &Result{PriorFindings: &PriorFindingsSummary{Accepted: tc.accepted}}
-			lines := r.CheckAccepted(tc.work)
+			lines := r.CheckAccepted(tc.work, "")
 			var kept []string
 			for _, a := range r.PriorFindings.Accepted {
 				kept = append(kept, a.ID)
@@ -103,5 +103,48 @@ func TestParseWithPriorFindingsAccepted(t *testing.T) {
 	}
 	if out, _ := json.Marshal(r.PriorFindings); strings.Contains(string(out), "accepted") {
 		t.Errorf("PriorFindings JSON carries accepted with none given: %s", out)
+	}
+}
+
+// TestAcceptedContextFileQuote: a context quote closes the finding only with its own id; comments never close it.
+func TestAcceptedContextFileQuote(t *testing.T) {
+	t.Parallel()
+	const withID = acceptedQuote + " (p1)"
+	const otherID = acceptedQuote + " (p9)"
+	const work = "Goal: ship.\n"
+	const comments = "Goal: ship.\n\n## Decision comments\n\n> ACCEPTED-RISK: " + withID + "\n"
+	const record = "- ACCEPTED-RISK: " + withID + "\n"
+	cases := []struct {
+		name, work, decisions, id, quote, wantWhy string
+		wantKept                                  bool
+	}{
+		{"context quote naming the finding is kept", work, record, "p1", withID, "", true},
+		{"context quote without the id moves", work, record, "p1", acceptedQuote, "does not name the finding", false},
+		{"quote naming another finding moves", work, record + "- ACCEPTED-RISK: " + otherID + "\n", "p1", otherID, "does not name the finding", false},
+		{"context quote not verbatim in the file moves", work, record, "p1", "the bead sanctions an unresolved issue (p1)", "not verbatim", false},
+		{"blank context adds no source", work, " \n", "p1", withID, "not verbatim in the work item", false},
+		{"work item comment alone does not close the finding", comments, "", "p1", withID, "only in the comments", false},
+		{"work item comment outside the context file does not close it", comments, "- ACCEPTED-RISK: another risk recorded here.\n", "p1", withID, "only in the comments", false},
+		{"blank work item moves even with a matching context quote", " \n", record, "p1", withID, "no work item text", false},
+		{"an empty finding id binds nothing", work, "- ACCEPTED-RISK: " + acceptedQuote + "\n", "", acceptedQuote, "does not name the finding", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &Result{PriorFindings: &PriorFindingsSummary{Accepted: []AcceptedFinding{{tc.id, tc.quote}}}}
+			lines := r.CheckAccepted(tc.work, tc.decisions)
+			if tc.wantKept {
+				if len(r.PriorFindings.Accepted) != 1 || len(r.PriorFindings.Unresolved) != 0 || len(lines) != 0 {
+					t.Errorf("kept %v, unresolved %v, lines %q; want kept", r.PriorFindings.Accepted, r.PriorFindings.Unresolved, lines)
+				}
+				return
+			}
+			if len(r.PriorFindings.Accepted) != 0 || !slices.Equal(r.PriorFindings.Unresolved, []string{tc.id}) {
+				t.Errorf("kept %v, unresolved %v; want %q unresolved", r.PriorFindings.Accepted, r.PriorFindings.Unresolved, tc.id)
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], tc.id) || !strings.Contains(lines[0], tc.wantWhy) {
+				t.Errorf("lines %q; want one line naming %q and saying %q", lines, tc.id, tc.wantWhy)
+			}
+		})
 	}
 }

@@ -847,6 +847,47 @@ func TestReworkRoundDecision(t *testing.T) {
 	})
 }
 
+// TestReworkRoundAcceptedFromContextFile: a prior major accepted by a quote
+// from --context-file naming it closes the round; work item comments do not.
+func TestReworkRoundAcceptedFromContextFile(t *testing.T) {
+	t.Parallel()
+	const id = "8b11894b003d"
+	const quote = "mounting the production cloud key is accepted (" + id + ")"
+	prior := writePriorFindings(t, `[{"id":"`+id+`","severity":"major","path":"greet.go","title":"wrong greeting"}]`)
+	answer := `{"score":0.85,"verdict":"approve","summary":"s","findings":[` +
+		`{"severity":"info","path":"greet.go","title":"a nit","detail":"d"}],` +
+		`"prior_findings":{"resolved":[],"unresolved":[],"regressed":[],"accepted":[{"id":"` + id + `","quote":"` + quote + `"}]}}`
+	comments := "Goal: ship.\n\n## Decision comments\n\n> ACCEPTED-RISK: " + quote + "\n"
+	cases := []struct {
+		name, bead, context, wantWhy string
+		want                         int
+	}{
+		{"quote naming the finding in the context file approves", "Goal: ship.\n", "- ACCEPTED-RISK: " + quote + "\n", "", 0},
+		{"same words only in the work item comments request changes", comments, "", "only in the comments", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			answerDir := t.TempDir()
+			writeFile(t, answerDir, "answer.json", answer)
+			path := filepath.Join(answerDir, "answer.json")
+			dir := initRepo(t, "", map[string]any{"backend": []string{stubPath, "file-answers", path, path}})
+			writeFile(t, dir, "bead.md", tc.bead)
+			args := []string{"review", "--branch", "feature", "--prior-findings", prior, "--bead-file", "bead.md"}
+			if tc.context != "" {
+				args = append(args, "--context-file", writeContextFile(t, dir, tc.context))
+			}
+			res := runOM(t, dir, "", args...)
+			if res.exit != tc.want {
+				t.Errorf("exit = %d, want %d\nstderr:\n%s", res.exit, tc.want, res.stderr)
+			}
+			if tc.wantWhy != "" && !strings.Contains(res.stderr, tc.wantWhy) {
+				t.Errorf("stderr should say %q:\n%s", tc.wantWhy, res.stderr)
+			}
+		})
+	}
+}
+
 // TestPriorFindingsDocumentedInHelp: gastown feature-detects flags from om's
 // help text, so a caller that can pass a rejected round's findings is one
 // that can see in the usage that it may. The rework round's consequence for
