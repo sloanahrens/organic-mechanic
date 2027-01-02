@@ -1092,6 +1092,40 @@ func TestPromptStatesProcessSeverityRule(t *testing.T) {
 	}
 }
 
+// TestPromptStatesBehaviourClaimRule pins the rule that a finding about how
+// code outside the diff behaves quotes the deciding definition, and says so
+// when it could not find one. A row per sentence keeps each asserted on its
+// own, so dropping either turns the test red.
+func TestPromptStatesBehaviourClaimRule(t *testing.T) {
+	t.Parallel()
+	got, err := Assemble(Input{Depth: config.DepthQuick, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	flat := strings.Join(strings.Fields(got), " ")
+	rows := []struct {
+		name string
+		want string
+	}{
+		{
+			"quote the definition that decides it",
+			`Before you report as "major" or "critical" a finding that rests on how code outside the diff behaves (what a value or fixture really is, or whether a caller or callee can produce the input you describe), open the definition that decides it, where the value is constructed or the input is produced, and quote that line in the finding's detail with its file and line.`,
+		},
+		{
+			"say so when the line was not found",
+			`If you did not find that line, say so in the detail.`,
+		},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if !strings.Contains(flat, row.want) {
+				t.Errorf("prompt does not state the behaviour-claim rule %q", row.want)
+			}
+		})
+	}
+}
+
 // TestAssemblePriorFindingsAcceptedFromContextFile: with a work item and a
 // context file the accepted offer adds the recorded decisions and accepted
 // risks and requires the finding's id; without one it is unchanged.
