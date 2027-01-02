@@ -4,7 +4,7 @@ BINARY := om
 GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -X main.version=$(GIT_COMMIT)
 
-.PHONY: build test lint gate install clean
+.PHONY: build test lint gate redbase-print install clean
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/om
@@ -25,6 +25,18 @@ lint:
 gate:
 	$(MAKE) lint
 	$(MAKE) test
+	$(MAKE) redbase-print
+
+# Prints the red-on-base check result for a land/* candidate; rejects nothing.
+redbase-print:
+	@case "$$GITHUB_REF" in refs/heads/land/*) \
+	  start=$$(date +%s); unshallow=; \
+	  if [ "$$(git rev-parse --is-shallow-repository)" = true ]; then unshallow=--unshallow; fi; \
+	  git fetch --no-tags $$unshallow origin +refs/heads/main:refs/remotes/origin/main && \
+	  GOPROXY="$$GITHUB_SERVER_URL/api/packages/$$GITHUB_REPOSITORY_OWNER/go,https://proxy.golang.org,direct" \
+	  GOPRIVATE=gt.local GONOPROXY=none GONOSUMDB=gt.local go run gt.local/testpolicy/cmd/redbase@v0.1.8; \
+	  echo "redbase-print: exit $$?, $$(( $$(date +%s) - start ))s, print only" ;; \
+	esac
 
 # Builds and installs the om binary, and nothing else. It used to gate the
 # install on a harness drift check; that refinery no longer exists, so on a
