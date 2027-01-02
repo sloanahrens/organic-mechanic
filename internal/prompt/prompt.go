@@ -270,6 +270,15 @@ func Assemble(in Input) (string, error) {
 	b.WriteString("outside the change; the detail then records it as file and line. A\n")
 	b.WriteString("claim om cannot confirm keeps the severity you gave it, so report the\n")
 	b.WriteString("severity the defect actually carries and search the checkout first.\n")
+	b.WriteString("\n")
+	// A finding about how code outside the diff behaves rests on a line the
+	// reviewer can open; the prompt asks for it as evidence, with no fallback.
+	b.WriteString("Before you report as \"major\" or \"critical\" a finding that rests on how\n")
+	b.WriteString("code outside the diff behaves (what a value or fixture really is, or\n")
+	b.WriteString("whether a caller or callee can produce the input you describe), open the\n")
+	b.WriteString("definition that decides it, where the value is constructed or the input\n")
+	b.WriteString("is produced, and quote that line in the finding's detail with its file\n")
+	b.WriteString("and line. If you did not find that line, say so in the detail.\n")
 
 	history := strings.TrimSpace(in.History)
 	criteria := strings.TrimSpace(in.Criteria)
