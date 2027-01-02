@@ -1091,3 +1091,33 @@ func TestPromptStatesProcessSeverityRule(t *testing.T) {
 		t.Errorf("prompt does not state the process severity rule %q", want)
 	}
 }
+
+// TestAssemblePriorFindingsAcceptedFromContextFile: with a work item and a
+// context file the accepted offer adds the recorded decisions and accepted
+// risks and requires the finding's id; without one it is unchanged.
+func TestAssemblePriorFindingsAcceptedFromContextFile(t *testing.T) {
+	t.Parallel()
+	in := Input{Depth: config.DepthStandard, Rubric: fixtureRubric, Diff: fixtureDiff, PriorFindings: fixturePriorFindings, Work: "Goal: ship."}
+	plain, err := Assemble(in)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	const old = `"accepted" is for a finding that still holds but that the work item states as a decision or limit.`
+	if !strings.Contains(oneLine(plain), old) || strings.Contains(plain, "recorded decisions and accepted risks") {
+		t.Errorf("prompt without a context file changed its accepted offer:\n%s", plain)
+	}
+	in.Decisions = fixtureDecisions
+	with, err := Assemble(in)
+	if err != nil {
+		t.Fatalf("Assemble with decisions: %v", err)
+	}
+	flat := oneLine(with)
+	if !strings.Contains(flat, `"accepted" is for a finding that still holds but that the work item states as a decision or limit, or that the recorded decisions and accepted risks accept; the quote may come from the recorded decisions and accepted risks and must then contain the finding's id.`) ||
+		!strings.Contains(flat, `from the recorded decisions and accepted risks when the quote contains the finding's id`) {
+		t.Errorf("prompt with a context file lacks the recorded-source offer:\n%s", with)
+	}
+	in.Decisions = " \n\t"
+	if blank, err := Assemble(in); err != nil || blank != plain {
+		t.Errorf("blank Decisions changed the prior findings prompt (err=%v)", err)
+	}
+}

@@ -92,6 +92,7 @@ type Input struct {
 const (
 	priorFindingsOutcomeWords   = "whether the current change resolved it, left it\nunresolved, or regressed it (fixed once, now reintroduced)"
 	priorFindingsAcceptedWords  = `"accepted" is for a finding that still holds but that the work item states as a decision or limit.`
+	priorFindingsAcceptedRecord = `"accepted" is for a finding that still holds but that the work item states as a decision or limit, or that the recorded decisions and accepted risks accept; the quote may come from the recorded decisions and accepted risks and must then contain the finding's id.`
 	priorFindingsAcceptedSchema = `, "accepted": [{"id": <id>, "quote": <text>}]`
 )
 
@@ -175,6 +176,7 @@ func Assemble(in Input) (string, error) {
 	}
 
 	work := strings.TrimSpace(in.Work)
+	decisions := strings.TrimSpace(in.Decisions)
 	if len(in.PriorFindings) > 0 {
 		b.WriteString("\n# Prior findings\n\n")
 		b.WriteString("A previous review attempt on this work raised the findings below. For\n")
@@ -195,10 +197,16 @@ func Assemble(in Input) (string, error) {
 		if work != "" {
 			b.WriteString("above into one of four arrays:\n\n")
 			b.WriteString(`  "prior_findings": {"resolved": [<ids>], "unresolved": [<ids>], "regressed": [<ids>]` + priorFindingsAcceptedSchema + "}\n")
-			b.WriteString("\n" + priorFindingsAcceptedWords + "\n")
+			acceptedWords := priorFindingsAcceptedWords
+			quoteSource := "above the \"## Decision comments\" heading, or the finding stays unresolved.\n"
+			if decisions != "" {
+				acceptedWords = priorFindingsAcceptedRecord
+				quoteSource = "above the \"## Decision comments\" heading or from the recorded decisions and\naccepted risks when the quote contains the finding's id, or the finding stays unresolved.\n"
+			}
+			b.WriteString("\n" + acceptedWords + "\n")
 			b.WriteString("Quote the work item sentence that says so, copied exactly, at least 30 characters. An\n")
 			b.WriteString("accepted finding is closed in this round; the quote must come from the work item\n")
-			b.WriteString("above the \"## Decision comments\" heading, or the finding stays unresolved.\n")
+			b.WriteString(quoteSource)
 			b.WriteString(`Leave a finding you classify as accepted out of "findings".` + "\n")
 		} else {
 			b.WriteString("above into one of three arrays:\n\n")
@@ -265,7 +273,6 @@ func Assemble(in Input) (string, error) {
 
 	history := strings.TrimSpace(in.History)
 	criteria := strings.TrimSpace(in.Criteria)
-	decisions := strings.TrimSpace(in.Decisions)
 	policy := strings.TrimSpace(in.Policy)
 	hasRounds := in.Round > 0 || len(in.Rounds) > 0
 	commits := len(in.Diff.Commits) > 0
