@@ -125,6 +125,13 @@ behaviour; "comment" for a comment, doc or message's wording or accuracy; and
 scope, or test-first order. A minor finding of class "process" is reported at
 severity "info"; a major or critical one keeps its severity.
 
+An existing assertion or test check that this change removes or weakens, with
+nothing in the change replacing it, is a "major" finding of class
+"missing_test". It is not major under this rule when the change replaces the
+check with one of the same behaviour (moved or rewritten) or removes it
+together with the behaviour it checked, and this rule says nothing about a
+check that was never there.
+
 An empty findings array is valid for a clean change.
 
 Output only the JSON object. No prose before or after it.

@@ -1092,6 +1092,41 @@ func TestPromptStatesProcessSeverityRule(t *testing.T) {
 	}
 }
 
+// TestPromptStatesRemovedAssertionRule pins the rule that a change removing or
+// weakening an existing assertion with nothing replacing it is a major
+// missing_test finding, while a replacement of the same behaviour, removal
+// with the behaviour, or an absent check is not. A row per sentence keeps each
+// asserted on its own, so dropping either turns the test red.
+func TestPromptStatesRemovedAssertionRule(t *testing.T) {
+	t.Parallel()
+	got, err := Assemble(Input{Depth: config.DepthQuick, Rubric: fixtureRubric, Diff: fixtureDiff})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	flat := strings.Join(strings.Fields(got), " ")
+	rows := []struct {
+		name string
+		want string
+	}{
+		{
+			"removed, nothing replaces it",
+			`An existing assertion or test check that this change removes or weakens, with nothing in the change replacing it, is a "major" finding of class "missing_test".`,
+		},
+		{
+			"replaced is not major",
+			`It is not major under this rule when the change replaces the check with one of the same behaviour (moved or rewritten) or removes it together with the behaviour it checked, and this rule says nothing about a check that was never there.`,
+		},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if !strings.Contains(flat, row.want) {
+				t.Errorf("prompt does not state the removed-assertion rule %q", row.want)
+			}
+		})
+	}
+}
+
 // TestPromptStatesBehaviourClaimRule pins the rule that a finding about how
 // code outside the diff behaves quotes the deciding definition, and says so
 // when it could not find one. A row per sentence keeps each asserted on its
